@@ -44,7 +44,8 @@ export function recoveryRoutes(
       options.recoveryResources,
     );
   });
-  // Confirm is the Terraform way out: the next apply overwrites the difference.
+  // Confirm is the Terraform way out: the difference was seen, is wanted and
+  // stays Drift. Recovery mode has no pull requests to overwrite it.
   for (const [path, confirm] of [
     ["/api/instance/recovery/leave", false],
     ["/api/instance/recovery/confirm", true],
@@ -94,7 +95,8 @@ export function recoveryRoutes(
               d.revision === revision &&
               d.resourceId === resourceId &&
               d.environmentId === environmentId &&
-              (!confirm || d.deploymentMode === "Terraform"),
+              (!confirm ||
+                (d.deploymentMode === "Terraform" && d.group !== "unknown")),
           )
         )
           return reply.code(409).send();
@@ -134,7 +136,7 @@ export function recoveryRoutes(
                 action: confirm ? "confirmTerraformDifference" : "leaveAsDrift",
                 subject: resourceId,
                 reason: confirm
-                  ? "The next apply of its root module overwrites it"
+                  ? "Seen and wanted; it stays Drift"
                   : "Leave as Drift",
                 result: revision,
                 scopes: ["environment:" + environmentId],

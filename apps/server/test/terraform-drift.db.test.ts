@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { azureEnvironmentAccess, azureRead, deploymentArm } from "@nsgfw/azure";
-import { checkRecovery, sharedReadBudget } from "@nsgfw/db";
+import {
+  checkRecovery,
+  publishScheduledCommits,
+  sharedReadBudget,
+} from "@nsgfw/db";
 import { armSecurityRules, createTranslationSnapshot } from "@nsgfw/engine";
 import {
   azureDevOps,
@@ -28,6 +32,7 @@ import {
   edit,
   envId,
   inventory,
+  options,
   origin,
   post,
   readyPreview,
@@ -1204,6 +1209,221 @@ it("asks the Commit to confirm a hand edit and Drift in a touched root module an
   expect(await deployment()).not.toMatchObject({ status: "failed" });
 }, 60_000);
 
+it("shows a Zone reader only that a root module has findings outside their Zones, in the Commit dialog and the Deployment history", async () => {
+  const { fake, drift, owner } = await deployed();
+  await drift.observe(tenantId, envId);
+  live(fake, nsg).properties.flushConnection = true;
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  const readerId = randomUUID();
+  const reader = await session(readerId, false);
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"zone:" + zone.id},'user',${readerId},'editor','test')`.execute(
+    db,
+  );
+  const draft = await edit(reader, "tf-zone", "Zone opening", "create", {
+    action: "allow",
+  });
+  // The NSG of another Zone in the same root module shows Drift too.
+  const peer = { ...zone, id: "peer", name: "Second" };
+  peer.managedNsgId = zone.managedNsgId + "-b";
+  peer.subnetId = zone.subnetId + "-b";
+  const checkpoint = JSON.stringify({
+    kind: "nsg",
+    rules: [],
+    location: "westeurope",
+    tags: {},
+    flushConnection: false,
+  });
+  await sql`insert into rule_base_value(kind,id,value,first_version) values('zone','peer',${JSON.stringify(peer)}::jsonb,1)`.execute(
+    db,
+  );
+  await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
+    values(${envId},'nsg',${peer.managedNsgId},'{}',${checkpoint}::jsonb)`.execute(
+    db,
+  );
+  await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
+    values(${envId},'nsg',${peer.managedNsgId.toLowerCase()},${checkpoint}::jsonb,
+      ${JSON.stringify([{ field: "flushConnection", deployed: "false", azure: "true" }])}::jsonb,now(),now(),'poll')`.execute(
+    db,
+  );
+  const roots = async () => {
+    const response = await terraformRoots(reader, draft);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json<TerraformCommitRootView[]>();
+  };
+  expect(await roots()).toEqual([
+    expect.objectContaining({
+      root: ".",
+      path: null,
+      handEdit: false,
+      drift: 0,
+      open: true,
+      outsideZones: true,
+    }),
+  ]);
+  const root = await rootOf(owner);
+  expect(root.zones).toEqual(expect.arrayContaining([zone.name, "Second"]));
+  expect((await overwrite(owner, root.reviewed)).statusCode).toBe(202);
+  const history = async () => {
+    const response = await app.inject({
+      url: "/api/deployments",
+      cookies: reader,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return response
+      .json<DeploymentSummary[]>()
+      .filter((row) => row.overwriteId?.startsWith("terraform/"));
+  };
+  expect(await history()).toEqual([]);
+
+  // A reader of the Environment sees the findings and the Overwrite.
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${"environment:" + envId},'user',${readerId},'viewer','test')`.execute(
+    db,
+  );
+  expect(await roots()).toEqual([
+    expect.objectContaining({ path, drift: 2, open: true }),
+  ]);
+  expect(await history()).toEqual([
+    expect.objectContaining({ description: path, status: "queued" }),
+  ]);
+}, 60_000);
+
+it.each(["confirmed", "unknown"] as const)(
+  "fails the stage when the Data contract file changed by hand after the Commit (%s at the Commit)",
+  async (atCommit) => {
+    const scenario = await deployed();
+    const { pulls, terraform, drift, owner } = scenario;
+    await drift.observe(tenantId, envId);
+    if (atCommit === "confirmed") {
+      handEdit(scenario, (contract) => {
+        nsgEntry(contract).flushConnection = true;
+      });
+      await nextPoll();
+      await drift.observe(tenantId, envId);
+    }
+    const draft = await edit(owner, "tf-edit", "Opening", "create", {
+      action: "allow",
+    });
+    const committed = await post(app, owner, await confirmed(owner, draft));
+    expect(committed.statusCode, committed.body).toBe(201);
+    // Someone edits the file before the pull request opens.
+    handEdit(
+      scenario,
+      (contract) => {
+        nsgEntry(contract).location = "northeurope";
+      },
+      "d",
+    );
+    await nextPoll();
+    await drift.observe(tenantId, envId);
+    await terraform.deploy(tenantId, envId);
+    await terraform.deploy(tenantId, envId);
+    expect(pulls.size).toBe(1);
+    expect(await deployment()).toEqual({
+      status: "failed",
+      error:
+        "The Data contract file " +
+        path +
+        " was edited by hand after the Commit confirmed it. A new Commit must confirm the hand edit.",
+    });
+  },
+  60_000,
+);
+
+it("carries the confirmation into a scheduled Commit and fails the schedule, naming the root module, once the findings changed", async () => {
+  const { fake, drift, owner } = await deployed();
+  await drift.observe(tenantId, envId);
+  const resource = live(fake, nsg);
+  resource.properties.flushConnection = true;
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  const later = () => new Date(Date.now() + 3600000).toISOString();
+  const schedule = (payload: object) =>
+    app.inject({
+      method: "POST",
+      url: "/api/versions/schedule",
+      headers: { origin },
+      cookies: owner,
+      payload,
+    });
+  const run = async (setId: string) => {
+    await sql`update scheduled_commit set due_at=clock_timestamp() where set_id=${setId}`.execute(
+      db,
+    );
+    await publishScheduledCommits(db, { tenantId, paths: options.paths }, () =>
+      Promise.resolve(null),
+    );
+  };
+
+  // The schedule needs the confirmation and keeps it until the run.
+  const first = await edit(owner, "tf-later", "Scheduled opening", "create", {
+    action: "allow",
+  });
+  const unconfirmed = await schedule({ ...first, schedule: { at: later() } });
+  expect(unconfirmed.statusCode).toBe(409);
+  expect(unconfirmed.json()).toEqual({
+    reason: "terraformConfirmationRequired",
+  });
+  const queued = await schedule({
+    ...(await confirmed(owner, first)),
+    schedule: { at: later() },
+  });
+  expect(queued.statusCode, queued.body).toBe(202);
+  await run(first.setId);
+  expect(
+    (
+      await sql<{
+        number: number;
+      }>`select number from version_commit where set_id=${first.setId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ number: 2 }]);
+  expect(await audit("confirmTerraformRoot")).toEqual([
+    expect.objectContaining({ subject: "V2 · " + path }),
+  ]);
+
+  // Azure changes after the schedule: the run fails and names the root module.
+  const second = await edit(owner, "tf-later-2", "Second opening", "create", {
+    action: "allow",
+  });
+  expect(
+    (
+      await schedule({
+        ...(await confirmed(owner, second)),
+        schedule: { at: later() },
+      })
+    ).statusCode,
+  ).toBe(202);
+  resource.location = "northeurope";
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  await run(second.setId);
+  expect(
+    (
+      await sql`select from version_commit where set_id=${second.setId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
+  const notices = await app.inject({
+    url: "/api/change-sets/schedule-notices",
+    cookies: owner,
+  });
+  expect(notices.json()).toEqual([
+    expect.objectContaining({
+      setId: second.setId,
+      reason: "terraformConfirmationChanged",
+      detail: "Versions · " + path,
+    }),
+  ]);
+}, 60_000);
+
 it("fails a confirmed Deployment when Azure shows Drift beyond the confirmed findings", async () => {
   const { fake, pulls, terraform, drift, owner } = await deployed();
   await drift.observe(tenantId, envId);
@@ -1231,6 +1451,69 @@ it("fails a confirmed Deployment when Azure shows Drift beyond the confirmed fin
     status: "failed",
     error: expect.stringMatching(/^Drift: /) as unknown,
   });
+}, 60_000);
+
+it("lets the confirmed Drift of a resource the Commit writes through stage 1 and nothing beyond it", async () => {
+  const { fake, arm, pulls, terraform, drift, owner } = await deployed();
+  await restartServer("app", {
+    commitPrecheck: commitPrecheck(db, tenantId, {
+      get: (id) => arm.get(id),
+      nsgUsage: () => Promise.resolve({ currentValue: 1, limit: 5000 }),
+    }),
+  });
+  await drift.observe(tenantId, envId);
+  const resource = live(fake, nsg);
+  resource.properties.flushConnection = true;
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  const draft = await edit(
+    owner,
+    "tf-written",
+    "Opening on the NSG",
+    "create",
+    {
+      action: "allow",
+    },
+  );
+  expect((await terraformRoots(owner, draft)).json()).toEqual([
+    expect.objectContaining({ handEdit: false, drift: 1, open: true }),
+  ]);
+  const request = await confirmed(owner, draft);
+
+  // Azure differs beyond the confirmed findings: stage 1 refuses the Commit.
+  const rules = resource.properties.securityRules as unknown[];
+  resource.properties.securityRules = [
+    {
+      name: "portal-ssh",
+      properties: {
+        priority: 3002,
+        direction: "Inbound",
+        access: "Allow",
+        protocol: "Tcp",
+        sourcePortRange: "*",
+        sourceAddressPrefix: "203.0.113.0/24",
+        destinationAddressPrefix: zone.prefixes[0],
+        destinationPortRange: "22",
+      },
+    },
+    ...rules,
+  ];
+  const blocked = await post(app, owner, request);
+  expect(blocked.statusCode).toBe(409);
+  expect(blocked.json()).toMatchObject({ reason: "precheckFailed" });
+  expect(blocked.json<{ detail: string }>().detail.toLowerCase()).toBe(
+    "drift: " + nsg,
+  );
+  resource.properties.securityRules = rules;
+  const committed = await post(app, owner, request);
+  expect(committed.statusCode, committed.body).toBe(201);
+
+  // Stage 2 accepts the same confirmed Drift and opens the pull request.
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(await deployment()).not.toMatchObject({ status: "failed" });
 }, 60_000);
 
 it("adopts Terraform Drift from Azure, never the Data contract file, and deploys it past both pre-check stages", async () => {
@@ -1449,9 +1732,22 @@ it("confirms a Terraform difference in Recovery mode instead of a single-resourc
       }),
   });
   const admin = await session(randomUUID());
+  // A lost onboarding: Azure shows an NSG of this Instance the database does not know.
+  const instance = await db
+    .selectFrom("nsgfw_instance")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  const lost = nsg.replace(/[^/]+$/, "lost-nsg");
   await restartServer("app", {
     recoveryResources: () =>
-      Promise.resolve([structuredClone(live(fake, nsg))]),
+      Promise.resolve([
+        structuredClone(live(fake, nsg)),
+        {
+          ...structuredClone(live(fake, nsg)),
+          id: lost,
+          tags: { "nsgfw-managed-by": instance.id },
+        },
+      ]),
   });
   const state = await app.inject({
     url: "/api/instance/recovery",
@@ -1469,6 +1765,7 @@ it("confirms a Terraform difference in Recovery mode instead of a single-resourc
       {
         resourceId: string;
         revision: string;
+        group: string;
         deploymentMode: string;
         confirmed: boolean;
         adopted: boolean;
@@ -1497,6 +1794,22 @@ it("confirms a Terraform difference in Recovery mode instead of a single-resourc
         since,
       },
     });
+  // A lost onboarding has no Deployed state to keep as Drift.
+  const unknown = (await differences()).find((d) => d.resourceId === lost);
+  expect(unknown).toMatchObject({ group: "unknown" });
+  const refused = await app.inject({
+    method: "POST",
+    url: "/api/instance/recovery/confirm",
+    headers: { origin },
+    cookies: admin,
+    payload: {
+      environmentId: envId,
+      resourceId: lost,
+      revision: unknown?.revision,
+      since,
+    },
+  });
+  expect(refused.statusCode).toBe(409);
   expect((await confirm()).statusCode).toBe(204);
   expect((await confirm()).statusCode).toBe(204);
   expect((await differences()).find((d) => d.resourceId === nsg)).toMatchObject(

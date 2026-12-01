@@ -154,10 +154,16 @@ export const deploymentMessages = {
     commitTerraformOverwrite:
       "{count, plural, one {The apply overwrites the Drift on # resource in the root module of {path}.} other {The apply overwrites the Drift on # resources in the root module of {path}.}}",
     commitTerraformConfirm: "I confirm this for {path} in {environment}.",
+    commitTerraformOutside:
+      "{environment}: a touched root module has hand edits or Drift that reach Zones outside yours. The next pull request restores its Data contract file, and the apply overwrites its Drift.",
+    commitTerraformConfirmOutside:
+      "I confirm this for the root module in {environment}.",
     commitTerraformUnavailable:
       "The touched Terraform root modules could not be checked.",
     commitTerraformChanged:
       "The hand edits or Drift in a touched Terraform root module changed. Review them and confirm again.",
+    scheduleTerraform:
+      "The hand edits or Drift in {roots} changed after the confirmation. Commit again and confirm them.",
     envContractFile: "File",
     envContractRevision: "Revision",
     envContractWritten: "Last write by nsgfw",
@@ -169,10 +175,10 @@ export const deploymentMessages = {
     depTerraformOverwrite: "Terraform Overwrite",
     recoveryConfirm: "Confirm",
     recoveryConfirmHint:
-      "Terraform has no single-resource Overwrite. A confirmed difference stays Drift, and the next apply of its root module overwrites it.",
+      "Terraform has no single-resource Overwrite. Confirm records that the difference was seen and is wanted; it stays Drift. Recovery mode opens no pull requests. After the mode, the Commit dialog asks again before a pull request overwrites it.",
     recoveryConfirmed: "Confirmed",
     recoveryTerraformOpen:
-      "{environment}: {count, plural, one {# difference is} other {# differences are}} neither adopted nor confirmed. The Environment gets pull requests again once every difference of a root module is adopted or confirmed.",
+      "{environment}: no pull requests while Recovery mode lasts. {count, plural, one {# difference is} other {# differences are}} neither adopted nor confirmed.",
   },
   de: {
     depPreviousError: "Vorheriger Fehler",
@@ -328,10 +334,16 @@ export const deploymentMessages = {
     commitTerraformOverwrite:
       "{count, plural, one {Das Apply überschreibt die Drift an # Ressource im Root-Modul von {path}.} other {Das Apply überschreibt die Drift an # Ressourcen im Root-Modul von {path}.}}",
     commitTerraformConfirm: "Ich bestätige das für {path} in {environment}.",
+    commitTerraformOutside:
+      "{environment}: Ein berührtes Root-Modul hat Handänderungen oder Drift, die Zonen außerhalb Ihrer erreichen. Der nächste Pull Request stellt seine Datenvertrag-Datei wieder her, und das Apply überschreibt seine Drift.",
+    commitTerraformConfirmOutside:
+      "Ich bestätige das für das Root-Modul in {environment}.",
     commitTerraformUnavailable:
       "Die berührten Terraform-Root-Module konnten nicht geprüft werden.",
     commitTerraformChanged:
       "Handänderungen oder Drift in einem berührten Terraform-Root-Modul haben sich geändert. Bitte erneut prüfen und bestätigen.",
+    scheduleTerraform:
+      "Handänderungen oder Drift in {roots} haben sich nach der Bestätigung geändert. Bitte erneut committen und bestätigen.",
     envContractFile: "Datei",
     envContractRevision: "Revision",
     envContractWritten: "Zuletzt von nsgfw geschrieben",
@@ -344,9 +356,9 @@ export const deploymentMessages = {
     depTerraformOverwrite: "Terraform-Überschreiben",
     recoveryConfirm: "Bestätigen",
     recoveryConfirmHint:
-      "Terraform kennt kein Überschreiben einzelner Ressourcen. Eine bestätigte Abweichung bleibt Drift, und das nächste Apply ihres Root-Moduls überschreibt sie.",
+      "Terraform kennt kein Überschreiben einzelner Ressourcen. Bestätigen hält fest, dass die Abweichung gesehen wurde und gewollt ist; sie bleibt Drift. Im Recovery-Modus gibt es keine Pull Requests. Nach dem Modus fragt der Commit-Dialog erneut, bevor ein Pull Request sie überschreibt.",
     recoveryConfirmed: "Bestätigt",
     recoveryTerraformOpen:
-      "{environment}: {count, plural, one {# Abweichung ist} other {# Abweichungen sind}} weder übernommen noch bestätigt. Die Umgebung bekommt wieder Pull Requests, sobald jede Abweichung eines Root-Moduls übernommen oder bestätigt ist.",
+      "{environment}: keine Pull Requests, solange der Recovery-Modus dauert. {count, plural, one {# Abweichung ist} other {# Abweichungen sind}} weder übernommen noch bestätigt.",
   },
 };

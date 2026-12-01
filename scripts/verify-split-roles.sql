@@ -13,6 +13,7 @@ do $$ begin
     or not has_column_privilege('nsgfw_runtime','terraform_overwrite','consumed','UPDATE')
     or not has_table_privilege('nsgfw_runtime','drift_adoption','SELECT')
     or not has_table_privilege('nsgfw_runtime','terraform_commit_confirmation','SELECT')
+    or not has_table_privilege('nsgfw_runtime','terraform_commit_confirmation','INSERT')
     or not has_table_privilege('nsgfw_api','terraform_commit_confirmation','INSERT')
     or not has_column_privilege('nsgfw_api','recovery_difference_decision','confirmed','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')

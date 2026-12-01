@@ -19,6 +19,7 @@ import {
   terraformDriftCheckpoints,
   terraformDriftHash,
   terraformPlanClosesOnly,
+  terraformUnconfirmedEdits,
   type openDatabase,
 } from "@nsgfw/db";
 import { adoptedOnly } from "./deployment-precheck.js";
@@ -442,6 +443,18 @@ async function precheck(
   armReader: ArmReader,
 ) {
   const baselines = await stageBaselines(db, tenant, env, settings, stage);
+  const [edited] = await terraformUnconfirmedEdits(
+    db,
+    env,
+    stage.version,
+    Object.keys(stage.files),
+  );
+  if (edited)
+    throw new TerraformDrift(
+      "The Data contract file " +
+        edited +
+        " was edited by hand after the Commit confirmed it. A new Commit must confirm the hand edit.",
+    );
   const accepted = await terraformAcceptedDrift(db, env, stage.version);
   const checkpoints =
     accepted.adopted.size || accepted.confirmed.size

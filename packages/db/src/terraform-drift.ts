@@ -9,6 +9,7 @@ import type {
 } from "@nsgfw/model/deployments";
 import {
   terraformRoot,
+  type ArmBaseline,
   type TerraformSettings,
 } from "@nsgfw/model/environments";
 import type { Zone } from "@nsgfw/model";
@@ -28,6 +29,8 @@ import {
 } from "./deployed-arm-checkpoint.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import { verifiedPrecheckScopes } from "./precheck.js";
+import { submittedReviews } from "./approval-review.js";
+import { scopedRead } from "./coverage-access.js";
 import type { Database } from "./index.js";
 
 type Db = Kysely<Database>;
@@ -63,6 +66,14 @@ function sortedFields(value: unknown): unknown {
           .map((key) => [key, sortedFields(object[key])]),
       )
     : value;
+}
+
+/** Fingerprint of a hand edit: the last commit of the Data contract file and its bytes. */
+export function terraformEditFingerprint(
+  commit: string | null,
+  observed: string | null,
+) {
+  return terraformContractHash(JSON.stringify([commit, observed]));
 }
 
 /** Fingerprint of one Drift finding: the Deployed checkpoint and how Azure differs from it. */
@@ -788,13 +799,15 @@ export interface TerraformCommitRoot {
   environmentId: string;
   environmentName: string;
   root: string;
-  path: string;
+  path: string | null;
   /** Fingerprint of the findings; a confirmation names it. */
   reviewed: string | null;
   handEdit: boolean;
   /** Resources with Azure Drift that the apply overwrites. */
   drift: number;
   open: boolean;
+  /** The findings reach Zones the reader cannot see, which keeps their detail hidden. */
+  outsideZones?: boolean;
 }
 
 export interface TerraformCommitConfirmation {
@@ -823,7 +836,7 @@ async function touchedTerraformRoots(
   if (!environments.length) return [];
   const verified = await verifiedPrecheckScopes(db, tenant);
   // Drift that the Change set adopts is not overwritten.
-  const adopted = await terraformDriftAdoptions(db, setId);
+  const adopted = await driftAdoptions(db, setId);
   const overwritten = (found: RootFindings | undefined) =>
     (found?.drift ?? []).filter(
       (d) =>
@@ -877,22 +890,10 @@ async function touchedTerraformRoots(
 }
 
 /**
- * The Terraform root modules that a Commit's writes touch. An open root has a
- * hand-edited Data contract file that the next pull request restores, or
- * Drift that the apply overwrites.
+ * The Terraform root modules that the writes of a Change set revision touch,
+ * for its Commit dialog. An open root has a hand-edited Data contract file
+ * that the next pull request restores, or Drift that the apply overwrites.
  */
-export async function terraformCommitRoots(
-  db: Db,
-  tenant: string,
-  setId: string,
-  resourceIds: readonly string[],
-): Promise<TerraformCommitRoot[]> {
-  return (await touchedTerraformRoots(db, tenant, resourceIds, setId)).map(
-    (root) => root.view,
-  );
-}
-
-/** The touched Terraform root modules of a Change set revision, for its Commit dialog. */
 export async function changeSetTerraformRoots(
   db: Db,
   tenant: string,
@@ -900,37 +901,85 @@ export async function changeSetTerraformRoots(
   setId: string,
   revision: number,
 ) {
-  return db.transaction().execute(async (trx) => {
-    await lockAccess(trx);
-    if (!hasRole(await sessionGrants(trx, tenant, actor), "viewer"))
-      return { status: 403 } as const;
-    const {
-      rows: [preview],
-    } = await sql<{
-      writes: { resourceId: string }[] | null;
-    }>`select p.result#>'{plan,writes}' writes from change_set s
-      join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
-      where s.tenant_id=${tenant} and s.id=${setId} and s.revision=${revision} and not s.discarded
-        and (s.owner_id=${actor.id} or exists(select from change_set_coeditor c
-          where c.set_id=s.id and c.editor_id=lower(${actor.id})))`.execute(
-      trx,
-    );
-    if (!preview) return { status: 404 } as const;
-    return {
-      status: 200,
-      body: await terraformCommitRoots(
+  return scopedRead(
+    db,
+    tenant,
+    actor,
+    "viewer",
+    async (trx, access): Promise<TerraformCommitRoot[] | undefined> => {
+      const {
+        rows: [preview],
+      } = await sql<{
+        writes: { resourceId: string }[] | null;
+        owner: string;
+        participant: boolean;
+      }>`select p.result#>'{plan,writes}' writes,s.owner_id owner,
+          (s.owner_id=${actor.id} or exists(select from change_set_coeditor c
+            where c.set_id=s.id and c.editor_id=lower(${actor.id}))) participant
+        from change_set s join change_set_preview p on (p.set_id,p.revision)=(s.id,s.revision)
+        where s.tenant_id=${tenant} and s.id=${setId} and s.revision=${revision} and not s.discarded`.execute(
+        trx,
+      );
+      if (!preview) return undefined;
+      // An editor commits an open Re-translation by hand at the Approval level none.
+      if (
+        !preview.participant &&
+        !(
+          preview.owner === "tool:retranslation" &&
+          (await submittedReviews(trx, tenant, actor, access)).some(
+            (r) =>
+              r.id === setId && r.revision === revision && r.proposalCommit,
+          )
+        )
+      )
+        return undefined;
+      const roots = await touchedTerraformRoots(
         trx,
         tenant,
-        setId,
         (preview.writes ?? []).map((w) => w.resourceId),
-      ),
-    } as const;
-  });
+        setId,
+      );
+      if (!roots.some((root) => root.view.open))
+        return roots.map((root) => root.view);
+      const nodes = await scopeNodes(trx, tenant);
+      const zones = await currentZones(trx, tenant);
+      // Like the Drift view: findings in a Zone the reader cannot see stay hidden.
+      return roots.map(({ view, found }) => {
+        if (!view.open || !found) return view;
+        const scope = resourceScope(
+          zones,
+          view.environmentId,
+          found.resources,
+          found.truncated,
+        );
+        const visible =
+          hasRole(access.grants, "viewer", [
+            "environment:" + view.environmentId,
+            "instance",
+          ]) ||
+          (!scope.whole &&
+            scope.zones.length > 0 &&
+            scope.zones.every((z) =>
+              hasRole(access.grants, "viewer", committedZonePath(nodes, z)),
+            ));
+        return visible
+          ? view
+          : {
+              ...view,
+              path: null,
+              handEdit: false,
+              drift: 0,
+              outsideZones: true,
+            };
+      });
+    },
+    { currentMembership: true },
+  );
 }
 
 /**
  * Every open root needs the committer's confirmation of its current findings.
- * Returns the rows to store with the Version, or null when one is missing.
+ * Returns the rows to store with the Version and the open roots that lack one.
  */
 export async function confirmedTerraformRoots(
   db: Db,
@@ -940,6 +989,7 @@ export async function confirmedTerraformRoots(
   confirmations: readonly TerraformCommitConfirmation[],
 ) {
   const rows = [];
+  const missing: TerraformCommitRoot[] = [];
   for (const { view, found, overwritten } of await touchedTerraformRoots(
     db,
     tenant,
@@ -955,8 +1005,10 @@ export async function confirmedTerraformRoots(
           c.root === view.root &&
           c.reviewed === view.reviewed,
       )
-    )
-      return null;
+    ) {
+      missing.push(view);
+      continue;
+    }
     rows.push({
       environmentId: view.environmentId,
       root: view.root,
@@ -967,35 +1019,91 @@ export async function confirmedTerraformRoots(
           terraformDriftHash(d.baseline, d.differences),
         ]),
       ),
+      checkpoints: new Map(overwritten.map((d) => [d.resourceId, d.baseline])),
       handEdit: view.handEdit,
+      edit: found.file?.edit
+        ? terraformEditFingerprint(found.file.edit.commit, found.file.observed)
+        : null,
     });
   }
-  return rows;
+  return { rows, missing };
+}
+
+type ConfirmedRoots = Awaited<
+  ReturnType<typeof confirmedTerraformRoots>
+>["rows"];
+
+/** Stage 1 accepts exactly the confirmed Drift finding of each resource. */
+export function terraformConfirmedDrift(rows: ConfirmedRoots) {
+  const confirmed = new Map<
+    string,
+    { checkpoint: unknown; baseline: ArmBaseline | null; hash: string }
+  >();
+  for (const row of rows)
+    for (const [resource, hash] of Object.entries(row.drift)) {
+      const checkpoint = row.checkpoints.get(resource);
+      confirmed.set(resource.toLowerCase(), {
+        checkpoint,
+        baseline: armBaseline((checkpoint ?? null) as DeployedArmCheckpoint),
+        hash,
+      });
+    }
+  return confirmed;
 }
 
 export async function saveTerraformCommitConfirmations(
   db: Db,
   version: number,
-  rows: NonNullable<Awaited<ReturnType<typeof confirmedTerraformRoots>>>,
+  rows: ConfirmedRoots,
 ) {
   for (const row of rows)
     await sql`insert into terraform_commit_confirmation(version,environment_id,root,reviewed,findings)
       values(${version},${row.environmentId},${row.root},${row.reviewed},
-        ${JSON.stringify({ drift: row.drift, handEdit: row.handEdit })}::jsonb)`.execute(
+        ${JSON.stringify({ drift: row.drift, handEdit: row.handEdit, edit: row.edit })}::jsonb)`.execute(
       db,
     );
 }
 
-/** The Azure difference each Adopt of the Change set takes, for Terraform Environments. */
-export async function terraformDriftAdoptions(db: Db, setId: string) {
+/**
+ * The hand-edited Data contract files among `paths` whose edit the committer
+ * of a person's Version did not confirm, or that changed after the Commit.
+ */
+export async function terraformUnconfirmedEdits(
+  db: Db,
+  env: string,
+  version: number,
+  paths: readonly string[],
+) {
+  const { rows } = await sql<{
+    path: string;
+    commit: string | null;
+    observed: string | null;
+    confirmed: string | null;
+  }>`select f.path,f.edit_commit as commit,f.observed,c.findings->>'edit' confirmed
+    from terraform_contract_file f join version_commit v on v.number=${version}
+    join change_set s on s.id=v.set_id
+    left join terraform_commit_confirmation c on (c.version,c.environment_id,c.root)=(v.number,f.environment_id,f.root)
+    where f.environment_id=${env} and f.path=any(${paths}::text[])
+      and f.detected_at is not null and f.edit_resources is not null
+      and not coalesce(v.actor_id like 'tool:%',s.owner_id like 'tool:%')
+    order by f.path`.execute(db);
+  return rows
+    .filter(
+      (row) =>
+        row.confirmed !== terraformEditFingerprint(row.commit, row.observed),
+    )
+    .map((row) => row.path);
+}
+
+/** The Azure difference each Adopt of the Change set takes, in either Deployment mode. */
+export async function driftAdoptions(db: Db, setId: string) {
   const adopted = new Map<string, DriftDifference[]>();
   for (const row of (
     await sql<{
       resource_id: string;
       difference: DriftDifference;
-    }>`select lower(a.resource_id) resource_id,a.difference from drift_adoption a
-      join environment e on e.id=a.environment_id and e.deployment_mode='Terraform'
-      where a.set_id=${setId}`.execute(db)
+    }>`select lower(resource_id) resource_id,difference from drift_adoption
+      where set_id=${setId}`.execute(db)
   ).rows)
     adopted.set(row.resource_id, [
       ...(adopted.get(row.resource_id) ?? []),
@@ -1019,7 +1127,7 @@ export async function terraformAcceptedDrift(
     set_id: string;
   }>`select set_id from version_commit where number=${version}`.execute(db);
   const adopted = commit
-    ? await terraformDriftAdoptions(db, commit.set_id)
+    ? await driftAdoptions(db, commit.set_id)
     : new Map<string, DriftDifference[]>();
   const confirmed = new Map<string, string>();
   for (const row of (

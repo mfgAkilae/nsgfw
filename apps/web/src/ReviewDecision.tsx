@@ -13,6 +13,11 @@ import {
 } from "./WriterHandover.js";
 import { draftChanged } from "./draft-events.js";
 import {
+  TerraformCommitReview,
+  terraformConfirmationKey,
+  useTerraformCommitRoots,
+} from "./TerraformCommit.js";
+import {
   PolicyCheck,
   WaivedBy,
   WaiverList,
@@ -127,6 +132,14 @@ export function ReviewDecision({
     setChecks({ ...(handover?.key && { key: handover.key }), ids });
   }
   const [description, setDescription] = useState(initialDescription);
+  const terraform = useTerraformCommitRoots(
+    id,
+    revision,
+    Boolean(entry?.proposalCommit),
+  );
+  const [terraformConfirmed, setTerraformConfirmed] = useState<string[]>([]);
+  const [terraformChanged, setTerraformChanged] = useState(false);
+  const openRoots = terraform.roots?.filter((root) => root.open) ?? [];
   const [comment, setComment] = useState(""),
     [busy, setBusy] = useState(false),
     [previewChanged, setPreviewChanged] = useState(false),
@@ -142,16 +155,37 @@ export function ReviewDecision({
   async function commitProposal(proposal: ReviewEntry["proposalCommit"]) {
     if (!proposal) return;
     setBusy(true);
+    setTerraformChanged(false);
     try {
-      const response = await request("/api/versions", {
+      const response = await fetch("/api/versions", {
         method: "POST",
+        cache: "no-store",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           setId: id,
           revision,
           ...proposal,
+          ...(openRoots.length && {
+            terraformConfirmations: openRoots.map((root) => ({
+              environmentId: root.environmentId,
+              root: root.root,
+              reviewed: root.reviewed,
+            })),
+          }),
         }),
       });
+      const error =
+        response.status === 409
+          ? ((await response.json().catch(() => null)) as {
+              reason?: string;
+            } | null)
+          : null;
+      if (error?.reason === "terraformConfirmationRequired") {
+        setTerraformChanged(true);
+        setTerraformConfirmed([]);
+        terraform.refresh();
+        return;
+      }
       setFailed(!response.ok);
       if (response.ok) window.dispatchEvent(new Event(draftChanged));
     } catch {
@@ -388,13 +422,34 @@ export function ReviewDecision({
             )
           )}
           {entry.proposalCommit && (
-            <button
-              disabled={busy}
-              className="primary-button"
-              onClick={() => void commitProposal(entry.proposalCommit)}
-            >
-              {t("publishVersion")}
-            </button>
+            <>
+              {terraformChanged && (
+                <p role="alert">{t("commitTerraformChanged")}</p>
+              )}
+              <TerraformCommitReview
+                roots={terraform.roots}
+                failed={terraform.failed}
+                confirmed={terraformConfirmed}
+                setConfirmed={setTerraformConfirmed}
+              />
+              <button
+                disabled={
+                  busy ||
+                  terraform.loading ||
+                  terraform.failed ||
+                  openRoots.some(
+                    (root) =>
+                      !terraformConfirmed.includes(
+                        terraformConfirmationKey(root),
+                      ),
+                  )
+                }
+                className="primary-button"
+                onClick={() => void commitProposal(entry.proposalCommit)}
+              >
+                {t("publishVersion")}
+              </button>
+            </>
           )}
           {entry.canApprove && !handover?.stale && (
             <button

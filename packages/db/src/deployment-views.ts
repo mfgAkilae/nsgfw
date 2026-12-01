@@ -177,7 +177,12 @@ export async function deploymentHistory(
         1,case when s.status='observed' then 1 else 0 end,'terraform/'||o.id
       from terraform_overwrite o join envs e on e.id=o.environment_id left join terraform_stage s
         on (s.environment_id,s.version,s.position)=(o.environment_id,o.version,o.position)
-      where e.whole or o.scopes ?| e.scopes
+      -- Like the Drift view: a Zone reader sees it only when every affected Zone is theirs.
+      where e.whole or (o.scopes @? '$[*] ? (@ starts with "zone:")' and not exists(
+        select from jsonb_array_elements_text(o.scopes) k(key) where k.key like 'zone:%'
+          and not k.key=any(e.scopes) and not exists(select from rule_base_value z
+            where z.kind='zone' and 'zone:'||z.id=k.key and z.value->>'environmentId'=o.environment_id::text
+              and e.scopes && array['vnet:'||lower(z.value->>'vnetId'),'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])))
     ) history order by "committedAt" desc,version desc,"environmentName","environmentId","overwriteId"`.execute(
       db,
     )

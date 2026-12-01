@@ -4,9 +4,11 @@ import { AzureReadDeferred } from "@nsgfw/model/inventory";
 import type { DriftDifference } from "@nsgfw/model/deployments";
 import { ArmFailure, armMatches, type deploymentArm } from "@nsgfw/azure";
 import {
+  terraformDriftHash,
   verifiedPrecheckScopes,
   type DeploymentPrecheck,
   type openDatabase,
+  type PrecheckResource,
 } from "@nsgfw/db";
 import { boundedMap } from "./bounded-map.js";
 import { precheckConcurrency } from "./policy-precheck.js";
@@ -24,6 +26,24 @@ export function adoptedOnly(
       adopted.some((a) => isDeepStrictEqual(a, difference)),
     )
   );
+}
+
+/** Azure shows exactly the Drift finding whose hash the committer confirmed. */
+function confirmedOnly(
+  live: Awaited<ReturnType<Reader["get"]>>,
+  confirmed: NonNullable<PrecheckResource["confirmedDrift"]>,
+) {
+  if (!confirmed.baseline) return false;
+  try {
+    return (
+      terraformDriftHash(
+        confirmed.checkpoint,
+        armDifferences(live, confirmed.baseline),
+      ) === confirmed.hash
+    );
+  } catch {
+    return false;
+  }
 }
 
 // #90 supplies the policy evaluation (including waivers) for this stage and
@@ -80,7 +100,8 @@ export function deploymentPrecheck(
               adoptedOnly(
                 armDifferences(live, item.previous),
                 item.adoptedDrift,
-              ))
+              )) ||
+            (item.confirmedDrift && confirmedOnly(live, item.confirmedDrift))
           ) ||
           (item.region &&
             typeof live?.location === "string" &&

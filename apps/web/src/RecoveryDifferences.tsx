@@ -171,7 +171,7 @@ export function RecoveryDifferences({
   if (result.isError) return <p role="alert">{t("failure")}</p>;
   if (!result.data) return <p role="status">{t("loading")}</p>;
   const terraform = active?.deploymentMode === "Terraform";
-  // Pull requests of a Terraform Environment wait for these differences.
+  // Terraform Environments get no pull requests while the mode lasts.
   const terraformOpen = [
     ...result.data.rows
       .filter(

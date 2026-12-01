@@ -97,8 +97,10 @@ import {
   confirmedTerraformRoots,
   saveTerraformCommitConfirmations,
   terraformContractPath,
-  terraformDriftAdoptions,
+  terraformConfirmedDrift,
+  driftAdoptions,
   type TerraformCommitConfirmation,
+  type TerraformCommitRoot,
 } from "./terraform-drift.js";
 import { refreshExternalAsgPins } from "./external-asg.js";
 import { refreshOnboardingPins } from "./zone-onboarding.js";
@@ -836,6 +838,26 @@ async function publishReviewedVersion(
   emergencyEvidence?: EmergencyEvidence,
 ) {
   const { tenantId } = settings;
+  // A scheduled run names the root modules whose findings changed since the
+  // person confirmed them; a person sees them again in the Commit dialog.
+  const terraformRefusal = (missing: readonly TerraformCommitRoot[]) =>
+    "scheduleId" in actor
+      ? ({
+          status: 409,
+          body: {
+            reason: "terraformConfirmationChanged",
+            detail: missing
+              .map(
+                (root) =>
+                  root.environmentName + " · " + (root.path ?? root.root),
+              )
+              .join(", "),
+          },
+        } as const)
+      : ({
+          status: 409,
+          body: { reason: "terraformConfirmationRequired" },
+        } as const);
   const prior = await lockedReceipt(db, tenantId, actor.id, request);
   if (prior) return prior;
   if ((await recoveryStatus(db)).mode !== "normal")
@@ -1128,7 +1150,20 @@ async function publishReviewedVersion(
       reviewedDraft.memberSteps?.deployed.members ?? [],
       targetMembership(snapshot.base.addresses, snapshot.inventory).members,
     );
-    const adopted = await terraformDriftAdoptions(db, request.setId);
+    const adopted = await driftAdoptions(db, request.setId);
+    const terraformRoots =
+      "automatic" in actor
+        ? { rows: [], missing: [] }
+        : await confirmedTerraformRoots(
+            db,
+            tenantId,
+            request.setId,
+            reviewed.plan.writes.map((w) => w.resourceId),
+            request.terraformConfirmations ?? [],
+          );
+    if (terraformRoots.missing.length)
+      return terraformRefusal(terraformRoots.missing);
+    const confirmedDrift = terraformConfirmedDrift(terraformRoots.rows);
     const resources = reviewed.plan.writes
       .filter((w) => !held.has(w.resourceId.toLowerCase()))
       .map((w) => {
@@ -1150,6 +1185,7 @@ async function publishReviewedVersion(
         const environmentId =
           zone?.environmentId ?? prior?.environment_id ?? "";
         const adoptedDrift = adopted.get(id);
+        const confirmed = confirmedDrift.get(id);
         const region =
           pins.get(zone?.subnetId.toLowerCase() ?? id) ??
           (baseline?.kind === "nsg" ? baseline.location : null);
@@ -1190,6 +1226,7 @@ async function publishReviewedVersion(
               ? { kind: "subnet" as const, nsgId: entry?.nsgId ?? null }
               : null),
           ...(adoptedDrift && { adoptedDrift }),
+          ...(confirmed && { confirmedDrift: confirmed }),
         };
       });
     if (request.emergency) {
@@ -1684,6 +1721,26 @@ async function publishReviewedVersion(
         } as const;
     } else if (outstanding.length)
       return { status: 403, body: { reason: "approvalRequired" } } as const;
+    // The Commit dialog asks to confirm what the next pull request and its
+    // apply change beyond the Change set in each touched root module. A
+    // schedule keeps the confirmation, and its run checks it again.
+    const terraformCheck = () =>
+      "automatic" in actor
+        ? Promise.resolve({ rows: [], missing: [] })
+        : confirmedTerraformRoots(
+            trx,
+            tenantId,
+            request.setId,
+            actual.plan.writes.map((w) => w.resourceId),
+            request.terraformConfirmations ?? [],
+          );
+    if (
+      !("automatic" in actor || "scheduleId" in actor) &&
+      (waiting || schedule)
+    ) {
+      const { missing } = await terraformCheck();
+      if (missing.length) return terraformRefusal(missing);
+    }
     if (waiting && !schedule) {
       await reconcileRetranslation(
         trx,
@@ -1736,23 +1793,9 @@ async function publishReviewedVersion(
         });
       return { status: 202, body: { reason: "scheduled" } } as const;
     }
-    // The Commit dialog asks to confirm what the next pull request and its
-    // apply change beyond the Change set in each touched root module.
-    const terraformRoots =
-      "automatic" in actor
-        ? []
-        : await confirmedTerraformRoots(
-            trx,
-            tenantId,
-            request.setId,
-            actual.plan.writes.map((w) => w.resourceId),
-            request.terraformConfirmations ?? [],
-          );
-    if (!terraformRoots)
-      return {
-        status: 409,
-        body: { reason: "terraformConfirmationRequired" },
-      } as const;
+    const terraformRoots = await terraformCheck();
+    if (terraformRoots.missing.length)
+      return terraformRefusal(terraformRoots.missing);
     const layout = materializeFolders(
       { rules: source.base.rules, layout: source.folderBase },
       draft.candidate.rules,
@@ -1805,8 +1848,8 @@ async function publishReviewedVersion(
         source.zones.length === 0 &&
         Boolean(closingAdoptEnvironments(ordinary)),
     );
-    await saveTerraformCommitConfirmations(trx, number, terraformRoots);
-    for (const root of terraformRoots)
+    await saveTerraformCommitConfirmations(trx, number, terraformRoots.rows);
+    for (const root of terraformRoots.rows)
       record({
         tenantId,
         actorId: actor.id,

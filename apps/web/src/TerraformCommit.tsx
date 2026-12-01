@@ -12,7 +12,11 @@ export function terraformConfirmationKey(root: Root) {
 }
 
 /** The Terraform root modules the Change set revision touches. */
-export function useTerraformCommitRoots(setId: string, revision: number) {
+export function useTerraformCommitRoots(
+  setId: string,
+  revision: number,
+  enabled = true,
+) {
   const [result, setResult] = useState<{
     key: string;
     roots?: Root[];
@@ -21,6 +25,7 @@ export function useTerraformCommitRoots(setId: string, revision: number) {
   const [reload, setReload] = useState(0);
   const key = setId + "/" + String(revision) + "/" + String(reload);
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     void fetch(
       `/api/change-sets/${encodeURIComponent(setId)}/previews/${String(revision)}/terraform`,
@@ -40,7 +45,7 @@ export function useTerraformCommitRoots(setId: string, revision: number) {
     return () => {
       controller.abort();
     };
-  }, [setId, revision, key]);
+  }, [setId, revision, key, enabled]);
   const current = result?.key === key ? result : undefined;
   return {
     roots: current?.roots,
@@ -85,16 +90,26 @@ export function TerraformCommitReview({
           const key = terraformConfirmationKey(root);
           return (
             <div key={key}>
-              {root.handEdit && (
-                <p>{t("commitTerraformRestore", { path: root.path })}</p>
-              )}
-              {root.drift > 0 && (
+              {root.path === null ? (
                 <p>
-                  {t("commitTerraformOverwrite", {
-                    count: root.drift,
-                    path: root.path,
+                  {t("commitTerraformOutside", {
+                    environment: root.environmentName,
                   })}
                 </p>
+              ) : (
+                <>
+                  {root.handEdit && (
+                    <p>{t("commitTerraformRestore", { path: root.path })}</p>
+                  )}
+                  {root.drift > 0 && (
+                    <p>
+                      {t("commitTerraformOverwrite", {
+                        count: root.drift,
+                        path: root.path,
+                      })}
+                    </p>
+                  )}
+                </>
               )}
               <label>
                 <input
@@ -108,10 +123,14 @@ export function TerraformCommitReview({
                     );
                   }}
                 />
-                {t("commitTerraformConfirm", {
-                  path: root.path,
-                  environment: root.environmentName,
-                })}
+                {root.path === null
+                  ? t("commitTerraformConfirmOutside", {
+                      environment: root.environmentName,
+                    })
+                  : t("commitTerraformConfirm", {
+                      path: root.path,
+                      environment: root.environmentName,
+                    })}
               </label>
             </div>
           );

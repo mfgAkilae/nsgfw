@@ -273,11 +273,12 @@ export const terraformCommitRootSchema = z.object({
   environmentId: z.string(),
   environmentName: z.string(),
   root: z.string(),
-  path: z.string(),
+  path: z.string().nullable(),
   reviewed: z.string().nullable(),
   handEdit: z.boolean(),
   drift: z.int(),
   open: z.boolean(),
+  outsideZones: z.boolean().optional(),
 });
 export type TerraformContractFile = z.infer<typeof terraformContractFileSchema>;
 export type TerraformCommitRootView = z.infer<typeof terraformCommitRootSchema>;

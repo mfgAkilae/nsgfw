@@ -23,6 +23,15 @@ export async function up(db: Kysely<unknown>) {
   await sql`alter table recovery_difference_decision add column confirmed boolean not null default false`.execute(
     db,
   );
+  // A scheduled Commit, or one queued behind the Re-translation, carries that
+  // confirmation; its run fails with the root module it names when it no
+  // longer matches the findings.
+  await sql`alter table scheduled_commit add column terraform_confirmations jsonb`.execute(
+    db,
+  );
+  await sql`alter table scheduled_commit_notice add column detail text`.execute(
+    db,
+  );
   // A 045 worker would fail an Adopt Deployment, or one whose committer
   // confirmed the Drift in its root module, on the Drift it accepts.
   await sql`create or replace function fence_terraform_dispatch() returns trigger language plpgsql as $$
