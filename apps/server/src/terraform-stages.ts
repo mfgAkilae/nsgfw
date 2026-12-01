@@ -15,6 +15,7 @@ import {
 } from "@nsgfw/git";
 import {
   armWriteWaits,
+  auditRestoredHandEdits,
   deployedBaseline,
   terraformAcceptedDrift,
   terraformDriftCheckpoints,
@@ -458,12 +459,13 @@ async function precheck(
     throw new TerraformDrift(
       "The last comparison of the Data contract files was unavailable. A hand edit cannot be ruled out.",
     );
-  const [edited] = await terraformUnconfirmedEdits(
+  const unconfirmed = await terraformUnconfirmedEdits(
     db,
     env,
     stage.version,
     edits,
   );
+  const [edited] = unconfirmed.automatic ? [] : unconfirmed.paths;
   if (edited)
     throw new TerraformDrift(
       "The Data contract file " +
@@ -494,6 +496,8 @@ async function precheck(
     )
       throw new TerraformDrift("Drift: " + id);
   }
+  // The hand edits an automatic Version restores without a confirmation.
+  return unconfirmed.automatic ? unconfirmed.paths : [];
 }
 
 async function foreignMerge(
@@ -702,8 +706,16 @@ export async function terraformStep(
       pull = await git.publish(settings, {
         branch,
         recoverOnly: superseded,
-        beforeCreate: () =>
-          precheck(trx, tenant, env, settings, git, stage, armReader),
+        // The merge gate reads the files again; the opening records the restore.
+        beforeCreate: async () => {
+          await auditRestoredHandEdits(
+            trx,
+            tenant,
+            env,
+            stage.version,
+            await precheck(trx, tenant, env, settings, git, stage, armReader),
+          );
+        },
         title:
           "nsgfw Version " +
           String(active.version) +
@@ -761,7 +773,9 @@ export async function terraformStep(
             settings,
             observed.number,
             expectedHead,
-            () => precheck(trx, tenant, env, settings, git, stage, armReader),
+            async () => {
+              await precheck(trx, tenant, env, settings, git, stage, armReader);
+            },
           );
       }
     } catch (error) {

@@ -175,13 +175,17 @@ export function ReviewDecision({
         }),
       });
       const error =
-        response.status === 409
+        response.status === 409 || response.status === 403
           ? ((await response.json().catch(() => null)) as {
               reason?: string;
             } | null)
           : null;
-      if (error?.reason === "terraformConfirmationRequired") {
-        setTerraformChanged(true);
+      // A refused root shows again, with why it cannot be confirmed.
+      if (
+        error?.reason === "terraformConfirmationRequired" ||
+        error?.reason === "terraformConfirmationForbidden"
+      ) {
+        setTerraformChanged(error.reason === "terraformConfirmationRequired");
         setTerraformConfirmed([]);
         terraform.refresh();
         return;

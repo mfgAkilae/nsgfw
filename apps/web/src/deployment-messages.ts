@@ -160,12 +160,16 @@ export const deploymentMessages = {
       "{environment}: a touched root module has hand edits or Drift that reach Zones outside yours. The next pull request restores its Data contract file, and the apply overwrites its Drift.",
     commitTerraformConfirmOutside:
       "I confirm this for the root module {root} in {environment}.",
+    commitTerraformForbidden:
+      "The apply overwrites Drift in Zones where you are not an editor. An editor of the Zones with this Drift must confirm it in their Commit, or overwrite it first.",
     commitTerraformUnavailable:
       "The touched Terraform root modules could not be checked.",
     commitTerraformChanged:
       "The hand edits or Drift in a touched Terraform root module changed. Review them and confirm again.",
     scheduleTerraform:
       "The hand edits or Drift in {roots} changed after the confirmation. Commit again and confirm them.",
+    scheduleTerraformForbidden:
+      "The apply overwrites Drift in {roots} in Zones where you are no longer an editor. An editor of those Zones must confirm it or overwrite it first.",
     envContractFile: "File",
     envContractRevision: "Revision",
     envContractWritten: "Last write by nsgfw",
@@ -342,12 +346,16 @@ export const deploymentMessages = {
       "{environment}: Ein berührtes Root-Modul hat Handänderungen oder Drift, die Zonen außerhalb Ihrer erreichen. Der nächste Pull Request stellt seine Datenvertrag-Datei wieder her, und das Apply überschreibt seine Drift.",
     commitTerraformConfirmOutside:
       "Ich bestätige das für das Root-Modul {root} in {environment}.",
+    commitTerraformForbidden:
+      "Das Apply überschreibt Drift in Zonen, in denen Sie nicht Editor sind. Ein Editor der Zonen mit dieser Drift muss sie in seinem Commit bestätigen oder vorher überschreiben.",
     commitTerraformUnavailable:
       "Die berührten Terraform-Root-Module konnten nicht geprüft werden.",
     commitTerraformChanged:
       "Handänderungen oder Drift in einem berührten Terraform-Root-Modul haben sich geändert. Bitte erneut prüfen und bestätigen.",
     scheduleTerraform:
       "Handänderungen oder Drift in {roots} haben sich nach der Bestätigung geändert. Bitte erneut committen und bestätigen.",
+    scheduleTerraformForbidden:
+      "Das Apply überschreibt Drift in {roots} in Zonen, in denen Sie nicht mehr Editor sind. Ein Editor dieser Zonen muss sie bestätigen oder vorher überschreiben.",
     envContractFile: "Datei",
     envContractRevision: "Revision",
     envContractWritten: "Zuletzt von nsgfw geschrieben",

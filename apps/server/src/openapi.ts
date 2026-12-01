@@ -163,7 +163,7 @@ function successResponses(url: string, method: string) {
               type: "string",
               nullable: true,
               description:
-                "The root modules for terraformConfirmationChanged, else null",
+                "The root modules for terraformConfirmationChanged and terraformConfirmationForbidden, else null",
             },
             at: { type: "string" },
           },

@@ -111,28 +111,32 @@ export function TerraformCommitReview({
                   )}
                 </>
               )}
-              <label>
-                <input
-                  type="checkbox"
-                  checked={confirmed.includes(key)}
-                  onChange={(event) => {
-                    setConfirmed(
-                      event.target.checked
-                        ? [...confirmed, key]
-                        : confirmed.filter((k) => k !== key),
-                    );
-                  }}
-                />
-                {root.path === null
-                  ? t("commitTerraformConfirmOutside", {
-                      root: root.root,
-                      environment: root.environmentName,
-                    })
-                  : t("commitTerraformConfirm", {
-                      path: root.path,
-                      environment: root.environmentName,
-                    })}
-              </label>
+              {root.confirmationForbidden ? (
+                <p role="alert">{t("commitTerraformForbidden")}</p>
+              ) : (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={confirmed.includes(key)}
+                    onChange={(event) => {
+                      setConfirmed(
+                        event.target.checked
+                          ? [...confirmed, key]
+                          : confirmed.filter((k) => k !== key),
+                      );
+                    }}
+                  />
+                  {root.path === null
+                    ? t("commitTerraformConfirmOutside", {
+                        root: root.root,
+                        environment: root.environmentName,
+                      })
+                    : t("commitTerraformConfirm", {
+                        path: root.path,
+                        environment: root.environmentName,
+                      })}
+                </label>
+              )}
             </div>
           );
         })}

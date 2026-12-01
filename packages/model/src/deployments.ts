@@ -282,6 +282,7 @@ export const terraformCommitRootSchema = z.object({
   drift: z.int(),
   open: z.boolean(),
   outsideZones: z.boolean().optional(),
+  confirmationForbidden: z.boolean().optional(),
 });
 export type TerraformContractFile = z.infer<typeof terraformContractFileSchema>;
 export type TerraformCommitRootView = z.infer<typeof terraformCommitRootSchema>;

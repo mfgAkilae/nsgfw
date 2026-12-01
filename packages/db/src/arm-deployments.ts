@@ -43,6 +43,7 @@ import { regionalWriteBudget } from "./write-budget.js";
 import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
 import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
 import { memberStepsRequired } from "./deployment-managed-asg.js";
+import { adoptionKept } from "./terraform-drift.js";
 
 type Db = Kysely<Database>;
 export interface ArmWorkerClock {
@@ -168,7 +169,8 @@ const adoptedDifferences = sql<
   DriftDifference[] | null
 >`(select jsonb_agg(a.difference)
   from drift_adoption a join version_commit c on c.set_id=a.set_id
-  where c.number=w.version and a.environment_id=w.environment_id and lower(a.resource_id)=lower(w.resource_id))`;
+  where c.number=w.version and a.environment_id=w.environment_id and lower(a.resource_id)=lower(w.resource_id)
+    and ${adoptionKept(sql<number>`c.revision`)})`;
 
 async function checkDeploymentStart(
   db: Db,
