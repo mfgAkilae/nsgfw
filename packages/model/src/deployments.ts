@@ -66,21 +66,22 @@ const wait = z.object({
     }),
   ),
 });
+const writeKind = z.enum([
+  "createNsg",
+  "updateNsg",
+  "deleteNsg",
+  "associateSubnet",
+  "createAsg",
+  "deleteAsg",
+  "updateNic",
+  // Issue 221: a member-step barrier, written by no ARM request.
+  "memberBarrier",
+]);
 const write = z.object({
   id: z.string(),
   position: z.int(),
   resourceId: z.string(),
-  kind: z.enum([
-    "createNsg",
-    "updateNsg",
-    "deleteNsg",
-    "associateSubnet",
-    "createAsg",
-    "deleteAsg",
-    "updateNic",
-    // Issue 221: a member-step barrier, written by no ARM request.
-    "memberBarrier",
-  ]),
+  kind: writeKind,
   status: writeStatus,
   error: z.string().nullable(),
   attempts: z.int(),
@@ -96,6 +97,8 @@ const write = z.object({
         environmentId: z.string(),
         version: z.int(),
         resourceId: z.string(),
+        // API replicas before issue 221 omit it.
+        kind: writeKind.optional(),
       }),
     )
     .optional(),

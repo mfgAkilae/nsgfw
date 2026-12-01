@@ -56,13 +56,14 @@ export async function up(db: Kysely<unknown>) {
 
   // A Deployment worker before 053 would send a barrier row to Azure as a
   // write. It may not claim an Environment while a Deployment there that is
-  // not finished holds one. Plans without barriers stay open to it.
+  // not finished holds one, or a membership Overwrite an unfinished one.
+  // Plans without barriers stay open to it.
   await sql`create function fence_member_barriers() returns trigger language plpgsql security definer as $$
     begin
       if new.owner is not null and current_setting('nsgfw.member_barriers',true) is distinct from '053'
         and exists(select from arm_resource_write w join arm_deployment d using(environment_id,version)
           where w.environment_id=new.environment_id and w.kind='memberBarrier'
-          and d.status in ('queued','running','waiting','failed')) then
+          and (d.status in ('queued','running','waiting','failed') or (w.id like 'overwrite/%' and w.status='pending'))) then
         return null;
       end if;
       return new;
@@ -76,6 +77,23 @@ export async function up(db: Kysely<unknown>) {
   await sql`create trigger fence_member_barriers before insert or update of owner on arm_environment_lease
     for each row execute function fence_member_barriers()`.execute(db);
   await sql`create index arm_member_barriers on arm_resource_write(environment_id,version) where kind='memberBarrier'`.execute(
+    db,
+  );
+  // 047 counts a write of an unknown VNet in every VNet. A barrier belongs to
+  // no VNet, and the writes after it hold theirs until it is confirmed.
+  await sql`create or replace function member_overwrite_lock(env uuid, vnet text, skip uuid) returns boolean language sql stable security definer as $$
+    select exists(select from resource_drift x where x.environment_id=env and x.kind in ('nsg','subnet')
+        and coalesce(member_resource_vnet(env,x.resource_id),vnet)=vnet)
+      or exists(select from arm_resource_write w where w.environment_id=env and w.status in ('pending','inflight','uncertain')
+        and w.kind<>'memberBarrier'
+        and not (w.kind='createAsg' and w.id like 'overwrite/%')
+        and not (w.status='pending' and w.id not like 'overwrite/%' and exists(select from arm_deployment d
+          where d.environment_id=w.environment_id and d.version=w.version and d.status='failed'))
+        and coalesce(lower(w.engine_value->>'vnetId'),member_resource_vnet(env,w.resource_id),vnet)=vnet)
+      or exists(select from drift_overwrite q join resource_drift x on x.environment_id=q.environment_id and x.resource_id=q.resource_id
+        where q.environment_id=env and not q.consumed and q.id is distinct from skip and x.kind='nic' and lower(x.member->>'vnetId')=vnet)
+    $$`.execute(db);
+  await sql`do $$ begin execute format('alter function member_overwrite_lock(uuid,text,uuid) set search_path to pg_catalog, %I, pg_temp',current_schema()); end $$`.execute(
     db,
   );
 }

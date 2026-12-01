@@ -73,6 +73,15 @@ it("gives every Environment of the writes after a boundary its own barrier", () 
   const [a, b] = plan.barriers;
   expect(a?.id).not.toBe(b?.id);
   expect(a?.before).toEqual(b?.before);
+  expect(planShape(plan)).toEqual(
+    planShape(
+      referencePlanWrites(
+        { ...deployed, members: split(deployed.members) },
+        { ...target, members: split(target.members) },
+        facts,
+      ),
+    ),
+  );
 });
 
 it("names a barrier by its Environment and the writes before it", () => {

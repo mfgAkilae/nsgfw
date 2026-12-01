@@ -23,6 +23,7 @@ import type { Database } from "./index.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import {
   armWriteWaits,
+  confirmMemberBarriers,
   memberBarrier,
   recordLegacySettle,
   onlyPeerWork,
@@ -372,6 +373,18 @@ export async function prepareDeployment(
         trx,
       );
     await auditDeployment(trx, record, tenant, superseded.rows);
+    // A barrier whose writes before it all succeeded passes their Settle
+    // time on to the writes after it and to this Version, as their edges
+    // did (issue 221).
+    const { rows: ready } = await sql<{
+      version: number;
+      ids: string[];
+    }>`select version,array_agg(id) ids from arm_resource_write where environment_id=${env} and version<${job.version}
+      and kind=${memberBarrier} and status='pending' group by version`.execute(
+      trx,
+    );
+    for (const { version, ids } of ready)
+      await confirmMemberBarriers(tenant, env, version, ids).execute(trx);
     await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version<${job.version} and status='pending'`.execute(
       trx,
     );
@@ -717,8 +730,11 @@ export async function prepareDeployment(
     const barriers = plan.barriers.map((barrier) => {
       const owner = members.get(barrier.after[0] ?? "")?.environmentId;
       if (!owner) throw new Error("Member-step barrier without Environment.");
-      for (const after of barrier.after)
+      let position = Number.POSITIVE_INFINITY;
+      for (const after of barrier.after) {
         addDependency(after, dependency(barrier.id, barrier.wait, []));
+        position = Math.min(position, positions.get(after) ?? 0);
+      }
       return {
         region: null,
         previous_value: null,
@@ -727,9 +743,7 @@ export async function prepareDeployment(
         scopes: ["environment:" + owner],
         environment_id: owner,
         id: barrier.id,
-        position: Math.min(
-          ...barrier.after.map((id) => positions.get(id) ?? 0),
-        ),
+        position,
         terraform_step: null,
         resource_id: barrier.id,
         kind: memberBarrier,

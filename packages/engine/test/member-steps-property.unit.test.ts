@@ -206,6 +206,49 @@ it("orders random member steps exactly as the write plan before issue 221", () =
   expect(tally.barriers).toBeGreaterThan(0);
 }, 60_000);
 
+it("orders random member steps across two Environments exactly as the write plan before issue 221", () => {
+  // Every odd network interface belongs to a second Environment.
+  const parity = (nicId: string) => Number(nicId.slice(1)) % 2;
+  const split = (members: readonly NicMembership[] = []) =>
+    members.map((m) => (parity(m.nicId) ? { ...m, environmentId: "env2" } : m));
+  const environment = (write: string) =>
+    /^nic[12]:/.test(write) ? parity(write.slice(5)) : undefined;
+  const crosses = (before: string, after: string) =>
+    environment(before) !== undefined &&
+    environment(after) !== undefined &&
+    environment(before) !== environment(after);
+  const tally = { planned: 0, barriers: 0, crossing: 0 };
+  for (let seed = 1; seed <= 120; seed++) {
+    const states = writeStates(randomMemberStep(seed).input);
+    const deployed = {
+      ...states.deployed,
+      members: split(states.deployed.members),
+    };
+    const target = { ...states.target, members: split(states.target.members) };
+    const plan = writeOutcome(() => {
+      const result = planWrites(deployed, target, states.facts);
+      tally.barriers += result.barriers.length;
+      if (
+        result.edges.some((e) => crosses(e.before, e.after)) ||
+        result.barriers.some((b) =>
+          b.before.some((before) => crosses(before, b.after[0] ?? "")),
+        )
+      )
+        tally.crossing++;
+      return result;
+    });
+    const reference = writeOutcome(() =>
+      referencePlanWrites(deployed, target, states.facts),
+    );
+    if (!isDeepStrictEqual(plan, reference))
+      expect({ seed, plan }).toEqual({ seed, plan: reference });
+    if (!("error" in plan)) tally.planned++;
+  }
+  expect(tally.planned).toBeGreaterThan(90);
+  expect(tally.barriers).toBeGreaterThan(0);
+  expect(tally.crossing).toBeGreaterThan(5);
+}, 60_000);
+
 it.each(["trivial", "realistic", "unorderable", "fallback"] as const)(
   "orders tiers of interfaces that move between Managed ASGs as before issue 221 (%s)",
   (rules) => {

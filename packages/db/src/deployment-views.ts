@@ -308,9 +308,17 @@ export async function deploymentDetail(
     sql`consumer.version`,
     sql`array[consumer.id]`,
   );
+  // A member-step barrier in another Environment waits for many writes of
+  // this Deployment. Its waits are read once, not once per write (issue 221).
   const { rows } = await sql<
     Omit<DeploymentDetail, "retryQueued" | "canRetry"> & { retry: RetryState }
-  >`with ${visible}, active_waits as materialized (${waits}), visible_zones as (
+  >`with ${visible}, active_waits as materialized (${waits}), boundary_waits as materialized (
+      select consumer.resource_id,consumer.environment_id,consumer.version,consumer.id,consumer.kind,a."dependencyId",a."dependencyVersion"
+      from visible_writes consumer cross join lateral (${consumerWaits}) a
+      where consumer.kind=${memberBarrier} and consumer.status='pending' and consumer.environment_id<>${key.environmentId}
+        and consumer.dependencies @> jsonb_build_array(jsonb_build_object('peerEnvironment',${key.environmentId}::text))
+        and a."peerEnvironment"=${key.environmentId}::uuid
+    ), visible_zones as (
       select z.id,z.first_version,z.end_version,e.id environment_id,z.value from rule_base_value z join envs e on e.id::text=z.value->>'environmentId'
       where z.kind='zone' and (e.whole or e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
           'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])
@@ -357,11 +365,15 @@ export async function deploymentDetail(
                   and a."peerResource" in (lower(z.value->>'managedNsgId'),lower(z.value->>'subnetId'))))) known on true
             where a."writeId"=w.id
           ),'[]'::jsonb) as waits,
-          coalesce((select jsonb_agg(jsonb_build_object('resourceId',consumer.resource_id,'environmentId',consumer.environment_id,
-            'version',consumer.version) order by consumer.version,consumer.id) from visible_writes consumer
-            where consumer.environment_id<>w.environment_id and consumer.status='pending'
-            and consumer.dependencies @> jsonb_build_array(jsonb_build_object('id',w.id))
-            and exists(select from (${consumerWaits}) barrier where barrier."dependencyId"=w.id and barrier."dependencyVersion"=w.version)
+          coalesce((select jsonb_agg(jsonb_build_object('resourceId',c.resource_id,'environmentId',c.environment_id,
+            'version',c.version) || case when c.kind=${memberBarrier} then jsonb_build_object('kind',c.kind) else '{}'::jsonb end
+            order by c.version,c.id) from (
+              select consumer.resource_id,consumer.environment_id,consumer.version,consumer.id,consumer.kind from visible_writes consumer
+              where consumer.environment_id<>w.environment_id and consumer.status='pending' and consumer.kind<>${memberBarrier}
+              and consumer.dependencies @> jsonb_build_array(jsonb_build_object('id',w.id))
+              and exists(select from (${consumerWaits}) barrier where barrier."dependencyId"=w.id and barrier."dependencyVersion"=w.version)
+              union all select b.resource_id,b.environment_id,b.version,b.id,b.kind from boundary_waits b
+              where b."dependencyId"=w.id and b."dependencyVersion"=w.version) c
           ),'[]'::jsonb) as "waitingWrites"
         from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
       ) item

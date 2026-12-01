@@ -1069,6 +1069,104 @@ it("takes a membership someone added to another network interface out before the
   );
 }, 60000);
 
+it("restores a membership swap of a whole VNet through one barrier row, which waits for every leave and holds every join a Settle time", async () => {
+  const { fake, jobs, drift, sent } = await estate();
+  // Leaving blue or green only closes and joining one opens, both into data.
+  // The network interfaces' own NSG references both, so every leave bounds
+  // every join (issue 221).
+  const swapped = zoneVersion(
+    [object("blue", ["vm-app1"]), object("green", ["vm-web1", "vm-web2"])],
+    [
+      rule("blue-metrics", 101, asgId("blue"), 9100),
+      rule("green-metrics", 102, asgId("green"), 9101),
+    ],
+  );
+  await publish(1, {
+    ...swapped,
+    nsgs: swapped.nsgs.map((n) =>
+      n.zoneId === data.id
+        ? {
+            ...n,
+            inbound: [
+              rule("blue-pg", 101, asgId("blue"), 5432),
+              rule("green-sql", 102, asgId("green"), 1433),
+              ...n.inbound,
+            ],
+          }
+        : n,
+    ),
+  });
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  nic(fake, "vm-web1").set(asgId("blue"));
+  nic(fake, "vm-web2").set(asgId("blue"));
+  nic(fake, "vm-app1").set(asgId("green"));
+  await poll(drift, fake, nicId("vm-web1"), nicId("vm-web2"), nicId("vm-app1"));
+  const cookies = await session(randomUUID());
+  const item = finding(await report(cookies), nicId("vm-web1"));
+  expect(item.overwrites).toHaveLength(3);
+  expect((await overwrite(cookies, item)).statusCode).toBe(202);
+  sent.length = 0;
+  await settleOverwrites(jobs);
+  const { rows: steps } = await sql<{
+    id: string;
+    kind: string;
+    resource: string;
+    status: string;
+    started: Date | null;
+    succeeded: Date | null;
+    dependencies: { id: string; wait: string; seconds: number }[];
+  }>`select id,kind,lower(resource_id) resource,status,retry_started_at started,succeeded_at succeeded,dependencies
+    from arm_resource_write where id like 'overwrite/%' order by position`.execute(
+    db,
+  );
+  const barrier = steps.find((w) => w.kind === "memberBarrier");
+  if (!barrier?.succeeded) throw Error("No confirmed barrier row");
+  const index = steps.indexOf(barrier);
+  const leaves = steps.slice(0, index),
+    joins = steps.slice(index + 1);
+  const root = steps.at(-1)?.id ?? "";
+  expect(barrier.id).toBe(root + "/barrier-1");
+  expect(steps.map((w) => w.status)).toEqual(steps.map(() => "confirmed"));
+  expect([leaves.length, joins.length]).toEqual([3, 3]);
+  // One dependency per write before and one per write after, not one per pair.
+  expect(barrier.dependencies.map((d) => [d.id, d.wait, d.seconds])).toEqual(
+    leaves.map((w) => [w.id, "succeeded", 0]),
+  );
+  for (const join of joins)
+    expect(join.dependencies.map((d) => [d.id, d.wait, d.seconds])).toEqual([
+      [barrier.id, "settle", 1],
+    ]);
+  const last = Math.max(...leaves.map((w) => w.succeeded?.getTime() ?? 0));
+  expect(barrier.succeeded.getTime()).toBe(last);
+  for (const join of joins)
+    expect((join.started?.getTime() ?? 0) - last).toBeGreaterThanOrEqual(1000);
+  expect(
+    sent
+      .slice(0, 3)
+      .map((s) => s.nic)
+      .sort(),
+  ).toEqual(["vm-app1", "vm-web1", "vm-web2"].map(nicId).sort());
+  expect(sent).toHaveLength(6);
+  // The barrier is no write of the Audit log.
+  expect(
+    (
+      await sql`select from audit_entry where subject like ${"%" + barrier.id + "%"}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return drifts();
+      },
+      { timeout: 10000, interval: 100 },
+    )
+    .toEqual([]);
+}, 60000);
+
 it("locks a membership Overwrite while NSG Drift or unfinished writes are open in the VNet, and an NSG Overwrite while membership Drift is", async () => {
   const { fake, jobs, drift } = await estate();
   await publish(1, v1);
