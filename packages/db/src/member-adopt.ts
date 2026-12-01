@@ -106,6 +106,35 @@ export async function referenceAdoptEnabled(db: Kysely<Database>) {
   return rows[0]?.enabled === true;
 }
 
+/** ADR 0006: the Managed ASGs with open Drift, on the ASG itself or on a
+ * network interface or private endpoint whose Azure membership names it.
+ * Their references match members the Version does not record. Drift is no
+ * part of the inventory poll, so a Commit reads it again. */
+export async function driftedManagedAsgs(db: Kysely<Database>, tenant: string) {
+  const { rows } = await sql<{
+    kind: "asg" | "nic";
+    resource_id: string;
+    baseline: { asgs?: string[] };
+    differences: { field: string }[];
+  }>`select d.kind,d.resource_id,d.baseline,d.differences from resource_drift d
+    join environment e on e.id=d.environment_id where e.tenant_id=${tenant} and d.kind in ('asg','nic')`.execute(
+    db,
+  );
+  const asgs = new Set<string>();
+  for (const row of rows) {
+    if (row.kind === "asg") asgs.add(key(row.resource_id));
+    for (const { field } of row.differences) {
+      const [, asg] =
+        /^(?:ipv6)?applicationSecurityGroups\/(.+)$/i.exec(field) ?? [];
+      if (asg) asgs.add(key(asg));
+      // Azure took a deleted network interface out of every ASG.
+      else if (field === "resource")
+        for (const id of row.baseline.asgs ?? []) asgs.add(key(id));
+    }
+  }
+  return [...asgs].sort();
+}
+
 /** A deleted member leaves every ASG object, a changed one keeps its pin. */
 export function applyMemberFacts<T extends Pick<RuleBase, "addresses">>(
   base: T,
@@ -256,8 +285,9 @@ export function referenceFacts(
 /** ADR 0006: whether switch and dual-stack facts adopt without Approval.
  * Translated on their own, they may change how NSGs carry ASG members, but
  * open no flow except to and from the IPv6 addresses of the new members.
- * An External ASG whose observation changed is unsettled: its reference
- * matches members the Version does not record. */
+ * An External ASG whose observation changed and a Managed ASG with open Drift
+ * are unsettled: their references match members the Version does not
+ * record. */
 export function referenceAdopt(
   input: Pick<DraftInput, "baseline" | "stored">,
   facts: readonly Fact[],
@@ -319,8 +349,13 @@ export function referenceAdopt(
 }
 
 /** The Environments an Adopt without Approval carries, or undefined when it
- * needs Approval. The switch is read from the Rule base being committed. */
-export function automaticAdoptEnvironments(
+ * needs Approval. The switch of an Object is read from the Rule base being
+ * committed. The operator switch for private endpoint switches and dual-stack
+ * members, and Managed ASG Drift, are read from db, which a publication
+ * passes as its transaction. */
+export async function automaticAdoptEnvironments(
+  db: Kysely<Database>,
+  tenant: string,
   adopt: InventoryProposal | null,
   candidate: Pick<RuleBase, "addresses">,
   result: ReturnType<typeof translateDraft>,
@@ -336,10 +371,12 @@ export function automaticAdoptEnvironments(
     return undefined;
   if (
     references.length &&
-    !referenceAdopt(
-      { baseline: result.previous.base, stored: result.previous },
-      references,
-    )
+    (!(await referenceAdoptEnabled(db)) ||
+      !referenceAdopt(
+        { baseline: result.previous.base, stored: result.previous },
+        references,
+        await driftedManagedAsgs(db, tenant),
+      ))
   )
     return undefined;
   const changed = new Set(result.preview.nsgs.map((n) => key(n.managedNsgId)));

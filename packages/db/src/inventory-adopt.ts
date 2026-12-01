@@ -15,6 +15,7 @@ import { validInventoryProposal } from "./inventory-flags.js";
 import {
   applyMemberFacts,
   automaticExternalAsgs,
+  driftedManagedAsgs,
   dualStackJoins,
   memberFacts,
   provenExternalFacts,
@@ -160,12 +161,15 @@ export async function reconcileInventory(
       if (!(error instanceof RangeError)) throw error;
       checkPaths = false;
     }
-  // An External ASG whose observation changed is matched by its reference
-  // with members the Version does not record yet.
-  const unsettled = changes.flatMap((f) =>
-    f.kind === "externalAsg" ? [f.id] : [],
-  );
-  const references = (await referenceAdoptEnabled(db))
+  // An External ASG whose observation changed, and a Managed ASG with open
+  // Drift, are matched by their references with members the Version does not
+  // record yet.
+  const enabled = await referenceAdoptEnabled(db);
+  const unsettled = [
+    ...changes.flatMap((f) => (f.kind === "externalAsg" ? [f.id] : [])),
+    ...(enabled ? await driftedManagedAsgs(db, tenant) : []),
+  ];
+  const references = enabled
     ? classifyFacts(
         { baseline: base, stored },
         [
@@ -289,7 +293,15 @@ export async function reconcileInventory(
           db,
         )
       ).rows.length > 0);
-  const taken = new Set(proposal?.facts.map((f) => f.id));
+  // A stalled automatic Adopt that carries part of an observed change, such
+  // as a dual-stack member without the other changes of its ASG, no longer
+  // holds back the rest of that change.
+  const observed = [...changes, ...members];
+  const taken = new Set(
+    proposal?.facts.flatMap((f) =>
+      stalled && !observed.some((o) => isDeepStrictEqual(o, f)) ? [] : [f.id],
+    ),
+  );
   const { eligible, reviewed } =
     proposal && !stalled && !heldBack
       ? { eligible: [], reviewed: undefined }

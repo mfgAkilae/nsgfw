@@ -125,7 +125,9 @@ const asgRows = (rows: readonly NsgRule[]) =>
  * reference may match IPv6 addresses, or whose Azure membership differs from
  * the candidate's, is not known exactly. An NSG that references one must keep
  * all rows outside IPv6, so the NSG of a Zone that got its first or lost its
- * last private endpoint cannot trade it for member IPs. */
+ * last private endpoint cannot trade it for member IPs. A Managed ASG with
+ * open membership Drift is not known at all, and no NSG that references it
+ * may change. */
 export function referenceAdoptable(
   result: ReturnType<typeof translateDraft>,
   {
@@ -159,8 +161,8 @@ export function referenceAdoptable(
       )
       .map((asg) => asg.id.toLowerCase()),
   );
-  for (const group of managedAsgs(result.snapshot.base.addresses).keys())
-    ipv4Only.add(group);
+  const managed = new Set(managedAsgs(result.snapshot.base.addresses).keys());
+  for (const group of managed) if (!unsettled.has(group)) ipv4Only.add(group);
   for (const change of result.preview.nsgs) {
     const id = change.managedNsgId.toLowerCase();
     const before = result.previous.nsgs.find(
@@ -179,7 +181,12 @@ export function referenceAdoptable(
           asg.toLowerCase(),
         ),
       );
-      if ([...referenced].some((asg) => !asgs.has(asg))) return false;
+      if (
+        [...referenced].some(
+          (asg) => !asgs.has(asg) || (managed.has(asg) && unsettled.has(asg)),
+        )
+      )
+        return false;
       if (
         [...referenced].some((asg) => !ipv4Only.has(asg)) &&
         (switched.has(zone.id) ||
