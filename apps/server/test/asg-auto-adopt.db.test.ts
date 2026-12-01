@@ -55,7 +55,9 @@ import {
 import { prepareEmergencyRevert } from "../../../packages/db/src/history-drafts.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { deploymentPrecheck } from "../src/deployment-precheck.js";
+import { terraformGithubJobs } from "../src/terraform-github.js";
 import { configureAlerts } from "./alert-fixture.js";
+import { terraformGitFixture } from "./terraform-git-fixture.js";
 
 const group = zone.vnetId.split("/providers/")[0] ?? "";
 const memberVnet = zone.vnetId.replace(/estate$/, "members");
@@ -2772,4 +2774,292 @@ it("proposes the other changes of an External ASG for Approval once the automati
   expect(facts).toContain(aks.toLowerCase());
   expect(facts).toContain(nicId("node-2").toLowerCase());
   expect(facts).not.toContain(nicId("node-0").toLowerCase());
+}, 90000);
+
+/** The Environment moves to a bootstrapped Terraform root. */
+const terraformMode = () =>
+  db
+    .updateTable("environment")
+    .set({
+      deployment_mode: "Terraform",
+      terraform_bootstrapped: true,
+      terraform_bootstrap_state: JSON.stringify({
+        completed: [subscriptionId],
+      }),
+      terraform_settings: JSON.stringify({
+        owner: "test",
+        name: "terraform",
+        baseBranch: "main",
+        pathPattern: ".",
+        autoMerge: false,
+        contractVersion: 1,
+        applyTimeoutMinutes: 120,
+      }),
+    })
+    .where("id", "=", envId)
+    .execute();
+
+it("refuses adopting an ASG in place in a Terraform Environment and blocks a Preview that still carries one", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableAutoAdopt();
+  const network = observed();
+  const member = (name: string, address: string) => ({
+    id: nicId(name),
+    addresses: [{ subnetId: appSubnet, address }],
+  });
+  network.externalAsgs = [
+    {
+      id: asgId("legacy"),
+      ipv6OnlyMemberIds: [],
+      members: [member("app-1", "10.1.1.10")],
+    },
+    {
+      id: asgId("spare"),
+      ipv6OnlyMemberIds: [],
+      members: [member("app-2", "10.1.1.11")],
+    },
+  ];
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  const adopt = (id: string, name: string) =>
+    putObject(admin, {
+      id,
+      name,
+      kind: "managedAsg",
+      workloads: [],
+      adoptAsgId: asgId(name),
+    });
+  // Drafted while the Environment still deployed through ARM.
+  const adopted = await adopt("legacy-hosts", "legacy");
+  expect(adopted.statusCode, adopted.body).toBe(200);
+  await edit(admin, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  await terraformMode();
+  // The pipeline would create the ASG that already exists.
+  const refused = await adopt("spare-hosts", "spare");
+  expect(refused.statusCode).toBe(422);
+  expect(refused.json()).toEqual({
+    errors: [{ code: "asgAdoptTerraform", params: { path: ["adoptAsgId"] } }],
+  });
+  // The next revision of the draft gets a Preview that names the adoption.
+  const probe = await putObject(admin, {
+    id: "probe",
+    name: "Probe",
+    kind: "ip",
+    address: "10.9.9.9",
+  });
+  expect(probe.statusCode, probe.body).toBe(200);
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: admin,
+          })
+        ).json<{ summary: { reason?: string } | null }>().summary?.reason,
+      { timeout: 10000 },
+    )
+    .toBe("asgAdoptTerraform");
+}, 60000);
+
+it("lets a Draft drop an ASG adopted in place before its Environment moved to Terraform, and deploys without writing that ASG", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableAutoAdopt();
+  const legacy = asgId("legacy");
+  const network = observed();
+  network.externalAsgs = [
+    {
+      id: legacy,
+      ipv6OnlyMemberIds: [],
+      members: [
+        {
+          id: nicId("app-1"),
+          addresses: [{ subnetId: appSubnet, address: "10.1.1.10" }],
+        },
+      ],
+    },
+  ];
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  const adopted = await putObject(admin, {
+    id: "legacy-hosts",
+    name: "Legacy",
+    kind: "managedAsg",
+    workloads: [],
+    adoptAsgId: legacy,
+  });
+  expect(adopted.statusCode, adopted.body).toBe(200);
+  const draft = await edit(admin, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect((await post(app, admin, draft)).statusCode).toBe(201);
+  await terraformMode();
+  // Azure holds the Deployed NSG and subnet, and the ASG untagged with its
+  // member.
+  const azure = new Map<
+    string,
+    {
+      id: string;
+      location?: string;
+      tags?: Record<string, unknown>;
+      properties: Record<string, unknown>;
+    }
+  >();
+  for (const row of await db
+    .selectFrom("deployed_state")
+    .selectAll()
+    .where("environment_id", "=", envId)
+    .execute()) {
+    const { value } = row;
+    azure.set(
+      row.resource_id.toLowerCase(),
+      "managedNsgId" in value
+        ? {
+            id: row.resource_id,
+            location: "eastus",
+            tags: {},
+            properties: {
+              securityRules: armSecurityRules(value),
+              flushConnection: false,
+              provisioningState: "Succeeded",
+            },
+          }
+        : {
+            id: row.resource_id,
+            properties: {
+              networkSecurityGroup: value.nsgId && { id: value.nsgId },
+              provisioningState: "Succeeded",
+            },
+          },
+    );
+  }
+  azure.set(legacy.toLowerCase(), {
+    id: legacy,
+    location: "eastus",
+    tags: {},
+    properties: { provisioningState: "Succeeded" },
+  });
+  const member = [
+    {
+      name: "primary",
+      properties: {
+        privateIPAddress: "10.1.1.10",
+        privateIPAddressVersion: "IPv4",
+        subnet: { id: appSubnet },
+        applicationSecurityGroups: [{ id: legacy }],
+      },
+    },
+  ];
+  azure.set(nicId("app-1").toLowerCase(), {
+    id: nicId("app-1"),
+    properties: { provisioningState: "Succeeded", ipConfigurations: member },
+  });
+  const { git, pulls, revisions } = terraformGitFixture();
+  const terraform = terraformGithubJobs(db, tenantId, git, {
+    get: (id) => Promise.resolve(azure.get(id.toLowerCase()) ?? null),
+  });
+  const deployment = async () => {
+    await terraform.deploy(tenantId, envId);
+    return (
+      await sql<{
+        version: number;
+        status: string;
+        error: string | null;
+      }>`select version,status,error from arm_deployment where environment_id=${envId}
+        order by version desc limit 1`.execute(db)
+    ).rows[0];
+  };
+  // Only an ARM Deployment records the adopted ASG as Deployed, so the
+  // pipeline would create the ASG that exists.
+  await expect
+    .poll(deployment, { timeout: 20000, interval: 100 })
+    .toMatchObject({ status: "failed", error: "Drift: " + legacy });
+  expect(pulls.size).toBe(0);
+  // A Draft drops the Rule and the object, and closes some traffic, so the
+  // Deployment pre-checks the root.
+  const dropped = await app.inject({
+    method: "POST",
+    url: "/api/rules/actions",
+    cookies: admin,
+    headers: { origin },
+    payload: {
+      token: (await workspace(admin)).token,
+      verb: "delete",
+      ids: ["legacy"],
+    },
+  });
+  expect(dropped.statusCode, dropped.body).toBe(200);
+  const removed = await app.inject({
+    method: "DELETE",
+    url: "/api/objects/addresses/legacy-hosts",
+    cookies: admin,
+    headers: { origin },
+    payload: { token: (await workspace(admin)).token },
+  });
+  expect(removed.statusCode, removed.body).toBe(200);
+  const closing = await edit(admin, "closing", "Closing", "create");
+  expect((await post(app, admin, closing)).statusCode).toBe(201);
+  await expect
+    .poll(
+      async () => {
+        await terraform.deploy(tenantId, envId);
+        return pulls.size;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe(1);
+  const bytes = revisions.get("merge-1")?.get("nsgfw.contract.json");
+  const pull = pulls.get(1);
+  if (!bytes || !pull) throw new Error("Missing Terraform pull request");
+  const contract = JSON.parse(bytes) as {
+    nsgs: Record<
+      string,
+      {
+        location: string;
+        flushConnection: boolean;
+        tags: Record<string, string>;
+        securityRules: unknown[];
+      }
+    >;
+    asgs: Record<string, unknown>;
+    asgMemberships: Record<string, unknown>;
+  };
+  // The contract holds no Managed ASG, so the pipeline leaves the ASG alone.
+  expect(contract.asgs).toEqual({});
+  expect(contract.asgMemberships).toEqual({});
+  pull.state = "merged";
+  revisions.set("main", new Map([["nsgfw.contract.json", bytes]]));
+  for (const [id, nsg] of Object.entries(contract.nsgs)) {
+    const live = azure.get(id);
+    if (!live) throw new Error("Missing NSG " + id);
+    live.location = nsg.location;
+    live.tags = { ...live.tags, ...nsg.tags };
+    live.properties = {
+      ...live.properties,
+      securityRules: structuredClone(nsg.securityRules),
+      flushConnection: nsg.flushConnection,
+    };
+  }
+  await expect
+    .poll(deployment, { timeout: 20000, interval: 100 })
+    .toMatchObject({ status: "deployed", error: null });
+  expect(
+    (
+      await sql`select kind from arm_resource_write where environment_id=${envId}
+        and version=${await latestVersion()} order by position`.execute(db)
+    ).rows,
+  ).toEqual([{ kind: "updateNsg" }]);
+  expect(azure.get(legacy.toLowerCase())?.tags).toEqual({});
+  expect(member[0]?.properties.applicationSecurityGroups).toEqual([
+    { id: legacy },
+  ]);
+  expect(await deployedAsgs()).toEqual([]);
 }, 90000);

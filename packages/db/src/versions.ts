@@ -1390,6 +1390,10 @@ async function publishReviewedVersion(
         observed.memberEnvironments,
         source.memberEnvironments,
       ) ||
+      !isDeepStrictEqual(
+        observed.terraformEnvironments,
+        source.terraformEnvironments,
+      ) ||
       !isDeepStrictEqual(observed.observedVnets, source.observedVnets);
     const draft = changed
       ? materializePreview({
@@ -1444,7 +1448,8 @@ async function publishReviewedVersion(
     const actual = computeDraftPreview(draft, translated);
     if (
       actual.status === "blocked" &&
-      actual.reason === "managedAsgWriterRequired"
+      (actual.reason === "managedAsgWriterRequired" ||
+        actual.reason === "asgAdoptTerraform")
     )
       return { status: 409, body: { reason: actual.reason } } as const;
     const missing = missingCommitEditorScopes(requirements, grants);

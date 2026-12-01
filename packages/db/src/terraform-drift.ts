@@ -28,6 +28,7 @@ import {
   type DeployedArmCheckpoint,
 } from "./deployed-arm-checkpoint.js";
 import { recoveryStatus } from "./instance-recovery.js";
+import { memberCheckpoint } from "./member-drift.js";
 import { verifiedPrecheckScopes } from "./precheck.js";
 import { submittedReviews } from "./approval-review.js";
 import { scopedRead } from "./coverage-access.js";
@@ -89,7 +90,9 @@ export async function terraformDriftCheckpoints(db: Db, env: string) {
     resource_id: string;
     checkpoint: DeployedArmCheckpoint;
   }>`select lower(s.resource_id) resource_id,${deployedArmCheckpoint} checkpoint
-    from deployed_state s where s.environment_id=${env}`.execute(db);
+    from deployed_state s where s.environment_id=${env}
+    union all select lower(m.resource_id),${memberCheckpoint} from deployed_member m
+    where m.environment_id=${env}`.execute(db);
   return new Map(
     rows.map((row) => [
       row.resource_id,
@@ -365,6 +368,10 @@ export async function terraformRootFindings(
     ...e,
     unavailable: unavailable.has(e.id),
   }));
+  // Every apply of a root writes its confirmed membership (ADR 0010). A
+  // deleted network interface leaves through an Adopt instead (ADR 0006).
+  // An interface outside every Managed ASG has no association the apply
+  // could remove, so its Drift stays with the resource.
   const drift = (
     await sql<{
       environment_id: string;
@@ -372,9 +379,14 @@ export async function terraformRootFindings(
       baseline: unknown;
       differences: unknown;
     }>`select d.environment_id,d.resource_id,d.baseline,d.differences from resource_drift d
-      where d.environment_id=any(${ids}::uuid[]) and exists(select from deployed_state s
+      where d.environment_id=any(${ids}::uuid[]) and (exists(select from deployed_state s
         where s.environment_id=d.environment_id and s.kind=d.kind and lower(s.resource_id)=d.resource_id
         and ${deployedArmCheckpoint}=d.baseline)
+        or (d.kind in ('asg','nic') and d.member->>'privateEndpoint' is null
+          and not (d.kind='nic' and d.differences @> '[{"field":"resource"}]'::jsonb)
+          and exists(select from deployed_member m where m.environment_id=d.environment_id
+            and m.kind=d.kind and lower(m.resource_id)=d.resource_id and ${memberCheckpoint}=d.baseline
+            and (m.kind='asg' or jsonb_array_length(m.value->'asgs')>0))))
       and not exists(select from arm_resource_write w where w.environment_id=d.environment_id
         and lower(w.resource_id)=d.resource_id and w.status='inflight')
       order by d.resource_id`.execute(db)

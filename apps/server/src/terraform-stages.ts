@@ -3,10 +3,21 @@ import {
   terraformMembership,
 } from "./terraform-membership.js";
 import { terraformOverwriteStep } from "./terraform-overwrite.js";
-import { armDifferences, armMatches, type deploymentArm } from "@nsgfw/azure";
+import {
+  armDifferences,
+  armMatches,
+  ipv6OnlyAsgs,
+  type deploymentArm,
+} from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
-import { engineVersion, type ManagedNsg, type WriteState } from "@nsgfw/engine";
+import {
+  engineVersion,
+  type ManagedAsgState,
+  type ManagedNsg,
+  type MemberNic,
+  type WriteState,
+} from "@nsgfw/engine";
 import {
   UnverifiableRevision,
   type PullRequest,
@@ -42,14 +53,52 @@ interface PlannedWrite {
   terraform_step: number | null;
   resource_id: string;
   target: ArmTarget | null;
-  engine_value: Value | null;
+  engine_value: Value | ManagedAsgState | MemberNic | null;
   dependencies: {
+    id?: string;
     peerEnvironment?: string;
     seconds?: number;
     version?: number;
   }[];
   ready: boolean;
   kind?: string;
+}
+const memberKinds = new Set(["createAsg", "deleteAsg", "updateNic"]);
+const isMember = (write: Pick<PlannedWrite, "kind">) =>
+  memberKinds.has(write.kind ?? "");
+
+interface MemberRow {
+  kind: "asg" | "nic";
+  resource_id: string;
+  value: ManagedAsgState | MemberNic;
+  arm_state: ArmTarget;
+}
+/** Managed ASGs and memberships the tool confirmed in the Environment (ADR 0024). */
+async function deployedMembers(db: Db, env: string) {
+  const { rows } = await sql<MemberRow>`select kind,resource_id,value,arm_state
+    from deployed_member where environment_id=${env} order by kind,resource_id`.execute(
+    db,
+  );
+  return rows;
+}
+/** Membership the tool confirmed in the roots. Every apply of a root writes
+ * it again, so Azure must still show it (ADR 0010). */
+export async function rootMembers(
+  db: Db,
+  env: string,
+  settings: TerraformSettings,
+  roots: ReadonlySet<string>,
+) {
+  const targets = new Map<string, ArmTarget>();
+  for (const row of await deployedMembers(db, env)) {
+    const id = row.resource_id.toLowerCase();
+    if (
+      roots.has(terraformRoot(settings.pathPattern, id.split("/")[2] ?? "")) &&
+      (row.kind === "asg" || (row.value as MemberNic).asgs.length)
+    )
+      targets.set(id, row.arm_state);
+  }
+  return targets;
 }
 export interface Stage {
   version: number;
@@ -66,7 +115,10 @@ export async function stageFiles(
   env: string,
   settings: TerraformSettings,
   stage: Pick<Stage, "version" | "position">,
-  writes: Pick<PlannedWrite, "resource_id" | "target" | "engine_value">[],
+  writes: Pick<
+    PlannedWrite,
+    "resource_id" | "kind" | "target" | "engine_value"
+  >[],
   contractEngineVersion = engineVersion,
   extraRoots: readonly string[] = [],
 ) {
@@ -88,18 +140,37 @@ export async function stageFiles(
         : null);
     if (arm) resources.set(resource_id.toLowerCase(), { value, arm });
   }
-  for (const { resource_id, target, engine_value } of writes) {
+  // Every pull request carries the whole root: later steps keep their
+  // Deployed membership (ADR 0010).
+  const asgs = new Map<string, { value: ManagedAsgState; arm: ArmTarget }>();
+  const nics = new Map<string, MemberNic>();
+  for (const row of await deployedMembers(db, env)) {
+    const id = row.resource_id.toLowerCase();
+    if (row.kind === "asg")
+      asgs.set(id, { value: row.value as ManagedAsgState, arm: row.arm_state });
+    else nics.set(id, row.value as MemberNic);
+  }
+  for (const write of writes) {
+    const { resource_id, target, engine_value } = write;
     const id = resource_id.toLowerCase();
+    if (isMember(write)) {
+      if (write.kind === "updateNic" && engine_value)
+        nics.set(id, engine_value as MemberNic);
+      else if (write.kind === "createAsg" && target && engine_value)
+        asgs.set(id, { value: engine_value as ManagedAsgState, arm: target });
+      else if (write.kind === "deleteAsg") asgs.delete(id);
+      continue;
+    }
     if (target && engine_value)
-      resources.set(id, { value: engine_value, arm: target });
+      resources.set(id, { value: engine_value as Value, arm: target });
     else resources.delete(id);
   }
   type Root = {
     root: string;
     nsgs: RootTarget["nsgs"][number][];
     subnetAssociations: RootTarget["subnetAssociations"][number][];
-    asgs: [];
-    asgMemberships: [];
+    asgs: RootTarget["asgs"][number][];
+    asgMemberships: RootTarget["asgMemberships"][number][];
   };
   const roots = new Map<string, Root>();
   const touched = new Set([
@@ -149,6 +220,27 @@ export async function stageFiles(
         managedNsgId: arm.nsgId,
       });
   }
+  const rootOf = (id: string) =>
+    roots.get(terraformRoot(settings.pathPattern, id.split("/")[2] ?? ""));
+  for (const [id, { value, arm }] of asgs) {
+    const root = rootOf(id);
+    if (!root || arm.kind !== "asg") continue;
+    const location = arm.location ?? value.location;
+    if (!location) throw new Error("Incomplete Terraform ASG target");
+    root.asgs.push({
+      id: value.id,
+      location,
+      contentVersion: Number(arm.tags["nsgfw-version"]),
+    });
+  }
+  // One association per atom: a network interface in one Managed ASG. The
+  // provider writes it on the IPv4 IP configurations (ADR 0006).
+  for (const [id, nic] of nics)
+    for (const asg of nic.asgs)
+      rootOf(id)?.asgMemberships.push({
+        networkInterfaceId: nic.nicId,
+        asgId: asg,
+      });
   return renderDataContracts({
     instanceId: instance.id,
     engineVersion: contractEngineVersion,
@@ -262,6 +354,14 @@ async function observeStage(
           ))
             targets.set(id, { kind: "subnet", nsgId: association.nsgKey });
         }
+        // Membership the step leaves alone must still show in Azure.
+        for (const [id, target] of await rootMembers(
+          trx,
+          env,
+          settings,
+          stageRoots(stage),
+        ))
+          if (!targets.has(id)) targets.set(id, target);
         const scopedResources = new Set(
           [...baselines.keys()].map((id) => id.toLowerCase()),
         );
@@ -305,7 +405,7 @@ async function observeStage(
     "Terraform pull request merged, but Azure did not show the contract before the apply timeout.";
   if (observed) {
     for (const [id, target] of targets) {
-      if (!target) continue;
+      if (!target || target.kind === "asg" || target.kind === "nic") continue;
       await sql`update deployed_state set arm_state=${JSON.stringify(target)}::jsonb
         where environment_id=${env} and kind=${target.kind}
         and lower(resource_id)=${id} and arm_state is distinct from ${JSON.stringify(target)}::jsonb`.execute(
@@ -313,6 +413,22 @@ async function observeStage(
       );
     }
     for (const write of writes) {
+      if (isMember(write)) {
+        // As in ARM mode, a network interface that left every Managed ASG
+        // keeps its row for waits in other Environments.
+        const member = write.kind === "updateNic" ? "nic" : "asg";
+        if (write.target && write.engine_value)
+          await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+            values(${env},${member},${write.resource_id},${JSON.stringify(write.engine_value)}::jsonb,${JSON.stringify(write.target)}::jsonb,clock_timestamp())
+            on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
+            trx,
+          );
+        else
+          await sql`delete from deployed_member where environment_id=${env} and kind=${member} and lower(resource_id)=lower(${write.resource_id})`.execute(
+            trx,
+          );
+        continue;
+      }
       const kind = write.kind === "associateSubnet" ? "subnet" : "nsg";
       const target = targets.get(write.resource_id.toLowerCase());
       if (target && write.engine_value)
@@ -348,6 +464,16 @@ async function observeStage(
 
 class TerraformDrift extends Error {}
 
+function stageRoots(stage: Pick<Stage, "files">) {
+  return new Set(
+    Object.keys(stage.files).map((path) =>
+      path === "nsgfw.contract.json"
+        ? "."
+        : path.slice(0, -"/nsgfw.contract.json".length),
+    ),
+  );
+}
+
 export async function stageBaselines(
   db: Db,
   tenant: string,
@@ -355,13 +481,11 @@ export async function stageBaselines(
   settings: TerraformSettings,
   stage: Pick<Stage, "version" | "files" | "write_ids" | "pull">,
 ) {
-  const touched = new Set(
-    Object.keys(stage.files).map((path) =>
-      path === "nsgfw.contract.json"
-        ? "."
-        : path.slice(0, -"/nsgfw.contract.json".length),
-    ),
-  );
+  const touched = stageRoots(stage);
+  const inRoot = (id: string) =>
+    touched.has(
+      terraformRoot(settings.pathPattern, id.toLowerCase().split("/")[2] ?? ""),
+    );
   const deployed = await db
     .selectFrom("deployed_state")
     .selectAll()
@@ -369,25 +493,40 @@ export async function stageBaselines(
     .execute();
   const { rows } = await sql<{
     resource_id: string;
-  }>`select resource_id from arm_resource_write
+    kind: string;
+    member_baseline: ArmBaseline | null;
+  }>`select resource_id,kind,member_baseline from arm_resource_write
     where environment_id=${env} and version=${stage.version} and id=any(${stage.write_ids}::text[])`.execute(
     db,
   );
-  const pending = rows.map((row) => row.resource_id);
   const baselines = new Map<string, ArmBaseline | null>();
-  for (const row of deployed) {
-    const id = row.resource_id.toLowerCase();
-    if (
-      touched.has(terraformRoot(settings.pathPattern, id.split("/")[2] ?? ""))
-    )
+  for (const row of deployed)
+    if (inRoot(row.resource_id))
       baselines.set(
         row.resource_id,
         deployedBaseline(row.arm_state, row.value),
       );
+  // Every apply of the root reapplies its memberships, so the Drift
+  // pre-check covers them too (ADR 0010).
+  for (const row of await deployedMembers(db, env))
+    if (
+      inRoot(row.resource_id) &&
+      (row.kind === "asg" || (row.value as MemberNic).asgs.length)
+    )
+      baselines.set(row.resource_id, row.arm_state);
+  const tracked = new Map(
+    [...baselines.keys()].map((id) => [id.toLowerCase(), id]),
+  );
+  for (const write of rows) {
+    const id = write.resource_id.toLowerCase();
+    // A membership write expects its own baseline, as at ARM dispatch.
+    if (isMember(write)) {
+      const known = tracked.get(id);
+      if (known !== undefined) baselines.delete(known);
+      baselines.set(write.resource_id, write.member_baseline);
+      tracked.set(id, write.resource_id);
+    } else if (!tracked.has(id)) baselines.set(write.resource_id, null);
   }
-  const tracked = new Set([...baselines.keys()].map((id) => id.toLowerCase()));
-  for (const id of pending)
-    if (!tracked.has(id.toLowerCase())) baselines.set(id, null);
   const membership = await terraformMembership(db, tenant, env);
   const authorized = new Set(
     membership.subscriptions.filter(
@@ -410,6 +549,180 @@ export async function stageBaselines(
       "Terraform root is outside verified and bootstrapped Membership.",
     );
   return baselines;
+}
+
+/** The provider writes a network interface only when the apply creates or
+ * deletes one of its associations: for a membership write of the step, or
+ * where Azure differs from its confirmed membership. That write copies the
+ * ASGs of an IPv6 IP configuration onto the IPv4 ones (ADR 0006). */
+export function ipv6UnionRefusal(
+  id: string,
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+  baseline: ArmBaseline | null,
+  written: boolean,
+) {
+  if (!live || baseline?.kind !== "nic") return undefined;
+  if (
+    !written &&
+    !armDifferences(live, baseline).some((difference) =>
+      difference.field.startsWith("applicationSecurityGroups/"),
+    )
+  )
+    return undefined;
+  return ipv6CopyRefusal(id, live);
+}
+
+/** The refusal for a network interface that the apply writes. */
+export function ipv6CopyRefusal(
+  id: string,
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+) {
+  if (!live) return undefined;
+  const copied = ipv6OnlyAsgs(live);
+  return copied.length
+    ? "Terraform would copy ASGs from an IPv6 IP configuration of " +
+        id +
+        " onto its IPv4 IP configurations: " +
+        copied.join(", ")
+    : undefined;
+}
+
+/** Managed ASGs and memberships that the Terraform state holds apart from
+ * the Deployed state: a merged step that Azure showed only after the apply
+ * timeout changed them, and no observed step of the root changed them since.
+ * Keys follow the Data contract; the value tells whether the state holds it.
+ * Only stages of the given root paths count: a root module that moved to a
+ * new path starts with its own state. */
+export async function terraformAhead(
+  db: Db,
+  env: string,
+  paths: Iterable<string>,
+) {
+  type Key = { held: boolean; timedOut: boolean };
+  const ahead = new Map<string, boolean>();
+  for (const path of paths) {
+    // Before the first timed-out stage every key follows the observed stage
+    // just ahead of it.
+    const { rows } = await sql<{ status: string; bytes: string }>`
+      with merged as (
+        select version,position,status,files->>${path} as bytes from terraform_stage
+        where environment_id=${env} and files ? ${path}
+        and status in ('observed','applyTimeout') and pull->>'state'='merged'
+      ), first_timeout as (
+        select array[version,position] as at from merged where status='applyTimeout'
+        order by version,position limit 1
+      )
+      select status,bytes from merged
+      where array[version,position] >= coalesce(
+        (select array[m.version,m.position] from merged m,first_timeout f
+          where array[m.version,m.position] < f.at order by m.version desc,m.position desc limit 1),
+        (select at from first_timeout))
+      order by version,position`.execute(db);
+    const keys = new Map<string, Key>();
+    for (const stage of rows) {
+      const contract = JSON.parse(stage.bytes) as {
+        asgs?: Record<string, unknown>;
+        asgMemberships?: Record<string, unknown>;
+      };
+      const held = new Set([
+        ...Object.keys(contract.asgs ?? {}),
+        ...Object.keys(contract.asgMemberships ?? {}),
+      ]);
+      for (const key of new Set([...keys.keys(), ...held]))
+        if ((keys.get(key)?.held ?? false) !== held.has(key))
+          keys.set(key, {
+            held: held.has(key),
+            timedOut: stage.status === "applyTimeout",
+          });
+    }
+    for (const [key, { held, timedOut }] of keys)
+      if (timedOut) ahead.set(key, held);
+  }
+  return ahead;
+}
+
+/** Network interfaces whose associations in the Terraform state differ from
+ * the stage's files. The apply creates or deletes those associations, so the
+ * provider writes the network interface although the step does not. */
+export function aheadWrites(
+  ahead: ReadonlyMap<string, boolean>,
+  files: Record<string, string>,
+) {
+  const held = new Set(
+    Object.values(files).flatMap((bytes) =>
+      Object.keys(
+        (JSON.parse(bytes) as { asgMemberships?: Record<string, unknown> })
+          .asgMemberships ?? {},
+      ),
+    ),
+  );
+  return new Set(
+    [...ahead].flatMap(([key, inState]) => {
+      const [nic, asg] = key.split("|");
+      return asg !== undefined && nic && held.has(key) !== inState ? [nic] : [];
+    }),
+  );
+}
+
+/** Whether every association or Managed ASG that the write changes is one
+ * the Terraform state already holds as the write's target. */
+function aheadAsTarget(
+  ahead: ReadonlyMap<string, boolean>,
+  id: string,
+  baseline: ArmBaseline | null,
+  target: ArmTarget | null,
+) {
+  const changes: [string, boolean][] = [];
+  if (baseline?.kind === "nic" || target?.kind === "nic") {
+    const asgs = (state: ArmBaseline | null) =>
+      new Set(
+        state?.kind === "nic" ? state.asgs.map((a) => a.toLowerCase()) : [],
+      );
+    const before = asgs(baseline),
+      after = asgs(target);
+    for (const asg of new Set([...before, ...after]))
+      if (before.has(asg) !== after.has(asg))
+        changes.push([id + "|" + asg, after.has(asg)]);
+  } else if ((baseline === null) !== (target === null))
+    changes.push([id, target !== null]);
+  return (
+    changes.length > 0 &&
+    changes.every(([key, held]) => ahead.get(key) === held)
+  );
+}
+
+/** Targets of the stage's membership writes. Azure may show them before this
+ * step only where a merged step that timed out put them into the Terraform
+ * state (ADR 0010). The content Version of a Managed ASG follows with the
+ * apply. */
+async function memberTargets(db: Db, env: string, stage: Stage) {
+  const { rows } = await sql<{
+    resource_id: string;
+    kind: string;
+    target: ArmTarget | null;
+  }>`select resource_id,kind,target from arm_resource_write
+    where environment_id=${env} and version=${stage.version} and id=any(${stage.write_ids}::text[])`.execute(
+    db,
+  );
+  return new Map(
+    rows.flatMap((write) =>
+      isMember(write)
+        ? [
+            [
+              write.resource_id.toLowerCase(),
+              write.target?.kind === "asg"
+                ? {
+                    ...write.target,
+                    tags: {
+                      "nsgfw-managed-by": write.target.tags["nsgfw-managed-by"],
+                    },
+                  }
+                : write.target,
+            ] as const,
+          ]
+        : [],
+    ),
+  );
 }
 
 /** Drift that the Version's Change set adopted or its committer confirmed. */
@@ -477,7 +790,10 @@ async function precheck(
     accepted.adopted.size || accepted.confirmed.size
       ? await terraformDriftCheckpoints(db, env)
       : undefined;
-  for (const [id, baseline] of baselines) {
+  const targets = await memberTargets(db, env, stage);
+  const ahead = await terraformAhead(db, env, Object.keys(stage.files));
+  const rewritten = aheadWrites(ahead, stage.files);
+  const read = async (id: string) => {
     const live = await armReader.get(id).catch(() => {
       throw new TerraformDrift(
         "Terraform Drift pre-check could not read " + id,
@@ -490,11 +806,37 @@ async function precheck(
       throw new TerraformDrift(
         "Terraform Drift pre-check found incomplete provisioning for " + id,
       );
+    return live;
+  };
+  // A network interface outside the Deployed membership has no baseline to
+  // drift from; nsgfw's files decide what its associations become.
+  const known = new Set([...baselines.keys()].map((id) => id.toLowerCase()));
+  for (const id of rewritten) {
+    if (known.has(id)) continue;
+    const refusal = ipv6CopyRefusal(id, await read(id));
+    if (refusal) throw new TerraformDrift(refusal);
+  }
+  for (const [id, baseline] of baselines) {
+    const live = await read(id);
+    const key = id.toLowerCase();
+    const target = targets.get(key) ?? null;
     if (
       !armMatches(live, baseline) &&
+      !(
+        targets.has(key) &&
+        armMatches(live, target) &&
+        aheadAsTarget(ahead, key, baseline, target)
+      ) &&
       !(checkpoints && acceptedDrift(id, live, checkpoints, accepted))
     )
       throw new TerraformDrift("Drift: " + id);
+    const refusal = ipv6UnionRefusal(
+      id,
+      live,
+      baseline,
+      targets.has(key) || rewritten.has(key),
+    );
+    if (refusal) throw new TerraformDrift(refusal);
   }
   // The hand edits an automatic Version restores without a confirmation.
   return unconfirmed.automatic ? unconfirmed.paths : [];
@@ -604,16 +946,56 @@ export async function terraformStep(
   if (deadlineOnly) return;
   if (!active) {
     if (job.status !== "running" || batched) return;
-    const { rows } = await sql<PlannedWrite & { status: string }>`
-      select id,position,terraform_step,resource_id,target,engine_value,dependencies,status,due_at<=statement_timestamp() as ready
+    const { rows } = await sql<
+      PlannedWrite & { status: string; error: string | null }
+    >`
+      select id,position,terraform_step,resource_id,kind,target,engine_value,dependencies,status,error,due_at<=statement_timestamp() as ready
       from arm_resource_write where environment_id=${env} and version=${job.version} order by position,id
     `.execute(trx);
-    const pending = rows.filter((write) => write.status === "pending");
+    // A write held for member steps fails without a stage. Like an ARM
+    // Deployment, this one ends once the writes behind it are all that is
+    // left, and they fail as "Dependency failed.", which a retry releases.
+    const failed = rows.filter((write) => write.status === "failed");
+    const blocked = new Set(failed.map((write) => write.id));
+    for (let grown = true; grown;) {
+      grown = false;
+      for (const write of rows)
+        if (
+          write.status === "pending" &&
+          !blocked.has(write.id) &&
+          write.dependencies.some(
+            (dep) =>
+              !dep.peerEnvironment &&
+              (dep.version ?? job.version) === job.version &&
+              dep.id !== undefined &&
+              blocked.has(dep.id),
+          )
+        ) {
+          blocked.add(write.id);
+          grown = true;
+        }
+    }
+    const pending = rows.filter(
+      (write) => write.status === "pending" && !blocked.has(write.id),
+    );
     if (!pending.length) {
       if (rows.every((write) => write.status === "confirmed"))
         await sql`update arm_deployment set status='deployed' where environment_id=${env} and version=${job.version}`.execute(
           trx,
         );
+      else if (failed[0]) {
+        const behind = rows.flatMap((write) =>
+          write.status === "pending" && blocked.has(write.id) ? [write.id] : [],
+        );
+        await sql`update arm_resource_write set status='failed',error='Dependency failed.'
+          where environment_id=${env} and version=${job.version} and status='pending' and id=any(${behind}::text[])`.execute(
+          trx,
+        );
+        await sql`update arm_deployment set status='failed',error=${failed[0].error ?? "Terraform write failed."}
+          where environment_id=${env} and version=${job.version} and status='running'`.execute(
+          trx,
+        );
+      }
       return;
     }
     const phase = Math.min(

@@ -146,6 +146,12 @@ export interface ResourceWrite {
   step?: 1 | 2;
   member?: Omit<MemberStepWrite, "step">;
   asg?: ManagedAsgState;
+  /** Preview only: the repository pipeline of a Terraform Environment writes
+   * it, with permissions the tool cannot read (ADR 0010). */
+  pipeline?: true;
+  /** Preview only: ASGs on an IPv6 IP configuration alone that the Terraform
+   * pipeline would copy onto the IPv4 ones (ADR 0006). */
+  ipv6Copied?: string[];
 }
 interface Crossing {
   sourceZone: string;

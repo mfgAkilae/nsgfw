@@ -99,6 +99,7 @@ it("rechecks version, current database visibility and transactional changes befo
       "049-terraform-drift-console",
       "050-preview-settings",
       "051-pe-dualstack-adopt",
+      "052-terraform-managed-asg",
     ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {

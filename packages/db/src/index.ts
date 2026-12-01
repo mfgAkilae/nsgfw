@@ -85,6 +85,7 @@ import * as membershipDrift from "./migrations/047-asg-membership-drift.js";
 import * as previewMemberWrites from "./migrations/048-preview-member-writes.js";
 import * as terraformDriftConsole from "./migrations/049-terraform-drift-console.js";
 import * as peDualstackAdopt from "./migrations/051-pe-dualstack-adopt.js";
+import * as terraformManagedAsg from "./migrations/052-terraform-managed-asg.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
@@ -275,6 +276,7 @@ const migrations = {
   "049-terraform-drift-console": terraformDriftConsole,
   "050-preview-settings": previewSettings,
   "051-pe-dualstack-adopt": peDualstackAdopt,
+  "052-terraform-managed-asg": terraformManagedAsg,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -401,3 +403,4 @@ export {
   publicationLock,
   terraformPlanClosesOnly,
 } from "./deployment-plan.js";
+export { memberStepsRequired } from "./deployment-managed-asg.js";

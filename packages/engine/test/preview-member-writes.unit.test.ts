@@ -32,7 +32,10 @@ const baseline = ruleBaseSchema.parse({
 const facts = inventory([web, db]);
 const stored = createTranslationSnapshot(baseline, facts);
 
-function preview(environments: string[]) {
+function preview(
+  environments: string[],
+  extra: Partial<Parameters<typeof computeDraftPreview>[0]> = {},
+) {
   return computeDraftPreview({
     baseline,
     candidate: {
@@ -55,6 +58,7 @@ function preview(environments: string[]) {
       { revision: 1, kind: "rule", verb: "create", id: "ssh", name: "ssh" },
     ],
     toolPaths: { reviewKey: "test", paths: [] },
+    ...extra,
   });
 }
 
@@ -93,4 +97,84 @@ it("plans no membership writes for an Environment without member steps", () => {
   if (artifact.status !== "ready") throw Error(JSON.stringify(artifact));
   expect(artifact.plan.writes.map((w) => w.kind)).toEqual(["updateNsg"]);
   expect(previewSummary(artifact)).toMatchObject({ writes: 1, steps: 1 });
+});
+
+it("marks the membership writes of a Terraform Environment and names the ASGs its pipeline would copy from IPv6", () => {
+  const team = sub + "/applicationsecuritygroups/asg-team";
+  const artifact = preview(["example"], {
+    terraformEnvironments: ["example"],
+    stored: createTranslationSnapshot(baseline, {
+      ...facts,
+      externalAsgs: [{ id: team, members: [], ipv6OnlyMemberIds: [nic.id] }],
+    }),
+  });
+  if (artifact.status !== "ready") throw Error(JSON.stringify(artifact));
+  expect(
+    artifact.plan.writes.map(({ kind, pipeline, ipv6Copied }) => ({
+      kind,
+      pipeline,
+      ipv6Copied,
+    })),
+  ).toEqual([
+    { kind: "createAsg", pipeline: true, ipv6Copied: undefined },
+    { kind: "updateNic", pipeline: true, ipv6Copied: [team.toLowerCase()] },
+    { kind: "updateNsg", pipeline: undefined, ipv6Copied: undefined },
+  ]);
+  const arm = preview(["example"]);
+  if (arm.status !== "ready") throw Error(JSON.stringify(arm));
+  expect(arm.plan.writes.some((w) => w.pipeline)).toBe(false);
+});
+
+it("blocks a Preview that adopts an ASG in place in a Terraform Environment", () => {
+  const adopted = ruleBaseSchema.parse({
+    ...baseline,
+    addresses: [
+      {
+        id: "admins",
+        name: "Admins",
+        kind: "managedAsg",
+        workloads: [{ ...nic, adoptedInPlace: true }],
+      },
+    ],
+  });
+  const candidate = {
+    ...adopted,
+    rules: [...adopted.rules, rule("ssh", "admins", db.id)],
+  };
+  expect(
+    preview(["example"], { candidate, terraformEnvironments: ["example"] }),
+  ).toMatchObject({ status: "blocked", reason: "asgAdoptTerraform" });
+  expect(preview(["example"], { candidate })).toMatchObject({
+    status: "ready",
+  });
+});
+
+it("lets a Preview in a Terraform Environment drop an ASG adopted in place and plans no write on it", () => {
+  const adopted = ruleBaseSchema.parse({
+    ...baseline,
+    addresses: [
+      {
+        id: "admins",
+        name: "Admins",
+        kind: "managedAsg",
+        workloads: [{ ...nic, adoptedInPlace: true }],
+      },
+    ],
+  });
+  const artifact = preview(["example"], {
+    baseline: adopted,
+    stored: createTranslationSnapshot(adopted, facts),
+    candidate: { ...adopted, rules: [], addresses: [] },
+    terraformEnvironments: ["example"],
+    edits: [
+      { revision: 1, kind: "rule", verb: "delete", id: "rdp", name: "rdp" },
+    ],
+  });
+  if (artifact.status !== "ready") throw Error(JSON.stringify(artifact));
+  expect(artifact.preview.managedAsgs).toMatchObject([
+    { kind: "removed", before: { id: nic.managedAsgId.toLowerCase() } },
+  ]);
+  expect(artifact.plan.writes.map((w) => w.kind)).not.toEqual(
+    expect.arrayContaining(["deleteAsg"]),
+  );
 });

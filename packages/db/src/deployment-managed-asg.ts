@@ -25,8 +25,9 @@ async function mayReadHolds(db: Kysely<Database>) {
 }
 
 // A Version is desired state. Keep the old IPv4 pins of a leave across
-// subsequent commits until a member step confirms it (ADR 0024). Terraform
-// Environments run no member steps and keep them (#201).
+// subsequent commits until a member step confirms it (ADR 0024). In a
+// Terraform Environment, Azure observation of the step's pull request
+// confirms it (ADR 0010).
 export async function pendingManagedAsgMembers(
   db: Kysely<Database>,
   tenant: string,
@@ -37,8 +38,8 @@ export async function pendingManagedAsgMembers(
   const prior =
     await sql<ManagedAsgBoundaryMember>`select m.* from managed_asg_hold f join environment e on e.id::text=f.id,
     lateral jsonb_to_recordset(f.value->'members') m(nic text,asg text,vnet text,owner text,ips jsonb,desired boolean)
-    where e.tenant_id=${tenant} and f.end_version is null and (e.deployment_mode<>'ARM' or exists(select from deployed_member d
-      where d.environment_id=e.id and d.kind='nic' and lower(d.resource_id)=m.nic and d.value->'asgs' ? m.asg))`.execute(
+    where e.tenant_id=${tenant} and f.end_version is null and exists(select from deployed_member d
+      where d.environment_id=e.id and d.kind='nic' and lower(d.resource_id)=m.nic and d.value->'asgs' ? m.asg)`.execute(
       db,
     );
   return managedAsgBoundaryMembers(prior.rows, addresses);

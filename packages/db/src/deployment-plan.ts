@@ -91,8 +91,11 @@ async function deploymentInputs(
     .where("tenant_id", "=", tenant)
     .execute();
   const envs = new Map(catalog.map((e) => [e.id, e.flush_connection]));
-  const arm = new Set(
-    catalog.flatMap((e) => (e.deployment_mode === "ARM" ? [e.id] : [])),
+  // Both Deployment modes run member steps: ARM writes them, Terraform puts
+  // each step into its own pull request (ADR 0010, ADR 0024).
+  const stepping = new Set(catalog.map((e) => e.id));
+  const terraform = new Set(
+    catalog.flatMap((e) => (e.deployment_mode === "Terraform" ? [e.id] : [])),
   );
   const zones = (
     await versionEntities(trx, planVersion).where("kind", "=", "zone").execute()
@@ -131,8 +134,16 @@ async function deploymentInputs(
   const adopted = new Map(
     membership.adopted.map((a) => [a.value.id.toLowerCase(), a.baseline]),
   );
+  // memberStepStates leaves adopted ASGs the target still uses out of the
+  // Deployed ones, so their createAsg writes the marker (#205).
   const { deployed: confirmedMembers, target: desiredMembers } =
-    memberStepStates(membership, addresses, stored.inventory, arm, asgMembers);
+    memberStepStates(
+      membership,
+      addresses,
+      stored.inventory,
+      stepping,
+      asgMembers,
+    );
   // Only membership that member steps cannot write still holds writes.
   const stepped = new Set(
     [...confirmedMembers.asgs, ...desiredMembers.asgs].map((a) =>
@@ -141,7 +152,7 @@ async function deploymentInputs(
   );
   const members = (
     await pendingManagedAsgMembers(trx, tenant, addresses)
-  ).filter((m) => !arm.has(m.owner) || !stepped.has(m.asg));
+  ).filter((m) => !stepping.has(m.owner) || !stepped.has(m.asg));
   const target: WriteState = {
     ...versionWriteState({
       base: { zones },
@@ -171,6 +182,7 @@ async function deploymentInputs(
     stored,
     nsgs,
     envs,
+    terraform,
     byNsg,
     bySubnet,
     target,
@@ -482,6 +494,7 @@ export async function prepareDeployment(
       stored,
       nsgs,
       envs,
+      terraform,
       byNsg,
       bySubnet,
       target,
@@ -706,6 +719,44 @@ export async function prepareDeployment(
       ),
     );
     const splitTerraform = plan.edges.some((edge) => edge.crossings.length > 0);
+    // Member steps make every step of a Terraform Environment its own pull
+    // request. Deleting a Managed ASG rides in its Environment's last one,
+    // unless it waits for an NSG that is only deleted after that (ADR 0010).
+    const memberSteps = new Set(
+      [...members.values()].flatMap((m) =>
+        terraform.has(m.environmentId) ? [m.environmentId] : [],
+      ),
+    );
+    const deferredKinds = new Set(["deleteNsg", "deleteAsg"]);
+    const deferred = new Set(
+      plan.writes.flatMap((w) => (deferredKinds.has(w.kind) ? [w.id] : [])),
+    );
+    const afterDeletion = new Set(
+      plan.edges.flatMap((e) => (deferred.has(e.before) ? [e.after] : [])),
+    );
+    const ownerOfWrite = (write: (typeof plan.writes)[number]) =>
+      members.get(write.id)?.environmentId ??
+      (write.kind === "associateSubnet" ? bySubnet : byNsg).get(
+        write.resourceId.toLowerCase(),
+      )?.environmentId ??
+      owners.get(write.resourceId.toLowerCase())?.environment_id;
+    const lastSteps = new Map<string, number>();
+    for (const write of plan.writes) {
+      const owner = ownerOfWrite(write);
+      if (!owner || deferred.has(write.id)) continue;
+      const step = terraformSteps.get(write.id) ?? 0;
+      lastSteps.set(owner, Math.max(step, lastSteps.get(owner) ?? 0));
+    }
+    const terraformStep = (write: (typeof plan.writes)[number]) => {
+      const owner = ownerOfWrite(write);
+      if (!owner || !(splitTerraform || memberSteps.has(owner))) return 0;
+      const last = lastSteps.get(owner);
+      return write.kind === "deleteAsg" &&
+        last !== undefined &&
+        !afterDeletion.has(write.id)
+        ? last
+        : (terraformSteps.get(write.id) ?? 0);
+    };
     const writes = plan.writes.map((write, position) => {
       const member = members.get(write.id);
       if (member)
@@ -725,7 +776,9 @@ export async function prepareDeployment(
           environment_id: member.environmentId,
           id: write.id,
           position,
-          terraform_step: null,
+          terraform_step: terraform.has(member.environmentId)
+            ? terraformStep(write)
+            : null,
           resource_id: write.resourceId,
           kind: write.kind,
           target: member.target,
@@ -762,9 +815,7 @@ export async function prepareDeployment(
         environment_id: owner,
         id: write.id,
         position,
-        terraform_step: splitTerraform
-          ? (terraformSteps.get(write.id) ?? 0)
-          : 0,
+        terraform_step: terraformStep(write),
         resource_id: write.resourceId,
         kind: write.kind,
         target: arm,

@@ -89,6 +89,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "049-terraform-drift-console",
         "050-preview-settings",
         "051-pe-dualstack-adopt",
+        "052-terraform-managed-asg",
       ]);
       expect(
         (
