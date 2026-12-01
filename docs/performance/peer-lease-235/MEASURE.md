@@ -4,7 +4,7 @@
 
 Before this issue it walked the writes that wait for a peer recursively against all local writes of the Deployment. Each step of the walk compared every newly held write with every local write by expanding that write's dependencies, so a barrier with 2,000 writes after it cost 2,000 × 2,000 comparisons per step. The writes that wait for a peer came from `writeWaitQuery`, which looked up each predecessor with one `CASE` for local and peer dependencies; the `CASE` hid both keys from the indexes, so each lookup scanned `arm_resource_write`.
 
-Now every pending write must wait for a peer or for a pending write of the same Version. While the local edges of a Version form no cycle (see [Equivalence](#equivalence)), this holds exactly when the recursive walk reached every pending write. Two hash joins check it, and `writeWaitQuery` looks a local predecessor up by its key and a peer predecessor through `arm_peer_write_history`, as `barrierBefores` already did since #221.
+Now every pending write must wait for a peer or for a pending write of the same Version. While the local edges of a Version form no cycle (see [Equivalence](#equivalence)), this holds exactly when the recursive walk reached every pending write. Two joins check it, and `writeWaitQuery` looks a local predecessor up by its key and a peer predecessor through `arm_peer_write_history`, as `barrierBefores` already did since #221.
 
 The worker's check whether the writes of a running Deployment have ended (`endedDeploymentsQuery` in `packages/db/src/arm-deployments.ts`) walked the writes that a failure or a peer holds in the same recursive way. It now uses the same rule (`failureEndsWork`): once a write failed or is uncertain, every pending write must wait for a peer or for a pending, failed or uncertain write of the same Version.
 
@@ -56,7 +56,7 @@ In the plans of `0e7097bb` the recursive walk took 95 to 99.5% of the execution 
 * waiting: the barrier waits for its peer, so the walk takes two steps, the barrier and then the 2,000 writes after it: 4,004,001 expansions, 3.5 s.
 * waiting-befores and waiting-history: the same two steps, but the barrier lists 2,000 dependencies, and the walk expanded them again for each of the 2,000 writes after it: 6.2 s and 6.1 s. Another 230 to 330 ms went to `writeWaitQuery`, whose 2,001 predecessor lookups each scanned `arm_resource_write` (4,000 rows removed by the filter per lookup) or walked its primary key from the newest Version down.
 
-After this issue the plans show a hash join of the local dependencies against the pending writes and a hash right join for the final check; the predecessor lookups use `arm_resource_write_pkey` and `arm_peer_write_history`.
+After this issue the plans of these scenarios show a hash join of the local dependencies against the pending writes and a hash right join for the final check (see [Limit](#limit) for when the planner picks nested loops instead); the predecessor lookups use `arm_resource_write_pkey` and `arm_peer_write_history`.
 
 ### Scaling after the change
 
@@ -134,3 +134,19 @@ A confirmed barrier that a write before it in another Environment holds again no
 
 * The Deployment view at this size. The new query reads the confirmed barriers of the other Environments once per request and only those that still hold a waiting write; its cost was not measured.
 * Windows with Docker Desktop is not the Mac of #128, and not the CI runner (GitHub Actions with `postgres:17-alpine`), where the timeouts appeared. The fix rests on the plan cost, which does not depend on the host.
+
+## Limit
+
+The SQL does not force the hash joins. The planner estimates `local_work` from the average selectivity of `(environment_id, version)`, and in the scenarios above the measured Deployment dominates the table, so the estimate holds. The verification review measured a tenant with 200 Environments of 19 Deployments with 10 writes each, plus one running Deployment with many writes behind a peer barrier and one failure. There the planner picks nested loops over the CTE scans, and `endedDeploymentsQuery` turns quadratic:
+
+| Writes | analyzed | without statistics |
+| ---: | ---: | ---: |
+| 2,000 | 559 ms | 583 ms |
+| 5,000 | 1,478 ms | 3,479 ms |
+| 20,000 | 34 s | 55 s |
+
+`onlyPeerWork` in the scheduler took 0.53 s for a waiting Deployment with 3,000 writes and 2.3 s with 5,000. Above the 3 s `statement_timeout` the worker fails and the Deployment stays `running`; in the scheduler the whole query fails for the tenant.
+
+The scheduler's plan cost grows by about 10 per pending write, summed over all waiting Deployments of the tenant: JIT starts at about 10,000 waiting writes, and 100 waiting Deployments with 2,000 writes each took 4.0 s (3.9 s before this issue). The scheduler skips Environments leased by another worker before the check.
+
+So the acceptance size of this issue, 2,000 writes behind one barrier, holds with skew too. Larger Deployments and many large waiting Deployments are issue 250.

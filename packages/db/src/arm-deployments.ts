@@ -148,14 +148,18 @@ type Execute = (
  * history many Deployments each. The estimate crossed the JIT thresholds,
  * and compiling took longer than the statement timeout on CI runners (issue
  * 235). So the waiting Deployments of the tenant are found first (offset 0
- * keeps that step apart) and checked once each. */
+ * keeps that step apart) and checked once each, skipping Environments whose
+ * lease another worker holds. The plan cost still grows with all pending
+ * writes of the waiting Deployments (issue 250). */
 export function dueArmDeploymentsQuery(tenant: string) {
   return sql<{
     id: string;
     tenant_id: string;
   }>`with waiting as materialized (
       select d.environment_id from (select d.* from arm_deployment d join environment e on e.id=d.environment_id
-        where e.tenant_id=${tenant} and e.deployment_mode='ARM' and d.status='waiting' offset 0) d
+        where e.tenant_id=${tenant} and e.deployment_mode='ARM' and d.status='waiting'
+          and not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp())
+        offset 0) d
       where not ${pendingPeerReplan} and (d.replan_hold is not null
         or d.plan_version < (select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant})
         or not ${onlyPeerWork(tenant)})

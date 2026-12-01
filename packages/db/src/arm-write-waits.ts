@@ -381,8 +381,12 @@ export async function passedBarrierWaits(
  * Every pending write must wait for a peer or for a pending write of the same
  * Version. While the local edges of a Version form no cycle, following such
  * waits always ends at a write that waits for a peer: the chain the old
- * recursive walk found, without walking it. Both sides are hash joins, so
+ * recursive walk found, without walking it. With hash joins on both sides
  * the check reads each write and each of its dependencies once (issue 235).
+ * The SQL does not force them: the planner estimates local_work from the
+ * average Deployment, and for one much larger than the others it picks
+ * nested loops, so the check turns quadratic above about 5,000 writes
+ * (issue 250).
  *
  * The engine refuses a plan with a cycle ("Not orderable."). A Deployment
  * that plans again under a newer Commit keeps its local edges and barriers
