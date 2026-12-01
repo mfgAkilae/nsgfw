@@ -71,13 +71,15 @@ import {
   engineVersion,
   translateDraft,
   computeDraftPreview,
-  targetMembership,
   versionWriteState,
   type DraftPreview,
   type Flow,
   type TranslationSnapshot,
 } from "@nsgfw/engine";
-import { memberPrecheckWrites } from "./deployment-members.js";
+import {
+  memberPrecheckWrites,
+  plannedMembership,
+} from "./deployment-members.js";
 import {
   currentPreview,
   loadPreview,
@@ -1116,8 +1118,7 @@ async function publishReviewedVersion(
       reviewed.plan.writes,
       instance.id,
       plannedVersion,
-      reviewedDraft.memberSteps?.deployed.members ?? [],
-      targetMembership(snapshot.base.addresses, snapshot.inventory).members,
+      plannedMembership(reviewedDraft.memberSteps, snapshot),
     );
     const resources = reviewed.plan.writes
       .filter((w) => !held.has(w.resourceId.toLowerCase()))

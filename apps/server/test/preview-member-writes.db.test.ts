@@ -132,6 +132,16 @@ const v1: TranslationSnapshot = {
   ]),
 };
 
+/** The ARM state a Deployment confirms for a Managed ASG it created. */
+async function deployedAsgState() {
+  const {
+    rows: [instance],
+  } = await sql<{ id: string }>`select id from nsgfw_instance`.execute(db);
+  if (!instance) throw Error("Missing Instance");
+  const tags = { "nsgfw-managed-by": instance.id };
+  return { kind: "asg", location: "eastus", tags };
+}
+
 /** Version 1 references two Managed ASGs that no Deployment has written yet. */
 async function published(
   version = v1,
@@ -304,7 +314,7 @@ it("refreshes the Review at Commit when the member writes changed after the Prev
     region: "eastus",
   };
   for (const [kind, resource, value, state] of [
-    ["asg", asg.id, asg, { kind: "asg", location: "eastus", tags: {} }],
+    ["asg", asg.id, asg, await deployedAsgState()],
     ["nic", nic.nicId, nic, { kind: "nic", asgs: [asg.id], managed: [asg.id] }],
   ] as const)
     await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
@@ -366,9 +376,12 @@ it("pre-checks Managed ASG and network interface writes in the Policy pre-check 
       tags: { ...marker, "nsgfw-version": "2" },
     },
   };
+  // Like the Deployment, a membership write covers every Managed ASG of the
+  // interface's VNet.
+  const managed = [asgId("admins"), asgId("batch")];
   const joined = (name: string) => ({
     kind: "updateNic",
-    target: { kind: "nic", asgs: [asgId(name)], managed: [asgId(name)] },
+    target: { kind: "nic", asgs: [asgId(name)], managed },
   });
   expect(
     checked.flat().map(({ resourceId, ...w }) => ({
@@ -408,7 +421,7 @@ it("pre-checks Managed ASG and network interface writes in the Policy pre-check 
         resourceId: nicId("vm-web1"),
         environmentId: envId,
         region: "eastus",
-        previous: { kind: "nic", asgs: [], managed: [asgId("admins")] },
+        previous: { kind: "nic", asgs: [], managed },
       },
     ]),
   );
@@ -478,7 +491,7 @@ async function deployMembers(groups: Record<string, string[]>) {
       vnetId: zone.vnetId.toLowerCase(),
       location: "eastus",
     };
-    const state = { kind: "asg", location: "eastus", tags: {} };
+    const state = await deployedAsgState();
     await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
       values(${envId},'asg',${asg.id},${JSON.stringify(asg)}::jsonb,${JSON.stringify(state)}::jsonb,clock_timestamp())`.execute(
       db,
@@ -605,15 +618,15 @@ it("pre-checks the second member step of a network interface as its final member
       w.target,
     ]),
   ).toEqual([
-    ["updateNic", nic, { kind: "nic", asgs: [], managed: [asgId("batch")] }],
+    ["updateNic", nic, { kind: "nic", asgs: [], managed }],
     ["updateNic", nic, { kind: "nic", asgs: [asgId("admins")], managed }],
   ]);
   const commit = await post(app, owner, draft);
   expect(commit.statusCode, commit.body).toBe(201);
   expect(nicWrites(committed).map((w) => [w.target, w.previous])).toEqual([
     [
-      { kind: "nic", asgs: [], managed: [asgId("batch")] },
-      { kind: "nic", asgs: [asgId("batch")], managed: [asgId("batch")] },
+      { kind: "nic", asgs: [], managed },
+      { kind: "nic", asgs: [asgId("batch")], managed },
     ],
     [
       { kind: "nic", asgs: [asgId("admins")], managed },

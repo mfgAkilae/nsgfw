@@ -24,6 +24,7 @@ import {
   nsgOverwriteHeld,
   planMemberOverwrite,
   restorable,
+  unmarkedAsgDrift,
   vnetMemberDrift,
   type MemberDrift,
   type MemberFacts,
@@ -203,7 +204,7 @@ export async function requestOverwrite(
       and ((d.kind in ('subnet','nsg') and d.baseline->>'kind' in ('subnet','nsg') and exists(select from deployed_state s
           where s.environment_id=e.id and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline))
         or (d.kind in ('asg','nic') and ${!!actor} and ${memberDriftBaseline}=d.baseline and d.member->>'privateEndpoint' is null
-          and not (d.kind='nic' and d.differences @> '[{"field":"resource"}]'::jsonb)))
+          and not (d.kind='nic' and d.differences @> '[{"field":"resource"}]'::jsonb) and not ${unmarkedAsgDrift}))
       and (d.kind<>'subnet' or d.differences->0->>'field'='networkSecurityGroup')
       and (${!!actor} or (d.kind in ('nsg','subnet') and e.automatic_overwrite and (d.kind='subnet' or not exists(select from jsonb_array_elements(d.differences) diff where diff->>'field' not like 'tags/%' or diff->>'azure'<>'null')) and not exists(select from drift_overwrite old
         where old.environment_id=e.id and old.resource_id=d.resource_id and old.automatic and old.requested_at>now()-interval '24 hours')))

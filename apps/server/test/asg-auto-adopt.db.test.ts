@@ -6,6 +6,8 @@ import {
   saveNetworkRead,
   sharedReadBudget,
   submitPreparedExpiries,
+  type CheckPlannedPolicies,
+  type PrecheckResource,
 } from "@nsgfw/db";
 import {
   armMemberEvidence,
@@ -13,7 +15,12 @@ import {
   azureRead,
   deploymentArm,
 } from "@nsgfw/azure";
-import { armSecurityRules, type WriteState } from "@nsgfw/engine";
+import {
+  armSecurityRules,
+  type DraftPreview,
+  type PreviewSummary,
+  type WriteState,
+} from "@nsgfw/engine";
 import type { Workload } from "@nsgfw/model";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import {
@@ -25,6 +32,7 @@ import {
   options,
   origin,
   post,
+  restartServer,
   session,
   subscriptionId,
   tenantId,
@@ -39,8 +47,12 @@ import {
 import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
 import { deploymentFixture } from "../../../packages/azure/test/deployment-fixture.js";
 import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
-import { seedAdoptedAsgs } from "../../../packages/db/src/deployment-members.js";
+import {
+  memberWriteKinds,
+  seedAdoptedAsgs,
+} from "../../../packages/db/src/deployment-members.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
+import { deploymentPrecheck } from "../src/deployment-precheck.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { configureAlerts } from "./alert-fixture.js";
 import { terraformGitFixture } from "./terraform-git-fixture.js";
@@ -848,9 +860,11 @@ it("refuses the switch for automatic adoption and adoption in place until the op
   expect(adopted.statusCode, adopted.body).toBe(200);
 }, 60000);
 
-it("deploys an ASG adopted in place by writing its marker, without creating it or joining its members again", async () => {
-  const admin = await session(randomUUID());
-  await allowCommit(admin);
+const legacy = asgId("legacy");
+/** An Object adopts the untagged ASG legacy, which holds app-1 and app-2, in
+ * place. Before the Commit, app-2 leaves the Object and app-3 joins it, and
+ * the given owner tags legacy. */
+async function adoptLegacy(admin: Cookies, owner?: string) {
   await enableAutoAdopt();
   const settle = await app.inject({
     method: "PATCH",
@@ -860,7 +874,6 @@ it("deploys an ASG adopted in place by writing its marker, without creating it o
     payload: { settleSeconds: 1 },
   });
   expect(settle.statusCode, settle.body).toBe(204);
-  const legacy = asgId("legacy");
   const network = observed();
   network.networkInterfaces.push(nic("app-3", appSubnet, "10.1.1.12"));
   network.externalAsgs = [
@@ -886,7 +899,6 @@ it("deploys an ASG adopted in place by writing its marker, without creating it o
     adoptAsgId: legacy,
   });
   expect(adopted.statusCode, adopted.body).toBe(200);
-  // Before the Commit, app-2 leaves the Object and app-3 joins it.
   const changed = await editObject(admin, {
     id: "legacy-hosts",
     name: "Legacy",
@@ -894,28 +906,20 @@ it("deploys an ASG adopted in place by writing its marker, without creating it o
     workloads: [nicId("app-1"), nicId("app-3")],
   });
   expect(changed.statusCode, changed.body).toBe(200);
-  const draft = await edit(admin, "legacy", "Legacy access", "create", {
+  if (owner) {
+    network.externalAsgs = network.externalAsgs.map((a) => ({ ...a, owner }));
+    await saveNetworkRead(db, envId, 1, network);
+  }
+  return edit(admin, "legacy", "Legacy access", "create", {
     source: ["legacy-hosts"],
     destination: [zone.id],
     action: "allow",
   });
-  const committed = await post(app, admin, draft);
-  expect(committed.statusCode, committed.body).toBe(201);
-  const members = async () =>
-    (
-      await sql<{
-        kind: string;
-        id: string;
-        asgs: string[] | null;
-        tags: Record<string, string> | null;
-      }>`select kind,lower(resource_id) id,value->'asgs' asgs,arm_state->'tags' tags from deployed_member order by kind,resource_id`.execute(
-        db,
-      )
-    ).rows;
-  // The Commit itself writes no Deployed state. The deployment worker seeds
-  // the ASG and its current IPv4 members before it plans.
-  expect(await members()).toEqual([]);
+}
 
+/** A fake ARM that holds the Zone's Deployed NSG, legacy untagged with app-1
+ * and app-2, and app-3 outside it. */
+async function legacyArm() {
   const fake = deploymentFixture(zone.subnetId);
   fake.control.visible = true;
   fake.control.synchronous = true;
@@ -987,6 +991,10 @@ it("deploys an ASG adopted in place by writing its marker, without creating it o
         ],
       },
     });
+  return fake;
+}
+
+async function deployLegacy(fake: ReturnType<typeof deploymentFixture>) {
   const budget = sharedReadBudget(db);
   const jobs = armDeploymentJobs(
     db,
@@ -1014,6 +1022,31 @@ it("deploys an ASG adopted in place by writing its marker, without creating it o
       { timeout: 45000, interval: 100 },
     )
     .toEqual({ status: "deployed", error: null });
+}
+
+const deployedMembers = async () =>
+  (
+    await sql<{
+      kind: string;
+      id: string;
+      asgs: string[] | null;
+      tags: Record<string, string> | null;
+    }>`select kind,lower(resource_id) id,value->'asgs' asgs,arm_state->'tags' tags from deployed_member order by kind,resource_id`.execute(
+      db,
+    )
+  ).rows;
+
+it("deploys an ASG adopted in place by writing its marker, without creating it or joining its members again", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  const draft = await adoptLegacy(admin);
+  const committed = await post(app, admin, draft);
+  expect(committed.statusCode, committed.body).toBe(201);
+  // The Commit itself writes no Deployed state. The deployment worker seeds
+  // the ASG and its current IPv4 members before it plans.
+  expect(await deployedMembers()).toEqual([]);
+  const fake = await legacyArm();
+  await deployLegacy(fake);
   const writes = fake.history
     .filter((h) => h.method !== "GET")
     .map((h) => h.method + " " + h.id.toLowerCase());
@@ -1038,7 +1071,7 @@ it("deploys an ASG adopted in place by writing its marker, without creating it o
   expect(nicAsgs("app-1")).toEqual([legacy]);
   expect(nicAsgs("app-2")).toEqual([]);
   expect(nicAsgs("app-3").map((id) => id.toLowerCase())).toEqual([legacy]);
-  const [deployedAsg, ...deployedNics] = await members();
+  const [deployedAsg, ...deployedNics] = await deployedMembers();
   expect(deployedAsg).toMatchObject({ kind: "asg", id: legacy, asgs: null });
   expect(deployedAsg?.tags?.["nsgfw-managed-by"]).toBe(
     asg?.tags?.["nsgfw-managed-by"],
@@ -1048,6 +1081,191 @@ it("deploys an ASG adopted in place by writing its marker, without creating it o
     { kind: "nic", id: nicId("app-2"), asgs: [], tags: null },
     { kind: "nic", id: nicId("app-3"), asgs: [legacy], tags: null },
   ]);
+}, 90000);
+
+it("previews and pre-checks an ASG adopted in place with the member writes its Deployment plans", async () => {
+  const fake = await legacyArm();
+  const checked: Parameters<CheckPlannedPolicies>[0][] = [];
+  const committed: PrecheckResource[][] = [];
+  const stage1 = deploymentPrecheck(
+    deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+  );
+  await restartServer("app", {
+    checkPlannedPolicies: (planned) => {
+      checked.push(planned);
+      return Promise.resolve({ blocked: false, findings: [] });
+    },
+    // Stage 1 compares the member writes with the live ASG and interfaces.
+    commitPrecheck: (resources, context) => {
+      committed.push(resources);
+      return stage1(
+        resources.filter((r) => memberWriteKinds.includes(r.kind)),
+        context,
+      );
+    },
+  });
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  const draft = await adoptLegacy(admin);
+  const preview = (
+    await app.inject({
+      cookies: admin,
+      url:
+        "/api/change-sets/" +
+        draft.setId +
+        "/previews/" +
+        String(draft.revision),
+    })
+  ).json<{ artifact: DraftPreview | null }>().artifact;
+  if (preview?.status !== "ready") throw new Error("Expected a ready Preview");
+  const memberIds = (ids: readonly { id: string; kind: string }[]) =>
+    ids
+      .filter((w) => memberWriteKinds.includes(w.kind))
+      .map((w) => w.id.toLowerCase())
+      .sort();
+  // legacy only gets its marker. app-1 is a member already, app-2 leaves.
+  expect(memberIds(preview.plan.writes)).toEqual(
+    [
+      "asg:" + legacy,
+      "nic1:" + nicId("app-2"),
+      "nic1:" + nicId("app-3"),
+    ].sort(),
+  );
+  const summary = (
+    await app.inject({
+      url: "/api/change-sets/current/preview",
+      cookies: admin,
+    })
+  ).json<{ summary: PreviewSummary }>().summary;
+  expect(summary).toMatchObject({ status: "ready", writes: 4 });
+
+  const policy = await app.inject({
+    url:
+      "/api/change-sets/" +
+      draft.setId +
+      "/previews/" +
+      String(draft.revision) +
+      "/policy-check",
+    method: "POST",
+    cookies: admin,
+    headers: { origin },
+  });
+  expect(policy.statusCode, policy.body).toBe(200);
+  expect(
+    checked
+      .flat()
+      .filter((w) => memberWriteKinds.includes(w.kind))
+      .map((w) => [w.kind, w.resourceId.toLowerCase()])
+      .sort(),
+  ).toEqual(
+    [
+      ["createAsg", legacy],
+      ["updateNic", nicId("app-2")],
+      ["updateNic", nicId("app-3")],
+    ].sort(),
+  );
+
+  const commit = await post(app, admin, draft);
+  expect(commit.statusCode, commit.body).toBe(201);
+  // Only the published Version holds the neutral inventory with the Region
+  // of the members' subnet. Without it, Stage 1 does not compare the location.
+  const withoutLocation = (state: unknown) =>
+    state && typeof state === "object"
+      ? Object.fromEntries(
+          Object.entries(state).filter(([field]) => field !== "location"),
+        )
+      : state;
+  const stage1Writes = committed
+    .flat()
+    .filter((w) => memberWriteKinds.includes(w.kind))
+    .map((w) => ({
+      kind: w.kind,
+      resourceId: w.resourceId.toLowerCase(),
+      target: withoutLocation(w.target),
+      previous: withoutLocation(w.previous),
+    }))
+    .sort((a, b) => a.resourceId.localeCompare(b.resourceId));
+  expect(stage1Writes.find((w) => w.kind === "createAsg")).toEqual({
+    kind: "createAsg",
+    resourceId: legacy,
+    target: {
+      kind: "asg",
+      tags: {
+        "nsgfw-managed-by": expect.any(String) as string,
+        "nsgfw-version": "1",
+      },
+    },
+    previous: { kind: "asg", tags: { "nsgfw-managed-by": null } },
+  });
+
+  // The Deployment seeds legacy and plans the same member writes.
+  await deployLegacy(fake);
+  const { rows: planned } = await sql<{
+    kind: string;
+    resourceId: string;
+    target: unknown;
+    previous: unknown;
+  }>`select kind,lower(resource_id) "resourceId",target,member_baseline previous from arm_resource_write
+    where environment_id=${envId} and kind=any(${memberWriteKinds}::text[]) order by lower(resource_id)`.execute(
+    db,
+  );
+  expect(
+    planned.map((w) => ({
+      ...w,
+      target: withoutLocation(w.target),
+      previous: withoutLocation(w.previous),
+    })),
+  ).toEqual(stage1Writes);
+}, 90000);
+
+it("creates an ASG adopted in place that someone tagged since, so Stage 1 reports Drift that needs a Handover", async () => {
+  const fake = await legacyArm();
+  const owner = randomUUID();
+  const asg = fake.resources.get(legacy);
+  if (!asg) throw new Error("Missing fake ASG");
+  asg.tags = { ...asg.tags, "nsgfw-managed-by": owner };
+  const stage1 = deploymentPrecheck(
+    deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+  );
+  await restartServer("app", {
+    commitPrecheck: (resources, context) =>
+      stage1(
+        resources.filter((r) => memberWriteKinds.includes(r.kind)),
+        context,
+      ),
+  });
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  const draft = await adoptLegacy(admin, owner);
+  const preview = (
+    await app.inject({
+      cookies: admin,
+      url:
+        "/api/change-sets/" +
+        draft.setId +
+        "/previews/" +
+        String(draft.revision),
+    })
+  ).json<{ artifact: DraftPreview | null }>().artifact;
+  if (preview?.status !== "ready") throw new Error("Expected a ready Preview");
+  expect(
+    preview.plan.writes
+      .filter((w) => memberWriteKinds.includes(w.kind))
+      .map((w) => w.id.toLowerCase())
+      .sort(),
+  ).toEqual(
+    [
+      "asg:" + legacy,
+      "nic1:" + nicId("app-1"),
+      "nic1:" + nicId("app-3"),
+    ].sort(),
+  );
+  const commit = await post(app, admin, draft);
+  expect(commit.statusCode, commit.body).toBe(409);
+  expect(commit.json()).toEqual({
+    reason: "precheckFailed",
+    detail: "Drift: " + legacy,
+  });
 }, 90000);
 
 /** A network interface as ARM returns it, with the ASGs on its IP configuration. */
