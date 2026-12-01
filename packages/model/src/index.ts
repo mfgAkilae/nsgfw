@@ -1,7 +1,12 @@
 export type * from "./flows.js";
 export { transportProtocol } from "./flows.js";
 import { z } from "zod";
-import { ruleBaseFields, type RuleBase, type Zone } from "./schemas.js";
+import {
+  ruleBaseFields,
+  zoneSchema,
+  type RuleBase,
+  type Zone,
+} from "./schemas.js";
 import { checkReferences } from "./references.js";
 import type { RelationCode } from "./references.js";
 
@@ -102,11 +107,57 @@ export function validateRuleBase(input: unknown): ValidationResult<RuleBase> {
     ? { ok: true, data: result.data }
     : { ok: false, errors: result.error.issues.flatMap(modelErrors) };
 }
-/** As validateRuleBase, for input whose Zones each parse unchanged with zoneSchema. */
-export function validateRuleBaseWithCheckedZones(
+function isFrozenJson(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return true;
+  return Object.isFrozen(value) && Object.values(value).every(isFrozenJson);
+}
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (
+    Array.isArray(a) !== Array.isArray(b) ||
+    Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)
+  )
+    return false;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(b, key) &&
+        sameJson(
+          (a as Record<string, unknown>)[key],
+          (b as Record<string, unknown>)[key],
+        ),
+    )
+  );
+}
+// A deeply frozen Zone cannot change, so its zoneSchema result holds.
+const checkedZones = new WeakSet<object>(),
+  rejectedZones = new WeakSet<object>();
+function checkedZone(zone: unknown) {
+  if (zone === null || typeof zone !== "object") return false;
+  if (checkedZones.has(zone)) return true;
+  if (rejectedZones.has(zone) || !isFrozenJson(zone)) return false;
+  const result = zoneSchema.safeParse(zone);
+  const checked = result.success && sameJson(result.data, zone);
+  (checked ? checkedZones : rejectedZones).add(zone);
+  return checked;
+}
+/** As validateRuleBase. Skips the Zone parse when every Zone is deeply frozen
+ * and already parsed unchanged with zoneSchema. */
+export function validateRuleBaseReusingFrozenZones(
   input: unknown,
 ): ValidationResult<RuleBase> {
-  const result = checkedZonesSchema.safeParse(input);
+  const zones =
+    input !== null && typeof input === "object" && "zones" in input
+      ? input.zones
+      : undefined;
+  const result = (
+    Array.isArray(zones) && zones.every(checkedZone)
+      ? checkedZonesSchema
+      : ruleBaseSchema
+  ).safeParse(input);
   return result.success
     ? { ok: true, data: result.data }
     : { ok: false, errors: result.error.issues.flatMap(modelErrors) };

@@ -37,14 +37,14 @@ The HTTP 500 is the client-side `query_timeout` of 4 s in `openDatabase`. While 
 * `workloadCatalog` reads the observations and passes them to `catalogOf`, which indexes the Zones by subnet once. Matching an interface costs its own addresses, not every Zone. Zone names keep Zone order.
 * The object PUT collects the subnets of the moved workloads into a set for its Audit Zone filter.
 * The object PUT reads the published Rule base through the retained reader, as the Rule PUT and the workspace GET already did. Its copy of the arrays keeps `applyObject` off the retained base.
-* `prepareObject` remembers, by identity, Zones that are deeply frozen and that `zoneSchema` parses unchanged. When every Zone of the base is such a Zone, it validates with `validateRuleBaseWithCheckedZones`, which skips the Zone parse and keeps the reference checks. Otherwise, for example with a Zone onboarded in the draft, it uses `validateRuleBase` as before.
+* `prepareObject` validates with `validateRuleBaseReusingFrozenZones` (`packages/model/src/index.ts`). It remembers, by identity, Zones that are deeply frozen and that `zoneSchema` parses unchanged. When every Zone of the input is such a Zone, it skips the Zone parse and keeps the reference checks. Otherwise, for example with a Zone onboarded in the draft, it parses the whole Rule base as `validateRuleBase` does. The gate and the unchecked schema stay inside the model package, so no caller can hand it Zones that were never parsed.
 * `readableWorkload` became `workloadReader`, which indexes the Zones once per call site. For an Editor without instance scope, the object PUT, the workspace response, Version visibility and Conflict visibility searched every Zone per workload address. The harness Editors have instance scope, so this part is not in the numbers below.
 
 ## Equivalence
 
 * `packages/db/test/workload-catalog.unit.test.ts` compares `catalogOf` with the original code (`packages/db/test/reference/workload-catalog.ts`) on three fixtures of up to 1,500 interfaces per Environment and 2,500 Zones: two Environments, four peered VNets each, one VNet in a subscription outside its Environment, prefixes reused across VNets, IPv6 subnets, interfaces without IP configuration, with several configurations in one or two subnets, in an unknown subnet, in a scale set, private endpoints with present and missing interfaces, IDs in other letter case, several Zones per subnet and Zones on unobserved subnets. Candidates, occupied ASGs and ASGs are compared in order. A second test pins Zone order for an interface in two subnets, and a third compares `workloadReader` with the original `readableWorkload` for five access sets.
-* `packages/model/test/checked-zones.unit.test.ts` compares `parseCidr` with `ipaddr.parseCIDR` on 528 strings, valid and invalid, IPv4 and IPv6, error messages included. It also compares `validateRuleBaseWithCheckedZones` with `validateRuleBase` on 400 random Rule bases with invalid prefixes, addresses, workloads, unknown references, duplicate names and unknown fields.
-* `packages/db/test/object-validation.unit.test.ts` runs seven object edits on frozen and on writable Zones, including a Zone with a misaligned prefix, a Zone that gains a default and duplicate Zone names. The results are identical.
+* `packages/model/test/checked-zones.unit.test.ts` compares `parseCidr` with `ipaddr.parseCIDR` on 528 strings, valid and invalid, IPv4 and IPv6, error messages included. It also compares `validateRuleBaseReusingFrozenZones` on frozen Zones with `validateRuleBase` on 400 random Rule bases with invalid prefixes, addresses, workloads, unknown references, duplicate names and unknown fields, and checks that none of them runs the full `ruleBaseSchema` parse. A writable Zone, a Zone `zoneSchema` rejects and a Zone it changes with a default each force the full parse.
+* `packages/db/test/object-validation.unit.test.ts` runs seven object edits on frozen and on writable Zones, including a Zone with a misaligned prefix, a Zone that gains a default and duplicate Zone names. The results are identical. A second test spies on `ruleBaseSchema.safeParse`: object edits on frozen Zones never call it, and one writable Zone from a Zone operation in the draft makes the next edit call it. With the gate forced to `false`, that test and the 400-base test above fail.
 
 ## Measurement
 
@@ -75,13 +75,18 @@ As the #209 wave: Editors start together after 15 s idle; the first PUT is the f
 
 A further before wave with four Editors on a freshly seeded cluster (`member-steps-209` harness) failed two of four green PUTs with HTTP 500 `Query read timeout` after 12.4 s; the other two Editors needed 14.1 s for both PUTs. No after wave failed.
 
-The first object PUT after a new published Version checks each Zone once against `zoneSchema` (about 145 ms profiled at 20,002 Zones) and reads the Rule base, which explains the higher blue PUT of the single-Editor waves. With four Editors, eight PUTs and four Preview workers share the API process; no PUT came near the 4 s `query_timeout`.
+The first object PUT after a new published Version checks each Zone once against `zoneSchema` (about 145 ms profiled at 20,002 Zones) and reads the Rule base, which explains the higher blue PUT of the single-Editor waves. With four Editors, eight PUTs and four Preview workers share the API process. No PUT failed, but the green PUT reached 3.1 s at p95 in one wave, close to the 4 s `query_timeout`.
 
-**Result.** For one Editor, an object PUT that moves 2,000 interfaces takes 0.49 to 0.54 s at p50 and stays within 0.84 s apart from single outliers during slow commits. The first object PUT after a new Version takes 0.8 to 0.9 s. Four Editors no longer reach a timeout. Edit→ready stays above the 2 s target, because the Preview after the PUTs takes 5 to 6 s at this size (#209).
+**Result.** For one Editor, an object PUT that moves 2,000 interfaces takes 0.49 to 0.54 s at p50, within the 0.84 s budget. p95 does not reliably meet it: up to 1.15 s in the probe and 0.79 to 0.90 s for the blue PUT in the waves. The first object PUT after a new Version takes 0.8 to 0.9 s. The outliers coincide with slow commits under Docker Desktop; that they are caused by them is an assumption, not proven. Four Editors no longer hit the timeout in these waves, but their p95 of up to 3.1 s leaves little margin. Edit→ready stays above the 2 s target, because the Preview after the PUTs takes 5 to 6 s at this size (#209).
 
-### Remaining cost per object PUT
+### Remaining costs
 
-`node --cpu-prof` over four probe rounds after the fix, per object PUT: `editScopes` about 100 ms (two `resolveCoverage` over all Zones, before and after the edit), `validateRuleBaseWithCheckedZones` 40 ms, response serialization about 40 ms, `workloadCatalog` about 12 ms on the green PUT. SQL: the draft facts query (83 to 90 ms) and short statements. A Rule PUT reuses a cached `publishedEditScopeResolver`; the object PUT cannot, because its base differs from the published one.
+Per object PUT: `node --cpu-prof` over four probe rounds after the fix, per object PUT: `editScopes` about 100 ms (two `resolveCoverage` over all Zones, before and after the edit), `validateRuleBaseReusingFrozenZones` 40 ms, response serialization about 40 ms, `workloadCatalog` about 12 ms on the green PUT. SQL: the draft facts query (83 to 90 ms) and short statements. A Rule PUT reuses a cached `publishedEditScopeResolver`; the object PUT cannot, because its base differs from the published one.
+
+Outside the object PUT, both not changed here:
+
+* The Drift poll (`memberZones` in `member-drift.ts`) scales with Zones × drifted interfaces.
+* `seedAdoptedAsgs` runs two statements and a `target.members.find` per adopted member.
 
 ## Other callers
 
@@ -117,4 +122,5 @@ BENCH_WEB_ROOT=$PWD/apps/web/dist DATABASE_URL=postgresql://postgres@127.0.0.1:5
 
 * Windows numbers are not Mac numbers, and Docker Desktop adds commit latency; the Mac run of #209 decides p95.
 * Ten probe rounds and three waves per row are few samples.
-* Editors without instance scope were not measured.
+* Editors without instance scope were not measured. Their object PUT also runs `workloadReader`.
+* The Mac measurement is still open.

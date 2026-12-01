@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import ipaddr from "ipaddr.js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   anyAddress,
   anyService,
+  ruleBaseSchema,
   validateRuleBase,
-  validateRuleBaseWithCheckedZones,
+  validateRuleBaseReusingFrozenZones,
   zoneSchema,
   type Zone,
 } from "../src/index.js";
@@ -75,6 +76,14 @@ it("parses CIDR prefixes as ipaddr.parseCIDR does", () => {
     ).toEqual(outcome(() => original(value)));
 });
 
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 const zones: Zone[] = Array.from({ length: 40 }, (_, i) => ({
   id: "zone-" + String(i),
   name: "Zone " + String(i),
@@ -95,9 +104,9 @@ const zones: Zone[] = Array.from({ length: 40 }, (_, i) => ({
       outboundToInternet: false,
     },
   },
-}));
+})).map(deepFreeze);
 
-it("validates as validateRuleBase when every Zone parses unchanged", () => {
+it("validates as validateRuleBase when every Zone is frozen and parses unchanged", () => {
   for (const zone of zones)
     expect(isDeepStrictEqual(zoneSchema.parse(zone), zone)).toBe(true);
   const next = random(209);
@@ -183,10 +192,51 @@ it("validates as validateRuleBase when every Zone parses unchanged", () => {
       ...(next() < 0.05 && { unexpected: true }),
     };
     const expected = validateRuleBase(input);
-    expect(validateRuleBaseWithCheckedZones(input)).toStrictEqual(expected);
+    const full = vi.spyOn(ruleBaseSchema, "safeParse");
+    try {
+      expect(validateRuleBaseReusingFrozenZones(input)).toStrictEqual(expected);
+      expect(full).not.toHaveBeenCalled();
+    } finally {
+      full.mockRestore();
+    }
     if (expected.ok) valid++;
     else invalid++;
   }
   expect(valid).toBeGreaterThan(20);
   expect(invalid).toBeGreaterThan(20);
+});
+
+it("parses Zones that are writable, invalid or changed by zoneSchema", () => {
+  const [one, two, three] = zones.slice(1) as [Zone, Zone, Zone];
+  const extras = [
+    { ...one, id: "writable", name: "Writable" },
+    { ...two, id: "misaligned", name: "M", prefixes: ["10.2.0.1/24"] },
+    {
+      ...three,
+      id: "defaulted",
+      name: "Defaulted",
+      settings: { ...three.settings, egressPosture: undefined },
+    },
+  ].map((zone, i) => (i ? deepFreeze(structuredClone(zone)) : zone));
+  for (const extra of extras) {
+    const input = {
+      rules: [],
+      zones: [...zones, extra],
+      addresses: [],
+      services: [],
+      serviceGroups: [],
+    };
+    const expected = validateRuleBase(input);
+    const full = vi.spyOn(ruleBaseSchema, "safeParse");
+    try {
+      // The second call reads the remembered result of the frozen Zone.
+      for (let i = 0; i < 2; i++)
+        expect(validateRuleBaseReusingFrozenZones(input)).toStrictEqual(
+          expected,
+        );
+      expect(full).toHaveBeenCalledTimes(2);
+    } finally {
+      full.mockRestore();
+    }
+  }
 });

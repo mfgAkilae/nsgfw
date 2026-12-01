@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import type { RuleBase, Zone } from "@nsgfw/model";
+import { expect, it, vi } from "vitest";
+import { ruleBaseSchema, type RuleBase, type Zone } from "@nsgfw/model";
 import { prepareObject, type ObjectEdit } from "../src/object-edits.js";
 import { freezeJson } from "../src/retained-json.js";
 
@@ -147,4 +147,20 @@ it("prepares object edits on frozen Zones as on writable ones", () => {
       for (let i = 0; i < 2; i++)
         expect(prepareObject(base(frozen), edit, [])).toStrictEqual(writable);
     }
+});
+
+it("skips the full Rule base parse only while every Zone is frozen", () => {
+  const zones = [zone(1), zone(2), zone(3)];
+  freezeJson(zones);
+  const full = vi.spyOn(ruleBaseSchema, "safeParse");
+  try {
+    for (const edit of edits) prepareObject(base(zones), edit, []);
+    expect(full).not.toHaveBeenCalled();
+    // A Zone operation in the draft adds one writable Zone.
+    for (const edit of edits.slice(0, 1))
+      prepareObject(base([...zones, zone(4)]), edit, []);
+    expect(full).toHaveBeenCalledOnce();
+  } finally {
+    full.mockRestore();
+  }
 });
