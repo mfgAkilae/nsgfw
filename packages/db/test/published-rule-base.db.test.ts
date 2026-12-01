@@ -103,6 +103,7 @@ it("rechecks version, current database visibility and transactional changes befo
       "053-member-barriers",
       "054-recovery-automerge",
       "055-terraform-member-imports",
+      "056-preview-address-lists",
       "057-nsg-barriers",
     ]);
     const restricted = (version: number) =>

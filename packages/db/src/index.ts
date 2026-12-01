@@ -89,6 +89,7 @@ import * as terraformManagedAsg from "./migrations/052-terraform-managed-asg.js"
 import * as memberBarriers from "./migrations/053-member-barriers.js";
 import * as recoveryAutoMerge from "./migrations/054-recovery-automerge.js";
 import * as terraformMemberImports from "./migrations/055-terraform-member-imports.js";
+import * as previewAddressLists from "./migrations/056-preview-address-lists.js";
 import * as nsgBarriers from "./migrations/057-nsg-barriers.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
@@ -284,6 +285,7 @@ const migrations = {
   "053-member-barriers": memberBarriers,
   "054-recovery-automerge": recoveryAutoMerge,
   "055-terraform-member-imports": terraformMemberImports,
+  "056-preview-address-lists": previewAddressLists,
   "057-nsg-barriers": nsgBarriers,
 } satisfies Record<string, Migration>;
 
@@ -340,6 +342,9 @@ export function openDatabase(
         );
         await connection.executeQuery(
           CompiledQuery.raw("set nsgfw.member_barrier_reader = '053'"),
+        );
+        await connection.executeQuery(
+          CompiledQuery.raw("set nsgfw.preview_list_reader = '056'"),
         );
         if (previewDebounceMs !== undefined)
           await connection.executeQuery(

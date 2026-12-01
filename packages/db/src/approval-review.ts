@@ -7,6 +7,7 @@ import {
   engineVersion,
   armSecurityRules,
   computeDraftPreview,
+  storedPreview,
   versionWriteState,
   TranslationValidationError,
   type Finding,
@@ -437,7 +438,9 @@ export async function applyReview(
     requiresReady &&
     (current.status !== "ready" ||
       !isDeepStrictEqual(
-        set.result && "preview" in set.result ? set.result.preview : null,
+        set.result && "preview" in set.result
+          ? storedPreview(set.result.preview)
+          : null,
         JSON.parse(JSON.stringify(current.preview)) as unknown,
       ))
   )
@@ -1074,7 +1077,12 @@ export async function reviewFolderEdit(
   };
   const next = translateDraft(after);
   const stored = (
-    await sql<{ preview: unknown }>`select result->'preview' as preview
+    await sql<{
+      preview: Extract<
+        import("@nsgfw/engine").DraftPreview,
+        { status: "ready" }
+      >["preview"];
+    }>`select result->'preview' as preview
     from change_set_preview where set_id=${set.id} and revision=${set.revision}
       and summary->>'status'='ready'`.execute(db)
   ).rows[0];
@@ -1083,7 +1091,7 @@ export async function reviewFolderEdit(
     !stored ||
     computed.status !== "ready" ||
     !isDeepStrictEqual(
-      stored.preview,
+      storedPreview(stored.preview),
       JSON.parse(JSON.stringify(computed.preview)) as unknown,
     )
   )

@@ -14,7 +14,7 @@ export interface LocatedRule {
   rule: PolicyRow;
 }
 
-type RuleChange =
+export type RuleChange =
   | Change<LocatedRule>
   | { kind: "renumbered"; before: LocatedRule; after: LocatedRule };
 

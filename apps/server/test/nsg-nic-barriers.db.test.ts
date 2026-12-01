@@ -1003,3 +1003,349 @@ it("keeps the Settle time that a later confirmation of an NSG before a confirmed
   await replan(startedAt);
   expect(await ready()).toEqual(joins.map(() => at.getTime() + 60000));
 }, 90000);
+
+// Issue 240: a barrier of this Environment whose writes before it are network
+// interfaces of the other one. A Version names it by their member values.
+
+const peerIps: Record<string, string> = {
+  "vm-p1": "10.1.0.4",
+  "vm-p2": "10.1.0.5",
+  "vm-p3": "10.1.0.6",
+  "vm-p4": "10.1.0.7",
+  "vm-p5": "10.1.0.8",
+};
+type Remote = Awaited<ReturnType<typeof remoteEstate>>;
+function peerNetwork(remote: Remote) {
+  const [home] = remote.remotes;
+  if (!home) throw Error("Missing remote Zone");
+  const prefix = home.managedNsgId.slice(
+    0,
+    home.managedNsgId.indexOf("networksecuritygroups/"),
+  );
+  return {
+    home,
+    nicId: (name: string) => prefix + "networkinterfaces/" + name,
+    asgId: (name: string) =>
+      prefix + "applicationsecuritygroups/asg-" + name + "-remote",
+  };
+}
+/** Members of the Managed ASGs: blue and red hold network interfaces of the
+ * other Environment, green, x and y of this one. */
+interface PeerGroups {
+  blue: string[];
+  red: string[];
+  green: string[];
+  x: string[];
+  y: string[];
+}
+/** Leaving blue only closes and joining green opens, both into data. The NSG
+ * of the Zone references both ASGs, so a leave of blue in the other
+ * Environment bounds every join of green here. Red reaches x on ssh, except
+ * members of y. While no member of x is in y, a join of red opens and goes
+ * last; once one is, it opens nothing and goes first. */
+function peerSteps(remote: Remote, groups: PeerGroups): TranslationSnapshot {
+  const peer = peerNetwork(remote);
+  const own = (id: string, members: string[]): ManagedObject => ({
+    kind: "managedAsg",
+    id,
+    name: id,
+    workloads: members.map((name) => ({
+      kind: "nic" as const,
+      id: nicId(name),
+      name,
+      vnetId: zone.vnetId,
+      environmentId: envId,
+      managedAsgId: asgId(id),
+      addresses: [
+        {
+          subnetId: zone.subnetId,
+          address: name === "vm-a5" ? "10.0.0.9" : (ips[name] ?? ""),
+        },
+      ],
+    })),
+  });
+  const theirs = (id: string, members: string[]): ManagedObject => ({
+    kind: "managedAsg",
+    id,
+    name: id,
+    workloads: members.map((name) => ({
+      kind: "nic" as const,
+      id: peer.nicId(name),
+      name,
+      vnetId: peer.home.vnetId,
+      environmentId: remote.peer,
+      managedAsgId: peer.asgId(id),
+      addresses: [
+        { subnetId: peer.home.subnetId, address: peerIps[name] ?? "" },
+      ],
+    })),
+  });
+  const towards = (
+    name: string,
+    priority: number,
+    destination: string,
+    access: "allow" | "deny",
+  ): NsgRule => ({
+    ...rule(name, priority, peer.asgId("red"), 22),
+    destination: [destination],
+    destinationPartition: ["asg", 1],
+    access,
+  });
+  const snapshot = remote.spanning(
+    {
+      ...first,
+      base: {
+        ...first.base,
+        addresses: [
+          theirs("blue", groups.blue),
+          theirs("red", groups.red),
+          own("green", groups.green),
+          own("x", groups.x),
+          own("y", groups.y),
+        ],
+      },
+      nsgs: first.nsgs.map((n) =>
+        n.zoneId === zone.id
+          ? {
+              ...n,
+              inbound: [
+                towards("red-y", 96, asgId("y"), "deny"),
+                towards("red-x", 97, asgId("x"), "allow"),
+                rule("blue-metrics", 101, peer.asgId("blue"), 9100),
+                rule("green-metrics", 102, asgId("green"), 9101),
+                ...n.inbound,
+              ],
+              outbound: [egress, ...n.outbound],
+            }
+          : {
+              ...n,
+              inbound: [
+                rule("blue-pg", 101, peer.asgId("blue"), 5432),
+                rule("green-sql", 102, asgId("green"), 1433),
+                ...n.inbound,
+              ],
+            },
+      ),
+    },
+    8080,
+  );
+  const out = rule("allow-out", 100, "10.1.0.0/16", "*", false);
+  return {
+    ...snapshot,
+    nsgs: snapshot.nsgs.map((n) =>
+      remote.remotes.some((z) => z.id === n.zoneId)
+        ? { ...n, outbound: [out, ...n.outbound] }
+        : n,
+    ),
+  };
+}
+
+/** Version 1 deployed in both Environments. Version 2 moves vm-p1 to vm-p3
+ * out of blue, vm-p1 into red, vm-a4 into y and vm-a1 to vm-a3 into green.
+ * This Environment plans it before vm-a4 joins y: the barrier before the
+ * joins waits for the leaves of the other Environment, vm-p1 still in no
+ * Managed ASG after step one. The other Environment has not planned yet. */
+async function peerLeavesBarrier() {
+  const fake = await estate();
+  const remote = await remoteEstate(fake);
+  const peer = peerNetwork(remote);
+  const jobs = worker(fake);
+  const nicResource = (id: string, ip: string, subnetId: string) => ({
+    id,
+    etag: '"nic"',
+    location: "eastus",
+    properties: {
+      provisioningState: "Succeeded",
+      ipConfigurations: [
+        {
+          name: "primary",
+          properties: {
+            privateIPAddress: ip,
+            privateIPAddressVersion: "IPv4",
+            subnet: { id: subnetId },
+            applicationSecurityGroups: [],
+          },
+        },
+      ],
+    },
+  });
+  for (const [name, ip] of Object.entries(peerIps))
+    fake.resources.set(
+      peer.nicId(name),
+      nicResource(peer.nicId(name), ip, peer.home.subnetId),
+    );
+  fake.resources.set(
+    nicId("vm-a5"),
+    nicResource(nicId("vm-a5"), "10.0.0.9", zone.subnetId),
+  );
+  const both = async () =>
+    (
+      await sql<{
+        environment: string;
+        status: string;
+        version: number;
+      }>`select distinct on (environment_id) environment_id::text environment,status,version from arm_deployment
+        where environment_id in (${envId},${remote.peer}) order by environment_id,version desc`.execute(
+        db,
+      )
+    ).rows
+      .map((r) => [
+        r.environment === envId ? "own" : "peer",
+        r.version,
+        r.status,
+      ])
+      .sort();
+  await publish(
+    1,
+    peerSteps(remote, {
+      blue: ["vm-p1", "vm-p2", "vm-p3", "vm-p4"],
+      red: ["vm-p5"],
+      green: ["vm-b1"],
+      x: ["vm-a4"],
+      y: ["vm-a5"],
+    }),
+  );
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        await jobs.deploy(tenantId, remote.peer);
+        return both();
+      },
+      { timeout: 40000, interval: 100 },
+    )
+    .toEqual([
+      ["own", 1, "deployed"],
+      ["peer", 1, "deployed"],
+    ]);
+  await sql`update arm_resource_write set confirmed_at=confirmed_at-interval '1 hour',succeeded_at=succeeded_at-interval '1 hour'
+    where version=1`.execute(db);
+  const v2 = peerSteps(remote, {
+    blue: ["vm-p4"],
+    red: ["vm-p1", "vm-p5"],
+    green: ["vm-a1", "vm-a2", "vm-a3", "vm-b1"],
+    x: ["vm-a4"],
+    y: ["vm-a4", "vm-a5"],
+  });
+  await publish(2, v2);
+  await replan();
+  const leaves = ["vm-p1", "vm-p2", "vm-p3"].map(
+    (name) => "nic1:" + peer.nicId(name).toLowerCase(),
+  );
+  const barriers = async () =>
+    (await rows(2)).filter((w) => w.kind === "memberBarrier");
+  const [barrier, ...others] = (await barriers()).filter((b) =>
+    leaves.every((id) => b.dependencies.some((d) => d.id === id)),
+  );
+  if (!barrier || others.length) throw Error("Missing barrier");
+  const joins = moved.map((name) => nic(2, name));
+  for (const id of joins)
+    expect(
+      (await rows(2)).find((w) => w.id === id)?.dependencies.map((d) => d.id),
+    ).toContain(barrier.id);
+  return { fake, remote, jobs, peer, v2, leaves, joins, barriers, barrier };
+}
+
+it("releases the joins after a pending barrier once the network interfaces before it in another Environment confirm the new targets of a replan", async () => {
+  const { fake, remote, jobs, peer, v2, leaves, joins, barriers, barrier } =
+    await peerLeavesBarrier();
+  type Peer = { id: string; peerTarget?: { asgs: string[] } };
+  const targets = (b?: { dependencies: Peer[] }) =>
+    b?.dependencies
+      .map((d) => [d.id, d.peerTarget?.asgs] as const)
+      .sort(([a], [c]) => a.localeCompare(c));
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  const planned = await barriers();
+
+  // A Commit before vm-a4 joins y changes no write before the barrier: the
+  // replan keeps it as it is.
+  await publish(3, v2);
+  await replan();
+  expect(await barriers()).toEqual(planned);
+
+  // vm-a4 joins y in this Environment's first member step. From there on a
+  // join of red opens nothing, so vm-p1 joins it in step one as well, and a
+  // Version names the barrier before the joins anew.
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (await rows(2)).find((w) => w.id === nic(1, "vm-a4"))?.status;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe("confirmed");
+  // A barrier whose writes after it are gone, as one a replan adds for
+  // writes this Deployment does not hold. It waits for vm-p1 as planned.
+  const orphan = "barrier:" + "4".repeat(32);
+  await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,due_at,scopes)
+    values(${envId},2,${orphan},99,${orphan},'memberBarrier',${JSON.stringify(
+      barrier.dependencies.filter((d) => d.id === p1),
+    )}::jsonb,now(),${JSON.stringify(["environment:" + envId])}::jsonb)`.execute(
+    db,
+  );
+  // The next Commit leaves the Managed ASG holds as they are, so this
+  // Deployment plans again. It writes the dependencies of every pending row
+  // anew, the barriers' too: the barrier the joins keep waits only for the
+  // write before it here, as their edges would have, and the new barrier for
+  // the new targets in the other Environment.
+  await publish(4, v2);
+  await replan();
+  const red = [peer.asgId("red").toLowerCase()];
+  const replanned = await barriers();
+  const fresh = replanned.find((b) => b.id !== barrier.id && b.id !== orphan);
+  expect(targets(fresh)).toEqual(
+    leaves.map((id) => [id, id === p1 ? red : []]),
+  );
+  expect(
+    replanned.find((b) => b.id === barrier.id)?.dependencies.map((d) => d.id),
+  ).toEqual([nic(1, "vm-a4")]);
+  expect(replanned.find((b) => b.id === orphan)?.dependencies).toEqual([]);
+  for (const id of joins)
+    expect(
+      (await rows(2)).find((w) => w.id === id)?.dependencies.map((d) => d.id),
+    ).toEqual(expect.arrayContaining([barrier.id, fresh?.id]));
+
+  // The other Environment plans now and writes vm-p1 into red in step one.
+  // The joins hold until it confirms, then wait the Settle time from there.
+  const held = async () => [
+    ...new Set(
+      (await armWriteWaits(db, tenantId, envId, 2, joins))
+        .filter((w) => w.readyAt === null)
+        .map((w) => w.writeId),
+    ),
+  ];
+  expect((await held()).sort()).toEqual([...joins].sort());
+  fake.history.length = 0;
+  await remote.deploy(jobs, 2);
+  await deploy(jobs, 2);
+  const proven = (
+    await sql<{
+      at: Date;
+    }>`select max(confirmed_at) at from deployed_member where environment_id=${remote.peer}
+      and kind='nic' and lower(resource_id)=any(${leaves.map((id) => id.slice(5))}::text[])`.execute(
+      db,
+    )
+  ).rows[0]?.at;
+  expect(
+    (
+      await sql<{
+        asgs: string[];
+      }>`select value->'asgs' asgs from deployed_member where environment_id=${remote.peer}
+        and lower(resource_id)=${p1.slice(5)}`.execute(db)
+    ).rows[0]?.asgs,
+  ).toEqual(red);
+  for (const w of (await rows(2)).filter((w) => joins.includes(w.id)))
+    expect(
+      (w.started?.getTime() ?? 0) - (proven?.getTime() ?? Infinity),
+    ).toBeGreaterThanOrEqual(1000);
+  const sent = methods(fake);
+  for (const id of leaves)
+    expect(sent.indexOf("PUT " + id.slice(5))).toBeLessThan(
+      sent.indexOf("PUT " + nicId("vm-a1").toLowerCase()),
+    );
+  expect((await barriers()).map((b) => [b.id, b.status]).sort()).toEqual(
+    replanned.map((b) => [b.id, "confirmed"]).sort(),
+  );
+}, 120000);

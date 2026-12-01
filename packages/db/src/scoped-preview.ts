@@ -9,9 +9,11 @@ import {
 } from "./approval-review.js";
 import {
   armSecurityRules,
+  expandPreviewNsgs,
   translateDraft,
   previewSummary,
   type DraftPreview,
+  type previewResources,
 } from "@nsgfw/engine";
 import { hasRole } from "@nsgfw/model/access";
 import { type Zone } from "@nsgfw/model";
@@ -39,18 +41,23 @@ import type { Database } from "./index.js";
 type Db = Kysely<Database>;
 
 type ReadyPreview = Extract<DraftPreview, { status: "ready" }>["preview"];
+/** The part of a Preview an Approval scope compares, with every address
+ * list in its row. */
 export function scopePreview(
   p: ReadyPreview,
   zone: Requirements[number]["zone"],
   scope: string,
-): Pick<ReadyPreview, "nsgs" | "associations"> {
+): Pick<ReturnType<typeof previewResources>, "nsgs" | "associations"> {
   if (!zone && scope !== "instance") return { nsgs: [], associations: [] };
   return {
-    nsgs: p.nsgs.filter(
-      (n) =>
-        !zone ||
-        n.managedNsgId.toLowerCase() === zone.managedNsgId.toLowerCase(),
-    ),
+    nsgs: expandPreviewNsgs({
+      ...p,
+      nsgs: p.nsgs.filter(
+        (n) =>
+          !zone ||
+          n.managedNsgId.toLowerCase() === zone.managedNsgId.toLowerCase(),
+      ),
+    }),
     associations: p.associations.filter(
       (a) =>
         !zone ||
