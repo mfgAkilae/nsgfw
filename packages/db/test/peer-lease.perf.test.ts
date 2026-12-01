@@ -3,7 +3,13 @@ import { writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
-import { dueArmDeployments, migrate, openDatabase } from "../src/index.js";
+import {
+  dueArmDeployments,
+  dueArmDeploymentsQuery,
+  endedDeploymentsQuery,
+  migrate,
+  openDatabase,
+} from "../src/index.js";
 import type { Database } from "../src/index.js";
 import { onlyPeerWork } from "../src/arm-write-waits.js";
 
@@ -12,7 +18,9 @@ import { onlyPeerWork } from "../src/arm-write-waits.js";
 // the rows go to NSGFW_BENCH_OUT as JSON. Each scenario seeds a fresh schema:
 // the Deployment of the writes after one member-step barrier in Environment
 // peer, the writes before it in Environment own, and optionally older
-// Versions of those writes in own.
+// Versions of those writes in own. A waiting Deployment measures the peer
+// lease check, a running one the worker's check whether its writes have
+// ended.
 const runs = Number(process.env.NSGFW_BENCH_RUNS ?? 3);
 const afters = Number(process.env.NSGFW_BENCH_AFTERS ?? 2000);
 const befores = Number(process.env.NSGFW_BENCH_BEFORES ?? 2000);
@@ -26,12 +34,30 @@ interface Scenario {
   afters: number;
   /** Older writes of the same interfaces in own. */
   history: number;
+  /** Running, with a write that failed: the worker's sweep, not the lease. */
+  running?: { failed: boolean };
 }
 const scenarios: Scenario[] = [
   { name: "held", held: true, befores: 1, afters, history: 0 },
   { name: "waiting", held: false, befores: 1, afters, history: 0 },
   { name: "waiting-befores", held: false, befores, afters, history: 0 },
   { name: "waiting-history", held: false, befores, afters, history },
+  {
+    name: "running-held",
+    held: true,
+    befores: 1,
+    afters,
+    history: 0,
+    running: { failed: false },
+  },
+  {
+    name: "running-held-failed",
+    held: true,
+    befores: 1,
+    afters,
+    history: 0,
+    running: { failed: true },
+  },
 ];
 
 const nic = (prefix: string, i: number) =>
@@ -70,7 +96,7 @@ async function seed(db: Kysely<Database>, s: Scenario) {
     await sql`set constraints dispatch_arm immediate`.execute(trx);
     await sql`insert into arm_deployment(environment_id,version,status,prechecked,plan_version,settle_from)
       select ${own}::uuid,n,case when n=${version} then 'running' else 'deployed' end,true,n,now() from generate_series(1,${version}) n
-      union all select ${peer}::uuid,${version},'waiting',true,${version},now()`.execute(
+      union all select ${peer}::uuid,${version},${s.running ? "running" : "waiting"},true,${version},now()`.execute(
       trx,
     );
   });
@@ -102,6 +128,12 @@ async function seed(db: Kysely<Database>, s: Scenario) {
     cross join lateral (select ${nic("peer", 0).slice(0, -5)}::text||lpad(i::text,5,'0') id) r`.execute(
     db,
   );
+  // A write of peer independent of the barrier, failed.
+  if (s.running?.failed)
+    await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes,status,error)
+      values(${peer},${version},${"nic1:" + nic("failed", 0).toLowerCase()},${s.afters + 1},${nic("failed", 0)},'updateNic','[]','[]','failed','ARM write failed.')`.execute(
+      db,
+    );
   if (s.held) {
     await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
       select ${own}::uuid,'nic',r.id,jsonb_build_object('nicId',r.id,'asgs','[]'::jsonb),'{}',now()-interval '10 minutes'
@@ -140,15 +172,29 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
       await root.schema.createSchema(schema).execute();
       await migrate(db);
       const { tenant, peer, version } = await seed(db, scenario);
-      const withinTimeout = await dueArmDeployments(runtime, tenant).then(
+      const { running } = scenario;
+      // The worker's check whether the writes of its running Deployment have
+      // ended, or the scheduler's peer lease check.
+      const sweep = async (pool: Kysely<Database>) => {
+        if (!running)
+          return (await dueArmDeployments(pool, tenant)).map((e) => e.id);
+        const { rows: ended } = await endedDeploymentsQuery(
+          tenant,
+          peer,
+        ).execute(pool);
+        return ended.map((e) => [e.version, e.failure]);
+      };
+      const withinTimeout = await sweep(runtime).then(
         () => true,
         () => false,
       );
-      const query = sql<{
-        only: boolean;
-      }>`select ${onlyPeerWork(tenant)} as only from arm_deployment d where d.environment_id=${peer} and d.version=${version}`;
-      const only = (await query.execute(db)).rows[0]?.only;
-      expect(only).toBe(true);
+      const query = running
+        ? endedDeploymentsQuery(tenant, peer)
+        : sql`select ${onlyPeerWork(tenant)} as only from arm_deployment d where d.environment_id=${peer} and d.version=${version}`;
+      if (!running)
+        expect(
+          (await sql<{ only: boolean }>`${query}`.execute(db)).rows[0]?.only,
+        ).toBe(true);
       if (process.env.NSGFW_BENCH_PLANS) {
         const { rows: lines } = await sql<{
           "QUERY PLAN": string;
@@ -161,6 +207,7 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
       const planning: number[] = [],
         execution: number[] = [],
         jit: number[] = [],
+        cost: number[] = [],
         due: number[] = [];
       for (let i = 0; i < runs; i++) {
         const {
@@ -168,6 +215,7 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
         } = await sql<{
           "QUERY PLAN": [
             {
+              Plan: { "Total Cost": number };
               "Planning Time": number;
               "Execution Time": number;
               JIT?: { Timing: { Total: number } };
@@ -178,20 +226,36 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
         planning.push(result?.["Planning Time"] ?? 0);
         execution.push(result?.["Execution Time"] ?? 0);
         jit.push(result?.JIT?.Timing.Total ?? 0);
+        cost.push(result?.Plan["Total Cost"] ?? 0);
         const start = performance.now();
-        const ids = (await dueArmDeployments(db, tenant)).map((e) => e.id);
+        const outcome = await sweep(db);
         due.push(performance.now() - start);
-        expect(ids).not.toContain(peer);
+        // Only the failure ends the Deployment; the held writes alone do not.
+        if (running)
+          expect(outcome).toEqual(
+            running.failed ? [[version, "ARM write failed."]] : [],
+          );
+        else expect(outcome).not.toContain(peer);
       }
+      // The scheduler's whole query, which checks the peer lease of each
+      // waiting Deployment of the tenant.
+      const {
+        rows: [scheduler],
+      } = await sql<{
+        "QUERY PLAN": [{ Plan: { "Total Cost": number } }];
+      }>`explain (format json) ${dueArmDeploymentsQuery(tenant)}`.execute(db);
       const row = {
         scenario: scenario.name,
         befores: scenario.befores,
         afters: scenario.afters,
         history: scenario.history,
+        query: running ? "endedDeploymentsQuery" : "onlyPeerWork",
+        cost: median(cost),
+        dueCost: scheduler?.["QUERY PLAN"][0].Plan["Total Cost"] ?? 0,
         planningMs: median(planning),
         executionMs: median(execution),
         jitMs: median(jit),
-        dueMs: median(due),
+        [running ? "sweepMs" : "dueMs"]: median(due),
         withinTimeout,
       };
       console.log(JSON.stringify(row));
@@ -205,4 +269,28 @@ it("decides the peer lease in time linear in the writes of the Environment", asy
   }
   if (process.env.NSGFW_BENCH_OUT)
     writeFileSync(process.env.NSGFW_BENCH_OUT, JSON.stringify(rows, null, 2));
+  // Each check fits the runtime's statement timeout, and its plan stays
+  // below the cost at which PostgreSQL compiles it with JIT.
+  expect(rows.filter((r) => !r.withinTimeout).map((r) => r.scenario)).toEqual(
+    [],
+  );
+  const url = new URL(process.env.DATABASE_URL);
+  const root = openDatabase(url.href, "migrate");
+  try {
+    const {
+      rows: [setting],
+    } = await sql<{
+      cost: number;
+    }>`select current_setting('jit_above_cost')::float8 as cost`.execute(root);
+    expect(
+      rows
+        .filter(
+          (r) =>
+            Math.max(Number(r.cost), Number(r.dueCost)) >= (setting?.cost ?? 0),
+        )
+        .map((r) => r.scenario),
+    ).toEqual([]);
+  } finally {
+    await root.destroy();
+  }
 });

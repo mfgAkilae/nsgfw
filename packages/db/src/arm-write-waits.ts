@@ -173,7 +173,8 @@ export interface HeldMemberBarrier {
 // reader may not read its Drift or Handover. Offset 0 keeps the filter on
 // environment_id inside the view; unnest keeps the planner at a few
 // Environments, where distinct over the CTE assumes 100 and the estimate
-// crosses the JIT threshold.
+// crosses the JIT threshold. Of several writes before it that hold it, the
+// barrier names the first it lists, so each read names the same one.
 //
 // An NSG or subnet write before it is compared again through
 // peer_write_confirmation, as by its edge, the membership of its
@@ -206,13 +207,15 @@ function heldBarriers(
     )
     select b.version,b.id,bad."peerEnvironment",bad."peerResource",bad.id as "peerWrite",proven.at as "provenAt" from referenced b
     left join proven using(version,id)
-    left join lateral (select dep.id,dep."peerEnvironment",dep."peerResource" from jsonb_to_recordset(b.dependencies) dep(id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb)
+    left join lateral (select dep.id,dep."peerEnvironment",dep."peerResource"
+      from rows from (jsonb_to_recordset(b.dependencies) as (id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb))
+        with ordinality dep(id,"peerEnvironment","peerResource","peerTarget",ord)
       where dep."peerEnvironment" in (select s.environment_id from peer_state s where s.resource is null)
         or (dep."peerEnvironment",dep."peerResource") in (select s.environment_id,s.resource from peer_state s where s.held)
         or (dep."peerEnvironment" is not null and (dep.id like 'nsg:%' or dep.id like 'subnet:%') and not exists(
           select from peer_write_confirmation proof where proof.environment_id=dep."peerEnvironment"
             and proof.resource=dep."peerResource" and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))))
-      limit 1) bad on true
+      order by dep.ord limit 1) bad on true
     where bad."peerEnvironment" is not null or proven.at>b.succeeded`;
 }
 
@@ -376,10 +379,21 @@ export async function passedBarrierWaits(
  * A local chain whose root is waiting for a peer also releases the lease.
  *
  * Every pending write must wait for a peer or for a pending write of the same
- * Version. The local writes of a Version form no cycle, so following such
+ * Version. While the local edges of a Version form no cycle, following such
  * waits always ends at a write that waits for a peer: the chain the old
  * recursive walk found, without walking it. Both sides are hash joins, so
- * the check reads each write and each of its dependencies once (issue 235). */
+ * the check reads each write and each of its dependencies once (issue 235).
+ *
+ * The engine refuses a plan with a cycle ("Not orderable."). A Deployment
+ * that plans again under a newer Commit keeps its local edges and barriers
+ * and adds the barriers of the new plan (prepareDeployment); no engine
+ * checks that union. It has no cycle either: every barrier, and every edge
+ * between writes of different kinds, leads forward through a created ASG,
+ * the first member step, the NSG and subnet writes, the last member step and
+ * a deleted ASG. Only the edges among NSG and subnet writes stay within one
+ * kind, and a new plan adds none of them. Should a cycle arise anyway, the
+ * walk kept its Deployment running, while this check parks it as waiting
+ * once another of its writes waits for a peer. */
 export function onlyPeerWork(tenant: string) {
   const waits = writeWaitQuery(
     tenant,
@@ -400,6 +414,35 @@ export function onlyPeerWork(tenant: string) {
     where w.status='pending' and before.status='pending' and edge."peerEnvironment" is null and coalesce(edge.version,d.version)=d.version
   ) select exists(select from peer_wait) and not exists(select from local_work w left join held h on h.id=w.id where
     w.status in ('inflight','failed','uncertain') or (w.status='pending' and h.id is null)))`;
+}
+
+/** In the worker this expression is correlated with running Deployment d.
+ * A write that failed or is uncertain ends the Deployment once nothing is in
+ * flight and every pending write waits for it or for a peer, directly or
+ * through pending writes before it. As in onlyPeerWork, each pending write
+ * must wait for a peer or for a pending, failed or uncertain write of the
+ * same Version, which decides this without walking the chain while the
+ * local edges form no cycle (issue 235). On a cycle the walk kept the
+ * Deployment running; this check ends it as failed. */
+export function failureEndsWork(tenant: string) {
+  const waits = writeWaitQuery(
+    tenant,
+    sql`d.environment_id`,
+    sql`d.version`,
+    sql`array(select id from local_work where status='pending')`,
+  );
+  return sql`(with local_work as materialized (
+    select id,status,dependencies from arm_resource_write local where (local.environment_id,local.version)=(d.environment_id,d.version)
+  ), peer_wait as materialized (
+    select a."writeId" as id from (${waits}) a where a."peerEnvironment" is not null and a."readyAt" is null
+  ), blocked as materialized (
+    select id from peer_wait
+    union select w.id from local_work w
+      cross join lateral jsonb_to_recordset(w.dependencies) edge(id text,version int,"peerEnvironment" uuid)
+      join local_work before on before.id=edge.id
+    where w.status='pending' and before.status in ('pending','failed','uncertain') and edge."peerEnvironment" is null and coalesce(edge.version,d.version)=d.version
+  ) select exists(select from local_work w where w.status in ('failed','uncertain')) and not exists(select from local_work w
+    left join blocked b on b.id=w.id where w.status='inflight' or (w.status='pending' and b.id is null)))`;
 }
 
 // An accepted PUT outlives its lease. A newer Commit may remove the pairing.
