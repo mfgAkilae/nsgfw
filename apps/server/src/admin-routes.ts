@@ -12,6 +12,7 @@ import {
   setupStatus,
   hideSetup,
   terraformContractFiles,
+  ruleBaseAsgPairs,
   type AccessActor,
 } from "@nsgfw/db";
 import {
@@ -87,7 +88,7 @@ export function adminRoutes(
     const { grants } = actor(req);
     const problems = await permissionHealth(db, tenantId, grants);
     if (!hasRole(grants, "viewer", ["instance"])) return { problems };
-    const [settings, jobs, certificate, armed] = await Promise.all([
+    const [settings, jobs, certificate, armed, asgPairs] = await Promise.all([
       instanceSettings(db, tenantId, accessContact),
       jobHealth(db).catch(() => {
         req.log.warn("Job health unavailable.");
@@ -95,6 +96,7 @@ export function adminRoutes(
       }),
       certificateHealth(options.certificatePath),
       armedPullRequests(db, tenantId),
+      ruleBaseAsgPairs(db),
     ]);
     return {
       problems,
@@ -102,6 +104,7 @@ export function adminRoutes(
       jobs,
       certificate,
       armedPullRequests: armed,
+      asgPairs,
     };
   });
   app.get("/api/admin/setup", async (req, reply) => {

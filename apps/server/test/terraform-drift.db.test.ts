@@ -329,6 +329,12 @@ const automatic = (version: number) =>
     db,
   );
 
+const assignRole = (principal: string, scope: string, role: string) =>
+  sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
+    values(${tenantId},${scope},'user',${principal},${role},'test')`.execute(
+    db,
+  );
+
 it("finds a hand edit and Azure Drift in a Terraform root and restores both through one pull request", async () => {
   const {
     fake,
@@ -1278,6 +1284,58 @@ it("fails the stage on a hand edit pushed after the last Drift poll, and while t
   expect(await deployment()).not.toMatchObject({ status: "failed" });
 }, 120_000);
 
+it.each(["poll", "stage"] as const)(
+  "keeps a confirmed hand edit confirmed when reading its last commit fails once (%s)",
+  async (failing) => {
+    const scenario = await deployed();
+    const { git, pulls, terraform, drift, owner } = scenario;
+    await drift.observe(tenantId, envId);
+    handEdit(scenario, (contract) => {
+      nsgEntry(contract).flushConnection = true;
+    });
+    await nextPoll();
+    const unavailable = () =>
+      git.lastCommit.mockRejectedValueOnce(new Error("History unavailable"));
+    if (failing === "poll") unavailable();
+    await drift.observe(tenantId, envId);
+    const draft = await edit(owner, "tf-history", "Opening", "create", {
+      action: "allow",
+    });
+    const committed = await post(app, owner, await confirmed(owner, draft));
+    expect(committed.statusCode, committed.body).toBe(201);
+    if (failing === "stage") unavailable();
+    await terraform.deploy(tenantId, envId);
+    await terraform.deploy(tenantId, envId);
+    expect(pulls.size).toBe(2);
+    expect(await deployment()).not.toMatchObject({ status: "failed" });
+  },
+  60_000,
+);
+
+it("restores a hand edit nobody confirmed with an automatic Version and records that in the Audit log", async () => {
+  const scenario = await deployed();
+  const { pulls, terraform, drift, owner } = scenario;
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-automatic", "Automatic", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  // The tool committed the Version; a hand edit lands before its stage.
+  await automatic(2);
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(await audit("restoreUnconfirmedHandEdit")).toEqual([
+    { subject: "V2 · " + path, result: "restored", actorId: "nsgfw" },
+  ]);
+  // The merge gate reads the file again without a second entry.
+  await terraform.deploy(tenantId, envId);
+  expect(await audit("restoreUnconfirmedHandEdit")).toHaveLength(1);
+}, 60_000);
+
 it("shows a Zone reader only that a root module has findings outside their Zones, in the Commit dialog and the Deployment history", async () => {
   const { fake, drift, owner } = await deployed();
   await drift.observe(tenantId, envId);
@@ -1287,10 +1345,7 @@ it("shows a Zone reader only that a root module has findings outside their Zones
   await drift.observe(tenantId, envId);
   const readerId = randomUUID();
   const reader = await session(readerId, false);
-  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
-    values(${tenantId},${"zone:" + zone.id},'user',${readerId},'editor','test')`.execute(
-    db,
-  );
+  await assignRole(readerId, "zone:" + zone.id, "editor");
   const draft = await edit(reader, "tf-zone", "Zone opening", "create", {
     action: "allow",
   });
@@ -1330,6 +1385,7 @@ it("shows a Zone reader only that a root module has findings outside their Zones
       drift: 0,
       open: true,
       outsideZones: true,
+      confirmationForbidden: true,
     }),
   ]);
   const root = await rootOf(owner);
@@ -1348,15 +1404,108 @@ it("shows a Zone reader only that a root module has findings outside their Zones
   expect(await history()).toEqual([]);
 
   // A reader of the Environment sees the findings and the Overwrite.
-  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
-    values(${tenantId},${"environment:" + envId},'user',${readerId},'viewer','test')`.execute(
-    db,
-  );
+  await assignRole(readerId, "environment:" + envId, "viewer");
   expect(await roots()).toEqual([
-    expect.objectContaining({ path, drift: 2, open: true }),
+    expect.objectContaining({
+      path,
+      drift: 2,
+      open: true,
+      confirmationForbidden: true,
+    }),
   ]);
   expect(await history()).toEqual([
     expect.objectContaining({ description: path, status: "queued" }),
+  ]);
+
+  // The apply would overwrite the Drift in the other Zone: only an editor of
+  // both Zones may confirm it.
+  await assignRole(readerId, "zone:" + peer.id, "editor");
+  expect((await roots())[0]).not.toHaveProperty("confirmationForbidden");
+}, 60_000);
+
+// An NSG outside every Zone in the same root module shows Drift.
+async function outsideDrift() {
+  const other = zone.managedNsgId + "-b";
+  const checkpoint = JSON.stringify({
+    kind: "nsg",
+    rules: [],
+    location: "westeurope",
+    tags: {},
+    flushConnection: false,
+  });
+  await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
+    select environment_id,kind,${other},jsonb_set(value::jsonb,'{managedNsgId}',to_jsonb(${other}::text)),${checkpoint}::jsonb
+    from deployed_state where environment_id=${envId} and resource_id=${zone.managedNsgId}`.execute(
+    db,
+  );
+  await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
+    values(${envId},'nsg',${other.toLowerCase()},${checkpoint}::jsonb,
+      ${JSON.stringify([{ field: "flushConnection", deployed: "false", azure: "true" }])}::jsonb,now(),now(),'poll')`.execute(
+    db,
+  );
+}
+
+it("lets only an editor of the Environment confirm that the apply overwrites Drift outside every Zone", async () => {
+  const { drift } = await deployed();
+  await drift.observe(tenantId, envId);
+  const editorId = randomUUID();
+  const editor = await session(editorId, false);
+  await assignRole(editorId, "zone:" + zone.id, "editor");
+  await outsideDrift();
+  const draft = await edit(editor, "tf-outside", "Zone opening", "create", {
+    action: "allow",
+  });
+  expect((await terraformRoots(editor, draft)).json()).toEqual([
+    expect.objectContaining({
+      path: null,
+      open: true,
+      outsideZones: true,
+      confirmationForbidden: true,
+    }),
+  ]);
+  // Neither a Commit nor a schedule takes the confirmation of a Zone editor.
+  const reviewed = await confirmed(editor, draft);
+  for (const [url, payload] of [
+    ["/api/versions", reviewed],
+    [
+      "/api/versions/schedule",
+      {
+        ...reviewed,
+        schedule: { at: new Date(Date.now() + 3600000).toISOString() },
+      },
+    ],
+  ] as const) {
+    const refused = await app.inject({
+      method: "POST",
+      url,
+      headers: { origin },
+      cookies: editor,
+      payload,
+    });
+    expect(refused.statusCode, refused.body).toBe(403);
+    expect(refused.json()).toEqual({
+      reason: "terraformConfirmationForbidden",
+    });
+  }
+  expect(await audit("confirmTerraformRoot")).toEqual([]);
+
+  await assignRole(editorId, "environment:" + envId, "editor");
+  expect((await terraformRoots(editor, draft)).json()).toEqual([
+    {
+      environmentId: envId,
+      environmentName: expect.any(String) as unknown,
+      root: ".",
+      path,
+      reviewed: reviewed.terraformConfirmations[0]?.reviewed,
+      handEdit: false,
+      drift: 1,
+      open: true,
+    },
+  ]);
+  const accepted = await post(app, editor, reviewed);
+  expect(accepted.statusCode, accepted.body).toBe(201);
+  expect(await audit("confirmTerraformRoot")).toEqual([
+    expect.objectContaining({ subject: "V2 · " + path }),
   ]);
 }, 60_000);
 
@@ -1494,39 +1643,32 @@ it("carries the confirmation into a scheduled Commit and fails the schedule, nam
 }, 60_000);
 
 it("names only the root module in the schedule notice of a Zone editor whose findings reach other Zones", async () => {
-  const { drift } = await deployed();
+  const scenario = await deployed();
+  const { drift } = scenario;
   await drift.observe(tenantId, envId);
   const editorId = randomUUID();
   const editor = await session(editorId, false);
-  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
-    values(${tenantId},${"zone:" + zone.id},'user',${editorId},'editor','test')`.execute(
-    db,
-  );
-  // An NSG outside every Zone in the same root module shows Drift.
-  const other = zone.managedNsgId + "-b";
-  const checkpoint = JSON.stringify({
-    kind: "nsg",
-    rules: [],
-    location: "westeurope",
-    tags: {},
-    flushConnection: false,
-  });
-  await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
-    select environment_id,kind,${other},jsonb_set(value::jsonb,'{managedNsgId}',to_jsonb(${other}::text)),${checkpoint}::jsonb
-    from deployed_state where environment_id=${envId} and resource_id=${zone.managedNsgId}`.execute(
-    db,
-  );
-  const peerDrift = (azure: string) =>
-    sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
-    values(${envId},'nsg',${other.toLowerCase()},${checkpoint}::jsonb,
-      ${JSON.stringify([{ field: "flushConnection", deployed: "false", azure }])}::jsonb,now(),now(),'poll')
-    on conflict(environment_id,kind,resource_id) do update set differences=excluded.differences`.execute(
-      db,
+  await assignRole(editorId, "zone:" + zone.id, "editor");
+  // A hand edit adds an NSG outside every Zone to the Data contract file.
+  // Restoring a hand edit needs no editor Role there, unlike Drift.
+  const other = (zone.managedNsgId + "-b").toLowerCase();
+  const outside = (location: string) => {
+    handEdit(
+      scenario,
+      (contract) => {
+        contract.nsgs[other] = { ...nsgEntry(contract), location };
+      },
+      location === "westeurope" ? "c" : "d",
     );
-  await peerDrift("true");
+    return nextPoll().then(() => drift.observe(tenantId, envId));
+  };
+  await outside("westeurope");
   const draft = await edit(editor, "tf-zone-later", "Zone opening", "create", {
     action: "allow",
   });
+  expect((await terraformRoots(editor, draft)).json()).toEqual([
+    expect.objectContaining({ path: null, open: true, outsideZones: true }),
+  ]);
   const queued = await app.inject({
     method: "POST",
     url: "/api/versions/schedule",
@@ -1539,7 +1681,7 @@ it("names only the root module in the schedule notice of a Zone editor whose fin
   });
   expect(queued.statusCode, queued.body).toBe(202);
   // The findings change outside the editor's Zones before the run.
-  await peerDrift('"yes"');
+  await outside("northeurope");
   await sql`update scheduled_commit set due_at=clock_timestamp() where set_id=${draft.setId}`.execute(
     db,
   );
@@ -1554,6 +1696,59 @@ it("names only the root module in the schedule notice of a Zone editor whose fin
     expect.objectContaining({
       setId: draft.setId,
       reason: "terraformConfirmationChanged",
+      detail: "Versions · .",
+    }),
+  ]);
+}, 60_000);
+
+it("fails a scheduled Commit whose owner no longer holds the editor Role where the confirmed Drift lies", async () => {
+  const { drift } = await deployed();
+  await drift.observe(tenantId, envId);
+  const editorId = randomUUID();
+  const editor = await session(editorId, false);
+  await assignRole(editorId, "zone:" + zone.id, "editor");
+  await assignRole(editorId, "environment:" + envId, "editor");
+  await outsideDrift();
+  const draft = await edit(editor, "tf-zone-drift", "Zone opening", "create", {
+    action: "allow",
+  });
+  const queued = await app.inject({
+    method: "POST",
+    url: "/api/versions/schedule",
+    headers: { origin },
+    cookies: editor,
+    payload: {
+      ...(await confirmed(editor, draft)),
+      schedule: { at: new Date(Date.now() + 3600000).toISOString() },
+    },
+  });
+  expect(queued.statusCode, queued.body).toBe(202);
+  // The owner keeps the Zone but loses the Environment before the run; the
+  // findings stay the same.
+  await sql`delete from scope_assignment where principal_id=${editorId} and scope=${"environment:" + envId}`.execute(
+    db,
+  );
+  await sql`update scheduled_commit set due_at=clock_timestamp() where set_id=${draft.setId}`.execute(
+    db,
+  );
+  await publishScheduledCommits(db, { tenantId, paths: options.paths }, () =>
+    Promise.resolve(null),
+  );
+  expect(
+    (
+      await sql`select from version_commit where set_id=${draft.setId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
+  const notices = await app.inject({
+    url: "/api/change-sets/schedule-notices",
+    cookies: editor,
+  });
+  expect(notices.json()).toEqual([
+    expect.objectContaining({
+      setId: draft.setId,
+      reason: "terraformConfirmationForbidden",
       detail: "Versions · .",
     }),
   ]);
@@ -1781,7 +1976,7 @@ it("adopts Terraform Drift from Azure, never the Data contract file, and deploys
 it.each(["keep", "disable", "delete"] as const)(
   "takes adopted Terraform Drift without confirmation only while the Change set keeps the adopted rule unchanged (%s)",
   async (change) => {
-    const { fake, arm, pulls, drift, owner } = await deployed();
+    const { fake, arm, pulls, drift, owner, terraform } = await deployed();
     await restartServer("app", {
       commitPrecheck: commitPrecheck(db, tenantId, {
         get: (id) => arm.get(id),
@@ -1855,6 +2050,17 @@ it.each(["keep", "disable", "delete"] as const)(
       const committed = await post(app, owner, draft);
       expect(committed.statusCode, committed.body).toBe(201);
       expect(await adoptions()).toBe(1);
+      // A replica without 049 keeps an adoption whose Rule the committed
+      // revision no longer holds; the stage does not take its difference.
+      await sql`update drift_adoption set adopted=jsonb_set(adopted,'{0,value}','null')
+        where set_id=${draft.setId}`.execute(db);
+      await terraform.deploy(tenantId, envId);
+      await terraform.deploy(tenantId, envId);
+      expect(pulls.size).toBe(1);
+      expect(await deployment()).toMatchObject({
+        status: "failed",
+        error: "Drift: " + nsg,
+      });
       return;
     }
     // The apply overwrites the foreign rule again, so the Commit asks for it.

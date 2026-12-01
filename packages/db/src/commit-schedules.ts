@@ -260,7 +260,8 @@ export async function runDueSchedules(
           set.owner,
           result.body.reason ?? "validation",
           record,
-          result.body.reason === "terraformConfirmationChanged"
+          result.body.reason === "terraformConfirmationChanged" ||
+            result.body.reason === "terraformConfirmationForbidden"
             ? result.body.detail
             : undefined,
         );

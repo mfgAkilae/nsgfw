@@ -2,6 +2,8 @@
 // The PUT and the Preview polls run and parse here, so 20 Editors do not
 // share one JavaScript thread for parsing their ~12 MB workspace responses.
 // The clock starts at the shared go signal, after the thread has started.
+// BENCH_RULE_RESPONSE=minimal asks the Rule PUT for the written rows only
+// (Prefer: return=minimal, issue 212) and fails if the API ignores it.
 /* global fetch, AbortSignal -- Node 24 provides both as globals. */
 import assert from "node:assert/strict";
 import { parentPort, workerData } from "node:worker_threads";
@@ -9,6 +11,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { performance } from "node:perf_hooks";
 
 const { id, cookie, token, edit, origin, size, go } = workerData;
+const ruleResponse = process.env.BENCH_RULE_RESPONSE || "full";
+assert(["full", "minimal"].includes(ruleResponse), "BENCH_RULE_RESPONSE");
+let putBytes;
 async function http(path, body, signal) {
   const res = await fetch(origin + path, {
     method: body ? "PUT" : "GET",
@@ -16,6 +21,7 @@ async function http(path, body, signal) {
       cookie,
       origin: "https://bench.invalid",
       "content-type": "application/json",
+      ...(body && ruleResponse === "minimal" && { prefer: "return=minimal" }),
     },
     body: body && JSON.stringify(body),
     signal,
@@ -24,6 +30,14 @@ async function http(path, body, signal) {
     throw Error(
       path + " HTTP " + res.status + " " + (await res.text()).slice(0, 320),
     );
+  if (body) {
+    putBytes = Number(res.headers.get("content-length"));
+    assert.equal(
+      res.headers.get("preference-applied") ?? "full",
+      ruleResponse === "minimal" ? "return=minimal" : "full",
+      "Rule PUT response",
+    );
+  }
   return res.json();
 }
 parentPort.postMessage({ ready: true });
@@ -59,6 +73,8 @@ try {
         ms,
         editMs,
         pending,
+        ruleResponse,
+        putBytes,
         cookie,
         path: "/api/change-sets/" + changeSet.id + "/previews/1",
       };

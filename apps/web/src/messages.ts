@@ -217,6 +217,9 @@ const en = {
   noWorkloads: "No matching workloads",
   managedGroups: "Managed ASGs and memberships",
   managedWriterMissing: "ASG Writer permission is missing or unverified.",
+  pipelinePermissionsUnverified: "Pipeline permissions not verified",
+  terraformIpv6Copy:
+    "Terraform would copy {asgs} from an IPv6 IP configuration onto the IPv4 IP configurations. The pre-check refuses this write until the IPv6 IP configuration drops it or every IPv4 IP configuration holds it.",
   managedExecutionHold:
     "Member steps are required before ARM can deploy these changes.",
   selectedWorkloads: "Selected members",
@@ -237,11 +240,15 @@ const en = {
     "This ASG holds an IPv6 IP configuration and cannot be adopted in place.",
   asgIpv6Unverified:
     "The latest inventory read does not show whether this ASG holds an IPv6 IP configuration. Try again after the next inventory poll.",
+  asgAdoptTerraform:
+    "Terraform Environments cannot adopt an existing ASG in place: their pipeline only creates new Managed ASGs. Use an External ASG object instead.",
   asgTagged:
     "Another nsgfw instance manages this ASG. Hand it over before adopting it.",
   asgMemberUnsupported:
     "A member of this ASG is not a network interface the tool can manage.",
   asgWithoutMembers: "This ASG has no members to adopt.",
+  asgExternalAndManaged:
+    "{objects} reference the same ASG as External ASG object and as Managed ASG. An ASG is either one or the other.",
   cidr: "CIDR prefix",
   ipExample: "192.0.2.1 or 2001:db8::1",
   cidrExample: "192.0.2.0/24 or 2001:db8::/64",
@@ -359,6 +366,8 @@ const en = {
   badField: "Enter a valid value.",
   editFailure: "The edit could not be recorded. Try again.",
   stale: "Your workspace has changed. Reload it before editing again.",
+  refreshFailure:
+    "The edit was recorded, but the Rule workspace could not be refreshed. It refreshes when you close the editor or reload.",
   close: "Close",
   done: "Done",
   addRule: "Add Rule",
@@ -643,6 +652,9 @@ const de: Record<keyof typeof en, string> = {
   managedGroups: "Managed ASGs und Memberships",
   managedWriterMissing:
     "Die Permission für ASG Writer fehlt oder ist ungeprüft.",
+  pipelinePermissionsUnverified: "Pipeline-Permissions ungeprüft",
+  terraformIpv6Copy:
+    "Terraform würde {asgs} von einer IPv6-IP-Configuration auf die IPv4-IP-Configurations kopieren. Der Pre-check lehnt diesen Write ab, bis die IPv6-IP-Configuration sie nicht mehr hält oder jede IPv4-IP-Configuration sie hält.",
   managedExecutionHold: "ARM benötigt Member Steps für dieses Deployment.",
   selectedWorkloads: "Ausgewählte Members",
   ip: "IP-Adresse",
@@ -662,11 +674,15 @@ const de: Record<keyof typeof en, string> = {
     "Diese ASG enthält eine IPv6-IP-Configuration und kann nicht in place übernommen werden.",
   asgIpv6Unverified:
     "Der letzte Inventory-Read zeigt nicht, ob diese ASG eine IPv6-IP-Configuration enthält. Versuche es nach dem nächsten Inventory-Poll erneut.",
+  asgAdoptTerraform:
+    "Terraform-Environments können keine bestehende ASG in place übernehmen: Ihre Pipeline legt nur neue Managed ASGs an. Verwende stattdessen ein External ASG Object.",
   asgTagged:
     "Eine andere nsgfw-Instanz verwaltet diese ASG. Übergib sie zuerst per Handover.",
   asgMemberUnsupported:
     "Ein Member dieser ASG ist kein Network Interface, das das Tool verwalten kann.",
   asgWithoutMembers: "Diese ASG hat keine Members zum Übernehmen.",
+  asgExternalAndManaged:
+    "{objects} referenzieren dieselbe ASG als External-ASG-Object und als Managed ASG. Eine ASG ist entweder das eine oder das andere.",
   cidr: "CIDR-Präfix",
   ipExample: "192.0.2.1 oder 2001:db8::1",
   cidrExample: "192.0.2.0/24 oder 2001:db8::/64",
@@ -786,6 +802,8 @@ const de: Record<keyof typeof en, string> = {
     "Die Änderung konnte nicht gespeichert werden. Versuche es erneut.",
   stale:
     "Dein Workspace wurde geändert. Lade ihn vor der nächsten Änderung erneut.",
+  refreshFailure:
+    "Die Änderung wurde gespeichert, aber der Rule-Workspace konnte nicht aktualisiert werden. Er wird beim Schließen des Editors oder beim Neuladen aktualisiert.",
   close: "Schließen",
   done: "Fertig",
   addRule: "Rule hinzufügen",

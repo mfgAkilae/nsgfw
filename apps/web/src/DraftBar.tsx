@@ -94,7 +94,9 @@ function Blocker({
                           ? "previewMissing"
                           : summary.reason === "handoverRequired"
                             ? "historyHandover"
-                            : "previewInvalid",
+                            : summary.reason === "asgAdoptTerraform"
+                              ? "asgAdoptTerraform"
+                              : "previewInvalid",
           )}
     </div>
   );
@@ -588,7 +590,8 @@ export function Review({
           )}
           {artifact.status === "blocked" &&
             (artifact.reason === "missingDeployedState" ||
-              artifact.reason === "handoverRequired") && (
+              artifact.reason === "handoverRequired" ||
+              artifact.reason === "asgAdoptTerraform") && (
               <ul>
                 {artifact.resources.map((s) => (
                   <li key={s}>{s}</li>
@@ -608,6 +611,15 @@ export function Review({
                           write && (
                             <li key={id}>
                               {t(write.kind)} · {write.resourceId}
+                              {write.pipeline &&
+                                " · " + t("pipelinePermissionsUnverified")}
+                              {write.ipv6Copied && (
+                                <div role="alert">
+                                  {t("terraformIpv6Copy", {
+                                    asgs: write.ipv6Copied.join(", "),
+                                  })}
+                                </div>
+                              )}
                             </li>
                           )
                         );

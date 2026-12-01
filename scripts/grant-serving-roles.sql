@@ -109,3 +109,5 @@ grant select,insert on recovery_adopted_field to :"api_role";
 
 -- Extend the configured column grants to the engine review fields.
 select grant_retranslation_runtime();
+-- Derive Adopt, Commit confirmation and Recovery Confirm grants, just as migration 049 does.
+select grant_terraform_drift_console_roles();

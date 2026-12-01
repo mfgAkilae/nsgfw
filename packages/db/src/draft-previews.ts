@@ -132,7 +132,7 @@ export async function finishPreview(
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,read_managed_asgs,read_asg_auto_adopt,read_member_writes,result,summary) select set_id,revision,true,true,true,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,read_managed_asgs,read_asg_auto_adopt,read_member_writes,read_member_barriers,result,summary) select set_id,revision,true,true,true,true,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     || jsonb_build_object('readBaseVersion',(select base_version from current_set),'reviewEngine',${engineVersion}::text) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
@@ -370,7 +370,8 @@ export async function loadPreviewSource(
     readDeployed,
     readMembers,
   );
-  // The Deployment seeds an ASG adopted in place before it plans.
+  // The Deployment seeds an ASG adopted in place before it plans, in ARM
+  // Environments only: Terraform refuses adoption in place (#201).
   const adoptionCatalog = adoptsInPlace(
     [
       ...base.addresses,
@@ -379,7 +380,7 @@ export async function loadPreviewSource(
       ),
     ],
     observed.members,
-    new Set(observed.memberEnvironments),
+    armEnvironments(observed),
   )
     ? await workloadCatalog(trx, set.tenant_id, base.zones)
     : null;
@@ -410,6 +411,15 @@ export async function loadPreviewSource(
   };
 }
 
+/** The Environments that member steps run in through ARM writes. */
+function armEnvironments(state: {
+  memberEnvironments: readonly string[];
+  terraformEnvironments: readonly string[];
+}) {
+  const terraform = new Set(state.terraformEnvironments);
+  return new Set(state.memberEnvironments.filter((id) => !terraform.has(id)));
+}
+
 export async function observedPreviewState(
   trx: Db,
   tenantId: string,
@@ -418,11 +428,12 @@ export async function observedPreviewState(
 ) {
   const resources = await readDeployed(trx, tenantId);
   const members = await readMembers(trx, tenantId);
-  // Member steps run in ARM Environments only (ADR 0024).
-  const steps = await sql<{ id: string }>`select id from environment
-    where tenant_id=${tenantId} and deployment_mode='ARM' order by id`.execute(
-    trx,
-  );
+  // Member steps run in both Deployment modes (ADR 0010, ADR 0024).
+  const steps = await sql<{
+    id: string;
+    terraform: boolean;
+  }>`select id,deployment_mode='Terraform' terraform from environment
+    where tenant_id=${tenantId} order by id`.execute(trx);
   const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
       select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
       where o.complete and e.tenant_id=${tenantId} order by e.id`.execute(trx);
@@ -430,6 +441,9 @@ export async function observedPreviewState(
     resources,
     members,
     memberEnvironments: steps.rows.map((r) => r.id),
+    terraformEnvironments: steps.rows.flatMap((r) =>
+      r.terraform ? [r.id] : [],
+    ),
     observedVnets: peering.rows.flatMap((r) => r.vnets),
   };
 }
@@ -600,7 +614,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
           candidateInventory ?? stored?.inventory ?? {},
           source.adoptionCatalog,
           source.members,
-          new Set(source.memberEnvironments),
+          armEnvironments(source),
         ),
       )
     : source.members;
@@ -612,6 +626,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
       environments: source.memberEnvironments,
       deployed: confirmedMembership(members),
     },
+    terraformEnvironments: source.terraformEnvironments,
     engineReview: source.retranslationEngine ? "proposal" : "ordinary",
     toolPaths: source.toolPaths,
     baseline,

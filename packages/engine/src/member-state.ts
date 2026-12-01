@@ -101,9 +101,8 @@ export function memberStepFailure(
 }
 
 /** ADR 0024: Deployed and target membership of the Environments that run
- * member steps. Terraform Environments keep holding their writes (#201). A
- * Managed ASG that is being deleted is referenced only by Deployed NSGs, so
- * its Deployed members become its pins. */
+ * member steps. A Managed ASG that is being deleted is referenced only by
+ * Deployed NSGs, so its Deployed members become its pins. */
 export function memberStepStates(
   deployed: MemberState,
   addresses: RuleBase["addresses"],

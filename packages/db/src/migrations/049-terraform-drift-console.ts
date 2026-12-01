@@ -51,12 +51,22 @@ export async function up(db: Kysely<unknown>) {
     and l.owner is not null and l.expires_at>clock_timestamp()`.execute(db);
   // Grantees with column-level INSERT (pg_attribute.attacl) count too: the
   // README supports column grants on version_commit for split API roles.
-  await sql`do $$ declare principal record; begin
+  // The migration owner runs the function again after provisioning a custom
+  // role, as with grant_commit_schedule_roles().
+  await sql`create function grant_terraform_drift_console_roles() returns void
+    language plpgsql security invoker set search_path from current as $$ declare principal record; begin
+    -- 031 keeps recovery_adopted_field from roles that write ARM resources, so
+    -- an Adopt also follows the Overwrite grant, as 044 does.
     for principal in select distinct case when a.grantee=0 then 'public'
       else quote_ident(pg_get_userbyid(a.grantee)) end as name
       from pg_class c, lateral (select * from aclexplode(c.relacl) union all
         select x.* from pg_attribute t, lateral aclexplode(t.attacl) x where t.attrelid=c.oid) a
       where c.oid='recovery_adopted_field'::regclass and a.grantee<>c.relowner and a.privilege_type='INSERT'
+      union select case when a.grantee=0 then 'public'
+      else quote_ident(pg_get_userbyid(a.grantee)) end
+      from pg_class c join pg_attribute col on col.attrelid=c.oid and col.attname='environment_id',
+      lateral aclexplode(col.attacl) a where c.oid='drift_overwrite'::regclass
+      and a.grantee<>c.relowner and a.privilege_type='INSERT'
     loop
       execute format('grant select, insert on drift_adoption to %s',principal.name);
     end loop;
@@ -90,5 +100,36 @@ export async function up(db: Kysely<unknown>) {
     loop
       execute format('grant select on drift_adoption, terraform_commit_confirmation to %s',principal.name);
     end loop;
+
+    -- A Deployment accepts an adopted difference while its Version holds the
+    -- adopted Rule, which ARM workers and stage writers read in its operations.
+    for principal in select distinct case when a.grantee=0 then 'public'
+      else quote_ident(pg_get_userbyid(a.grantee)) end as name
+      from pg_class c, lateral (select * from aclexplode(c.relacl) union all
+        select x.* from pg_attribute t, lateral aclexplode(t.attacl) x where t.attrelid=c.oid) a
+      where a.grantee<>c.relowner and ((c.oid='terraform_stage'::regclass and a.privilege_type='INSERT')
+        or (c.oid='arm_resource_write'::regclass and a.privilege_type='UPDATE'))
+    loop
+      execute format('grant select on drift_adoption, rule_operation, object_operation to %s',principal.name);
+    end loop;
+
+    -- Pre-table-grant installations grant rights on individual columns.
+    for principal in select c.relname,cols.dest,a.privilege_type,case when a.grantee=0 then 'public'
+        else quote_ident(pg_get_userbyid(a.grantee)) end as name
+      from (values ('scheduled_commit','due_at','terraform_confirmations'),
+                   ('scheduled_commit_notice','reason','detail'),
+                   ('recovery_difference_decision','resource_id','confirmed')) cols(tbl,src,dest)
+      join pg_class c on c.oid=to_regclass(cols.tbl)
+      join pg_attribute source on source.attrelid=c.oid and source.attname=cols.src
+      cross join lateral aclexplode(source.attacl) a
+      where a.grantee<>c.relowner and (a.privilege_type in ('SELECT','INSERT')
+        or (c.relname='scheduled_commit' and a.privilege_type='UPDATE'))
+    loop
+      execute format('grant %s(%I) on %I to %s',principal.privilege_type,principal.dest,principal.relname,principal.name);
+    end loop;
   end $$`.execute(db);
+  await sql`revoke all on function grant_terraform_drift_console_roles() from public`.execute(
+    db,
+  );
+  await sql`select grant_terraform_drift_console_roles()`.execute(db);
 }

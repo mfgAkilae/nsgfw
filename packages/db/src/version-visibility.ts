@@ -1,4 +1,4 @@
-import { readableWorkload } from "./managed-asg.js";
+import { workloadReader } from "./managed-asg.js";
 import type { Workload } from "@nsgfw/model";
 import { defaultInternalAddressSpace } from "@nsgfw/model";
 import { readableRules } from "@nsgfw/engine";
@@ -49,6 +49,7 @@ export async function versionVisibility(
     occupiedFolders.add(p.value.folderId);
     if (visible.has(p.id)) visibleFolders.add(p.value.folderId);
   }
+  const readable = workloadReader(base.zones, access);
   return {
     rules: visible,
     zones: ids,
@@ -60,9 +61,7 @@ export async function versionVisibility(
         "workloads" in value &&
         Array.isArray(value.workloads)
       )
-        return (value.workloads as Workload[]).every((w) =>
-          readableWorkload(w, base.zones, access),
-        );
+        return (value.workloads as Workload[]).every(readable);
       if (["address", "service", "serviceGroup"].includes(kind)) return true;
       if (kind === "folder")
         return !occupiedFolders.has(id) || visibleFolders.has(id);

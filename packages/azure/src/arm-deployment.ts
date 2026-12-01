@@ -168,6 +168,19 @@ function memberDifferences(
   ];
 }
 
+/** ASGs on an IPv6 IP configuration of the network interface that not every
+ * IPv4 IP configuration holds. The azurerm association (v4 and v5) collects
+ * the ASGs of all IP configurations and writes them on the IPv4 ones, so a
+ * Terraform apply on this interface would add them there (ADR 0006). */
+export function ipv6OnlyAsgs(resource: Document) {
+  const all = ipConfigurations(record(resource.properties));
+  const ipv4 = all.filter(isIpv4).map((config) => new Set(configAsgs(config)));
+  const ipv6 = all.filter((config) => !isIpv4(config)).flatMap(configAsgs);
+  return [...new Set(ipv6)]
+    .filter((asg) => !ipv4.every((held) => held.has(asg)))
+    .sort();
+}
+
 export function armDifferences(resource: Document | null, target: ArmBaseline) {
   const changes: { field: string; deployed: string; azure: string }[] = [];
   function compare(field: string, deployed: unknown, azure: unknown) {

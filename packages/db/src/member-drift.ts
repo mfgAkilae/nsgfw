@@ -5,6 +5,7 @@ import {
   planWrites,
   type ManagedAsgState,
   type ResourceWrite,
+  type WriteEdge,
   type WriteState,
 } from "@nsgfw/engine";
 import { parseAddress, parseCidr, type Zone } from "@nsgfw/model";
@@ -12,6 +13,7 @@ import type { DriftDifference } from "@nsgfw/model/deployments";
 import type { ArmBaseline } from "@nsgfw/model/environments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
+import { memberBarrier } from "./arm-write-waits.js";
 import { deployedPlanInputs } from "./deployment-plan.js";
 import {
   deployedMembership,
@@ -209,6 +211,23 @@ const endpoint = (drift: MemberDrift) =>
  * deleted network interface keep theirs (ADR 0006). */
 export const restorable = (drift: MemberDrift) =>
   !deletedNic(drift) && !endpoint(drift);
+
+/** Whether a membership Drift is about an ASG that an External ASG object
+ * also references. Its Overwrite pauses until one of the Objects changes:
+ * the automatic adoption of the External ASG would take back what it
+ * restores (ADR 0006). */
+export function touchesPairedAsg(
+  drift: { kind?: string; resourceId: string; differences: DriftDifference[] },
+  paired: ReadonlySet<string>,
+) {
+  if (drift.kind === "asg") return paired.has(key(drift.resourceId));
+  return drift.differences.some((d) => {
+    const asg = /^(?:ipv6A|a)pplicationSecurityGroups\/(.+)$/.exec(
+      d.field,
+    )?.[1];
+    return asg !== undefined && paired.has(key(asg));
+  });
+}
 
 /** The membership Drift of the network interfaces in one VNet, and whether
  * each row still matches its Deployed checkpoint. */
@@ -486,7 +505,57 @@ export async function planMemberOverwrite(
     trx,
   );
   const previous = new Map<string, unknown>(states.azure);
-  return ordered.map(({ write, extra }) => {
+  const wait = (
+    id: string,
+    edge: Pick<WriteEdge, "wait" | "crossings">,
+  ): unknown => ({
+    id,
+    wait: edge.wait,
+    crossings: edge.crossings,
+    seconds:
+      edge.wait === "succeeded"
+        ? 0
+        : edge.wait === "settle"
+          ? settle
+          : privateSettle,
+  });
+  const append = <K, T>(map: Map<K, T[]>, at: K, value: T) => {
+    const list = map.get(at);
+    if (list) list.push(value);
+    else map.set(at, [value]);
+  };
+  const into = new Map<string, unknown[]>();
+  for (const edge of plan.edges) {
+    const id = ids.get(edge.before);
+    if (id) append(into, edge.after, wait(id, edge));
+  }
+  // A member-step barrier is a row of the Overwrite too (issue 221). It
+  // comes right before the first write after it.
+  const order = new Map(ordered.map(({ write }, index) => [write.id, index]));
+  const opened = new Map<number, PlannedOverwriteWrite[]>();
+  plan.barriers.forEach((barrier, index) => {
+    const id = base + "/barrier-" + String(index + 1);
+    let first = ordered.length;
+    for (const after of barrier.after) {
+      first = Math.min(first, order.get(after) ?? first);
+      append(into, after, wait(id, { wait: barrier.wait, crossings: [] }));
+    }
+    append(opened, first, {
+      id,
+      resource_id: id,
+      kind: memberBarrier,
+      target: null,
+      engine_value: null,
+      previous_value: null,
+      member_baseline: null,
+      dependencies: barrier.before.flatMap((before) => {
+        const write = ids.get(before);
+        return write ? [wait(write, { wait: "succeeded", crossings: [] })] : [];
+      }),
+      region: null,
+    });
+  });
+  return ordered.flatMap(({ write, extra }, index) => {
     const nic = key(write.resourceId);
     const planned = memberWrite(
       write,
@@ -496,24 +565,7 @@ export async function planMemberOverwrite(
       states.wanted,
       states.deployed.asgs ?? [],
     );
-    const dependencies: unknown[] = plan.edges.flatMap((edge) => {
-      const id = ids.get(edge.before);
-      return edge.after === write.id && id
-        ? [
-            {
-              id,
-              wait: edge.wait,
-              crossings: edge.crossings,
-              seconds:
-                edge.wait === "succeeded"
-                  ? 0
-                  : edge.wait === "settle"
-                    ? settle
-                    : privateSettle,
-            },
-          ]
-        : [];
-    });
+    const dependencies = [...(into.get(write.id) ?? [])];
     for (const asg of write.member?.join ?? [])
       for (const prior of recreated)
         if (prior.resource === key(asg))
@@ -539,6 +591,6 @@ export async function planMemberOverwrite(
       region: planned.region ?? states.azure.get(nic)?.region ?? null,
     };
     previous.set(nic, planned.value);
-    return row;
+    return [...(opened.get(index) ?? []), row];
   });
 }

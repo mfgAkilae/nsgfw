@@ -19,6 +19,10 @@ type Candidate = {
   zones: string[];
 };
 
+/** Subscriptions where the tool can write Managed ASG membership: the nsgfw
+ * ASG Writer role in ARM mode. In Terraform mode the repository pipeline
+ * writes it, so a bootstrapped root of the subscription is the evidence
+ * (ADR 0010), as for the pull request of any step. */
 export async function readManagedAsgWriterScopes(
   db: Kysely<Database>,
   tenant: string,
@@ -27,26 +31,46 @@ export async function readManagedAsgWriterScopes(
     from permission_check p join environment e on e.id=p.environment_id
     join environment_member m on m.environment_id=e.id and m.resource=lower(p.scope)
     where e.tenant_id=${tenant} and e.inventory='verified' and e.checked_at between clock_timestamp()-interval '24 hours' and clock_timestamp() and p.role='Writer'
-      and p.asg_writer='{"missing":[],"unverified":[]}'::jsonb order by e.id,p.scope`.execute(
-    db,
-  );
+      and p.asg_writer='{"missing":[],"unverified":[]}'::jsonb
+    union select e.id,m.resource from environment e join environment_member m on m.environment_id=e.id
+    where e.tenant_id=${tenant} and e.deployment_mode='Terraform' and e.inventory='verified' and e.checked_at between clock_timestamp()-interval '24 hours' and clock_timestamp()
+      and m.resource like '/subscriptions/%' and coalesce((e.terraform_bootstrap_state->'completed') ? split_part(m.resource,'/',3),false)
+    order by 1,2`.execute(db);
   return rows.map((row) => row.id + "|" + row.scope.toLowerCase());
 }
 
-export function readableWorkload(
-  w: Workload,
-  zones: readonly Zone[],
-  access: CoverageAccess,
-) {
-  return (
-    access.instance ||
-    w.addresses.every((c) => {
-      const zone = zones.find((z) => key(z.subnetId) === key(c.subnetId));
-      return access.canReadZone(
-        zone ?? { id: "", environmentId: w.environmentId, vnetId: w.vnetId },
-      );
-    })
-  );
+/** Whether the access reads every address of a workload. Each call indexes
+ * the Zones as they are then. */
+export function workloadReader(zones: readonly Zone[], access: CoverageAccess) {
+  let bySubnet: Map<string, Zone> | undefined;
+  return (w: Workload) => {
+    if (access.instance) return true;
+    if (!bySubnet) {
+      bySubnet = new Map();
+      for (const z of zones)
+        if (!bySubnet.has(key(z.subnetId))) bySubnet.set(key(z.subnetId), z);
+    }
+    const index = bySubnet;
+    return w.addresses.every((c) =>
+      access.canReadZone(
+        index.get(key(c.subnetId)) ?? {
+          id: "",
+          environmentId: w.environmentId,
+          vnetId: w.vnetId,
+        },
+      ),
+    );
+  };
+}
+
+export interface CatalogEnvironment {
+  id: string;
+  asg_pattern: string;
+  resource_group_pattern: string;
+  /** Terraform Environments refuse adoption in place (#201). */
+  deployment_mode?: string;
+  snapshot: NetworkObservation;
+  subscriptions: string[];
 }
 
 export async function workloadCatalog(
@@ -54,14 +78,8 @@ export async function workloadCatalog(
   tenant: string,
   zones: readonly Zone[],
 ) {
-  const { rows } = await sql<{
-    id: string;
-    asg_pattern: string;
-    resource_group_pattern: string;
-    snapshot: NetworkObservation;
-    subscriptions: string[];
-  }>`
-    select e.id,e.asg_pattern,e.resource_group_pattern,n.snapshot,
+  const { rows } = await sql<CatalogEnvironment>`
+    select e.id,e.asg_pattern,e.resource_group_pattern,e.deployment_mode,n.snapshot,
       array(select resource from environment_member where environment_id=e.id) as subscriptions
     from environment e join network_observation n on n.environment_id=e.id
     join inventory_poll p on p.environment_id=e.id and p.revision=e.revision and p.available
@@ -69,13 +87,28 @@ export async function workloadCatalog(
       and n.snapshot->>'workloadCatalogComplete'='true' order by e.id`.execute(
     db,
   );
+  return catalogOf(rows, zones);
+}
+
+/** The workload catalog of the observed Environments, in Environment order. */
+export function catalogOf(
+  rows: readonly CatalogEnvironment[],
+  zones: readonly Zone[],
+) {
+  const zonesBySubnet = new Map<string, { index: number; name: string }[]>();
+  zones.forEach((z, index) => {
+    const zone = { index, name: z.name };
+    const matched = zonesBySubnet.get(key(z.subnetId));
+    if (matched) matched.push(zone);
+    else zonesBySubnet.set(key(z.subnetId), [zone]);
+  });
   const candidates = new Map<string, Candidate>();
   const occupied = new Set<string>();
   // An observation made before the reader recorded dual-stack members
   // cannot show that an ASG has none.
   const asgs = new Map<
     string,
-    ObservedExternalAsg & { dualStackMemberIds?: string[] }
+    ObservedExternalAsg & { dualStackMemberIds?: string[]; terraform?: true }
   >();
   for (const row of rows) {
     const network = row.snapshot;
@@ -87,6 +120,9 @@ export async function workloadCatalog(
           ...asg,
           ...(network.dualStackAsgMembers && {
             dualStackMemberIds: network.dualStackAsgMembers[asg.id] ?? [],
+          }),
+          ...(row.deployment_mode === "Terraform" && {
+            terraform: true as const,
           }),
         });
     }
@@ -159,8 +195,12 @@ export async function workloadCatalog(
         workload,
         namePattern: expand(row.asg_pattern),
         groupId: scope(vnet.id) + "/resourceGroups/" + group,
-        zones: zones
-          .filter((z) => addresses.some((c) => c.subnetId === key(z.subnetId)))
+        zones: [
+          ...new Set(
+            addresses.flatMap((c) => zonesBySubnet.get(c.subnetId) ?? []),
+          ),
+        ]
+          .sort((a, b) => a.index - b.index)
           .map((z) => z.name),
       });
     }
@@ -199,7 +239,7 @@ export async function bindWorkloads(
 ) {
   const old = base.addresses.find((o) => o.id === id);
   const previous = old?.kind === "managedAsg" ? old.workloads : [];
-  if (previous.some((w) => !readableWorkload(w, base.zones, access)))
+  if (!previous.every(workloadReader(base.zones, access)))
     return { status: 403 } as const;
   const switching =
     !!input &&
@@ -291,6 +331,8 @@ export async function bindWorkloads(
     catalog ??= await workloadCatalog(db, tenant, base.zones);
     const asg = catalog.asgs.get(asgId);
     if (!asg) return refused("unknownReference");
+    // The repository pipeline only creates Managed ASGs (ADR 0010).
+    if (asg.terraform) return refused("asgAdoptTerraform");
     // ADR 0006: the tool could never take a private endpoint or an IPv6 IP
     // configuration out again. A tagged ASG needs a Handover first.
     if (asg.owner !== undefined) return refused("asgTagged");

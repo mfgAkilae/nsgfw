@@ -32,6 +32,7 @@ import {
   options,
   origin,
   post,
+  readyPreview,
   restartServer,
   session,
   subscriptionId,
@@ -51,9 +52,12 @@ import {
   memberWriteKinds,
   seedAdoptedAsgs,
 } from "../../../packages/db/src/deployment-members.js";
+import { prepareEmergencyRevert } from "../../../packages/db/src/history-drafts.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { deploymentPrecheck } from "../src/deployment-precheck.js";
+import { terraformGithubJobs } from "../src/terraform-github.js";
 import { configureAlerts } from "./alert-fixture.js";
+import { terraformGitFixture } from "./terraform-git-fixture.js";
 
 const group = zone.vnetId.split("/providers/")[0] ?? "";
 const memberVnet = zone.vnetId.replace(/estate$/, "members");
@@ -1658,3 +1662,1404 @@ it("seeds an ASG adopted in place expecting it untagged, under a lock on each me
     { managedAsgId: legacy.toLowerCase(), adoptedInPlace: true },
   ]);
 }, 60000);
+
+const legacyMember = (name: string, address: string) => ({
+  id: nicId(name),
+  addresses: [{ subnetId: appSubnet, address }],
+});
+/** legacy is untagged and holds app-1, aks holds app-2. */
+function pairNetwork(legacyMembers = [legacyMember("app-1", "10.1.1.10")]) {
+  const network = observed();
+  network.externalAsgs = [
+    { id: legacy, ipv6OnlyMemberIds: [], members: legacyMembers },
+    {
+      id: aks,
+      ipv6OnlyMemberIds: [],
+      members: [legacyMember("app-2", "10.1.1.11")],
+    },
+  ];
+  return network;
+}
+async function pairSetup() {
+  await enableAutoAdopt();
+  await saveNetworkRead(db, envId, 1, pairNetwork());
+  await writerEvidence();
+}
+const adoptLegacyHosts = (cookies: Cookies) =>
+  putObject(cookies, {
+    id: "legacy-hosts",
+    name: "Legacy hosts",
+    kind: "managedAsg",
+    workloads: [],
+    adoptAsgId: legacy,
+  });
+const legacyExternal = {
+  id: "legacy-ext",
+  name: "Legacy external",
+  kind: "externalAsg",
+  asgId: legacy,
+};
+const pairRefusal = (path: string) => ({
+  errors: [
+    {
+      code: "asgExternalAndManaged",
+      params: {
+        path: [path],
+        value: legacy.toLowerCase(),
+        objects: [
+          { id: "legacy-ext", name: "Legacy external" },
+          { id: "legacy-hosts", name: "Legacy hosts" },
+        ],
+      },
+    },
+  ],
+});
+
+it.each([
+  "adoption first",
+  "External ASG object first",
+  "External ASG object edited onto it",
+] as const)(
+  "refuses an External ASG object and a Managed ASG on the same ASG in one draft and names both objects (%s)",
+  async (order) => {
+    const admin = await session(randomUUID());
+    await pairSetup();
+    if (order === "adoption first") {
+      expect((await adoptLegacyHosts(admin)).statusCode).toBe(200);
+      const refused = await putObject(admin, legacyExternal);
+      expect(refused.statusCode, refused.body).toBe(422);
+      expect(refused.json()).toEqual(pairRefusal("asgId"));
+    } else if (order === "External ASG object first") {
+      expect((await putObject(admin, legacyExternal)).statusCode).toBe(200);
+      const refused = await adoptLegacyHosts(admin);
+      expect(refused.statusCode, refused.body).toBe(422);
+      expect(refused.json()).toEqual(pairRefusal("adoptAsgId"));
+    } else {
+      const other = { ...legacyExternal, asgId: aks };
+      expect((await putObject(admin, other)).statusCode).toBe(200);
+      expect((await adoptLegacyHosts(admin)).statusCode).toBe(200);
+      const refused = await editObject(admin, legacyExternal);
+      expect(refused.statusCode, refused.body).toBe(422);
+      expect(refused.json()).toEqual(pairRefusal("asgId"));
+    }
+    const objects = (await workspace(admin)).objects.filter((o) =>
+      ["legacy-ext", "legacy-hosts"].includes(o.id),
+    );
+    expect(
+      objects.filter(
+        (o) =>
+          o.kind === "externalAsg" &&
+          o.asgId.toLowerCase() === legacy.toLowerCase(),
+      ).length + objects.filter((o) => o.kind === "managedAsg").length,
+    ).toBe(1);
+  },
+  60000,
+);
+
+type ConflictReport = {
+  revision: number;
+  token: string;
+  conflicts: { id: string; kind: string; entity_id: string; peer: string }[];
+};
+it("turns an External ASG object that meets an adoption of its ASG at rebase into an object conflict that names both objects", async () => {
+  const author = await session(randomUUID());
+  const other = await session(randomUUID());
+  await allowCommit(other);
+  await pairSetup();
+  expect((await putObject(author, legacyExternal)).statusCode).toBe(200);
+  expect((await adoptLegacyHosts(other)).statusCode).toBe(200);
+  const hosts = await edit(other, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const committed = await post(app, other, hosts);
+  expect(committed.statusCode, committed.body).toBe(201);
+  const report = (
+    await app.inject({
+      url: "/api/change-sets/current/conflicts",
+      cookies: author,
+    })
+  ).json<ConflictReport>();
+  expect(report.conflicts).toMatchObject([
+    { kind: "object", entity_id: "legacy-ext", peer: "legacy-hosts" },
+  ]);
+  const [conflict] = report.conflicts;
+  if (!conflict) throw new Error("Missing conflict");
+  const resolve = (choice: string, value?: unknown) =>
+    app.inject({
+      url: "/api/change-sets/current/conflicts/" + conflict.id,
+      method: "POST",
+      cookies: author,
+      headers: { origin },
+      payload: {
+        revision: report.revision,
+        token: report.token,
+        choice,
+        ...(value !== undefined && { value }),
+      },
+    });
+  for (const refused of [
+    await resolve("ours"),
+    await resolve("edit", { ...legacyExternal, name: "Legacy external" }),
+  ]) {
+    expect(refused.statusCode, refused.body).toBe(422);
+    expect(refused.json()).toEqual(pairRefusal("asgId"));
+  }
+  const taken = await resolve("theirs");
+  expect(taken.statusCode, taken.body).toBe(204);
+  expect((await workspace(author)).objects.map((o) => o.id)).not.toContain(
+    "legacy-ext",
+  );
+}, 60000);
+
+it("keeps a Rule base that already holds both valid, reports the pair in Health and pauses the automatic adoption of its External ASG", async () => {
+  const author = await session(randomUUID());
+  const other = await session(randomUUID());
+  await allowCommit(author);
+  await allowCommit(other);
+  await pairSetup();
+  const external = { ...legacyExternal, adoptMemberChanges: true };
+  expect((await putObject(author, external)).statusCode).toBe(200);
+  expect((await adoptLegacyHosts(other)).statusCode).toBe(200);
+  const hosts = await edit(other, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect((await post(app, other, hosts)).statusCode).toBe(201);
+  // A Rule base from before the check: nothing flagged the pair.
+  await sql`delete from rebase_conflict`.execute(db);
+  const access = await edit(author, "ext", "External access", "create", {
+    source: ["legacy-ext"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const committed = await post(app, author, access);
+  expect(committed.statusCode, committed.body).toBe(201);
+
+  const health = await app.inject({
+    url: "/api/health/readiness",
+    cookies: author,
+  });
+  expect(health.json()).toMatchObject({
+    asgPairs: [
+      {
+        asgId: legacy.toLowerCase(),
+        external: [{ id: "legacy-ext", name: "Legacy external" }],
+        managed: [{ id: "legacy-hosts", name: "Legacy hosts" }],
+      },
+    ],
+  });
+  // Other edits go on, and so do edits of either Object that keep the pair
+  // as it is. An Object that joins the pair does not.
+  const unrelated = await putObject(author, {
+    id: "web",
+    name: "Web",
+    kind: "ip",
+    address: "10.0.0.9",
+  });
+  expect(unrelated.statusCode, unrelated.body).toBe(200);
+  const renamed = await editObject(author, { ...external, name: "Renamed" });
+  expect(renamed.statusCode, renamed.body).toBe(200);
+  const manual = await editObject(author, {
+    ...legacyExternal,
+    name: "Renamed",
+  });
+  expect(manual.statusCode, manual.body).toBe(200);
+  const pinned = (await workspace(author)).objects.find(
+    (o) => o.id === "legacy-hosts",
+  );
+  const hostsRenamed = await editObject(author, {
+    ...pinned,
+    name: "Hosts renamed",
+  });
+  expect(hostsRenamed.statusCode, hostsRenamed.body).toBe(200);
+  const joined = await putObject(author, {
+    ...legacyExternal,
+    id: "legacy-ext-2",
+    name: "Second external",
+  });
+  expect(joined.statusCode, joined.body).toBe(422);
+  expect(joined.json()).toEqual({
+    errors: [
+      {
+        code: "asgExternalAndManaged",
+        params: {
+          path: ["asgId"],
+          value: legacy.toLowerCase(),
+          objects: [
+            { id: "legacy-ext", name: "Renamed" },
+            { id: "legacy-ext-2", name: "Second external" },
+            { id: "legacy-hosts", name: "Hosts renamed" },
+          ],
+        },
+      },
+    ],
+  });
+
+  // app-2 joins legacy in Azure. The External ASG object adopts member
+  // changes, but for this ASG the change waits for Approval.
+  await saveNetworkRead(
+    db,
+    envId,
+    1,
+    pairNetwork([
+      legacyMember("app-1", "10.1.1.10"),
+      legacyMember("app-2", "10.1.1.11"),
+    ]),
+  );
+  const [adopt] = await openAdopts();
+  if (!adopt) throw new Error("Missing External ASG Adopt");
+  expect(adopt.adopt.automatic).toBeUndefined();
+}, 90000);
+
+const headVersion = async () =>
+  (
+    await sql<{
+      number: number;
+    }>`select max(number) number from version_commit`.execute(db)
+  ).rows[0]?.number ?? 0;
+async function commitDraft(cookies: Cookies, description: string) {
+  await readyPreview(cookies);
+  const { changeSet, token } = await workspace(cookies);
+  if (!changeSet) throw new Error("Missing draft");
+  const committed = await post(app, cookies, {
+    setId: changeSet.id,
+    revision: changeSet.revision,
+    token,
+    description,
+    ticket: "NET-4",
+  });
+  expect(committed.statusCode, committed.body).toBe(201);
+  return headVersion();
+}
+async function history(
+  cookies: Cookies,
+  version: number,
+  action: "restore" | "revert",
+) {
+  const url = "/api/versions/" + String(version) + "/" + action;
+  const plan = await app.inject({ url, cookies });
+  expect(plan.statusCode, plan.body).toBe(200);
+  return app.inject({
+    url,
+    method: "POST",
+    cookies,
+    headers: { origin },
+    payload: { head: plan.json<{ head: number }>().head, zoneIds: [] },
+  });
+}
+/** A Rule base from before the check holds legacy-ext and legacy-hosts on
+ * legacy; the Version it returns moves legacy-ext onto aks. */
+async function legacyPairMoved(author: Cookies, other: Cookies) {
+  await allowCommit(author);
+  await allowCommit(other);
+  await pairSetup();
+  expect((await putObject(author, legacyExternal)).statusCode).toBe(200);
+  expect((await adoptLegacyHosts(other)).statusCode).toBe(200);
+  const hosts = await edit(other, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect((await post(app, other, hosts)).statusCode).toBe(201);
+  await sql`delete from rebase_conflict`.execute(db);
+  const paired = await commitDraft(author, "Pair");
+  expect(
+    (await editObject(author, { ...legacyExternal, asgId: aks })).statusCode,
+  ).toBe(200);
+  return { paired, moved: await commitDraft(author, "Move") };
+}
+
+it("refuses a Revert that brings an External ASG object back onto an ASG that a Managed ASG adopted since, naming both objects", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await pairSetup();
+  expect((await putObject(admin, legacyExternal)).statusCode).toBe(200);
+  await commitDraft(admin, "External");
+  expect(
+    (await editObject(admin, { ...legacyExternal, asgId: aks })).statusCode,
+  ).toBe(200);
+  const moved = await commitDraft(admin, "Move");
+  expect((await adoptLegacyHosts(admin)).statusCode).toBe(200);
+  await commitDraft(admin, "Adopt");
+  const refused = await history(admin, moved, "revert");
+  expect(refused.statusCode, refused.body).toBe(422);
+  expect(refused.json()).toEqual(pairRefusal("asgId"));
+  expect((await workspace(admin)).changeSet).toBeFalsy();
+}, 90000);
+
+it("refuses a Restore of a Version that held an External ASG object and a Managed ASG on the same ASG, naming both objects", async () => {
+  const author = await session(randomUUID());
+  const other = await session(randomUUID());
+  const { paired } = await legacyPairMoved(author, other);
+  const refused = await history(author, paired, "restore");
+  expect(refused.statusCode, refused.body).toBe(422);
+  expect(refused.json()).toEqual(pairRefusal("asgId"));
+  expect((await workspace(author)).changeSet).toBeFalsy();
+}, 90000);
+
+it("refuses the Revert of a rejected Emergency Commit that would bring back an External ASG object onto a Managed ASG", async () => {
+  const owner = randomUUID();
+  const author = await session(owner);
+  const other = await session(randomUUID());
+  const { moved } = await legacyPairMoved(author, other);
+  const {
+    rows: [source],
+  } = await sql<{
+    set_id: string;
+    revision: number;
+    base_version: number;
+  }>`select c.set_id,c.revision,s.base_version from version_commit c join change_set s on s.id=c.set_id where c.number=${moved}`.execute(
+    db,
+  );
+  if (!source) throw new Error("Missing Commit");
+  const sets = async () =>
+    (
+      await sql`select id from change_set where history_action='revert'`.execute(
+        db,
+      )
+    ).rows;
+  const refused = await db
+    .transaction()
+    .execute((trx) =>
+      prepareEmergencyRevert(trx, tenantId, source, owner, moved, () => {}, []),
+    );
+  expect(refused).toEqual({ status: 422, body: pairRefusal("asgId") });
+  expect(await sets()).toEqual([]);
+}, 90000);
+
+it("sends an automatic Adopt that a Version with an External ASG object and a Managed ASG on its ASG overtook to Approval", async () => {
+  const author = await session(randomUUID());
+  const other = await session(randomUUID());
+  await allowCommit(author);
+  await allowCommit(other);
+  await pairSetup();
+  // The adoption starts before the External ASG object is published.
+  expect((await adoptLegacyHosts(other)).statusCode).toBe(200);
+  const external = { ...legacyExternal, adoptMemberChanges: true };
+  expect((await putObject(author, external)).statusCode).toBe(200);
+  const access = await edit(author, "ext", "External access", "create", {
+    source: ["legacy-ext"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect((await post(app, author, access)).statusCode).toBe(201);
+  // app-2 joins legacy in Azure: the Version holds no pair yet.
+  await saveNetworkRead(
+    db,
+    envId,
+    1,
+    pairNetwork([
+      legacyMember("app-1", "10.1.1.10"),
+      legacyMember("app-2", "10.1.1.11"),
+    ]),
+  );
+  const [adopt] = await openAdopts();
+  if (!adopt) throw new Error("Missing External ASG Adopt");
+  expect(adopt.adopt.automatic).toBe(true);
+  // A replica from before the check publishes the adoption.
+  await sql`delete from rebase_conflict`.execute(db);
+  const hosts = await edit(other, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect((await post(app, other, hosts)).statusCode).toBe(201);
+  await setLevel(author, "approver");
+  await waitForSubmission(adopt.id);
+  await publishApprovedExpiries(db, options, options.commitPrecheck);
+  expect(await commitsOf(adopt.id)).toEqual([]);
+  expect(await latestNsgs()).not.toContain("10.1.1.11");
+}, 90000);
+
+/** The operator switch for private endpoint switches and dual-stack members,
+ * set after the last previous replica has drained. */
+const enableReferenceAdopt = () =>
+  sql`update instance_commit_policy set pe_dualstack_adopt_enabled=true`.execute(
+    db,
+  );
+const nodesSubnet = zone.vnetId + "/subnets/nodes";
+const storageEndpoint = provider + "/privateendpoints/storage";
+/** Puts a private endpoint into the Zone's subnet. */
+function addEndpoint(network: NetworkObservation) {
+  const subnet = network.subnets.find((s) => s.id === zone.subnetId);
+  if (!subnet) throw new Error("Missing Zone subnet");
+  subnet.privateEndpointIps = ["10.0.0.50"];
+  network.networkInterfaces.push({
+    ...nic("storage-pe", zone.subnetId, "10.0.0.50"),
+    privateEndpointId: storageEndpoint,
+  });
+  network.privateEndpoints.push({
+    id: storageEndpoint,
+    subnetId: zone.subnetId,
+    networkInterfaceIds: [nicId("storage-pe")],
+  });
+  network.privateEndpointSubnetIds.push(zone.subnetId);
+  return network;
+}
+/** The External ASG's members sit in the Zone's VNet, so the Zone's NSG
+ * references the ASG while the Zone holds no private endpoint. */
+function referencedNetwork(
+  members: Record<string, string[]>,
+  subnetId = nodesSubnet,
+) {
+  const network = observed();
+  network.subnets.push({
+    region: "eastus",
+    privateEndpointNetworkPolicies: "Enabled",
+    privateEndpointIps: [],
+    reasons: [],
+    id: nodesSubnet,
+    vnetId: zone.vnetId,
+    name: "nodes",
+    prefixes: ["10.0.5.0/24"],
+    nsgId: null,
+  });
+  for (const [name, addresses] of Object.entries(members))
+    network.networkInterfaces.push({
+      ...nic(name, subnetId, ""),
+      ipConfigurations: addresses.map((address) => ({ subnetId, address })),
+    });
+  network.externalAsgs = [
+    {
+      id: aks,
+      ipv6OnlyMemberIds: [],
+      members: Object.entries(members).map(([name, addresses]) => ({
+        id: nicId(name),
+        addresses: addresses.map((address) => ({ subnetId, address })),
+      })),
+    },
+  ];
+  return network;
+}
+async function publishReferenced(
+  admin: Cookies,
+  network: NetworkObservation,
+  rule: Partial<Record<"source" | "destination" | "action", unknown>>,
+  objects: Record<string, unknown>[] = [],
+) {
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  // A Version records the observed subnets, so the Zone can reference ASGs.
+  const recorded = await edit(admin, "unrelated", "Unrelated", "create", {
+    enabled: false,
+  });
+  expect((await post(app, admin, recorded)).statusCode).toBe(201);
+  for (const object of [
+    { id: "aks", name: "AKS nodes", kind: "externalAsg", asgId: aks },
+    ...objects,
+  ]) {
+    const created = await putObject(admin, object);
+    expect(created.statusCode, created.body).toBe(200);
+  }
+  const draft = await edit(admin, "nodes", "Nodes access", "create", rule);
+  const committed = await post(app, admin, draft);
+  expect(committed.statusCode, committed.body).toBe(201);
+}
+async function preparedReason(setId: string) {
+  return (
+    await sql<{
+      reason: string;
+    }>`select reason from audit_entry where "setId"=${setId} and action='prepareInventoryAdopt'`.execute(
+      db,
+    )
+  ).rows.map((r) => r.reason);
+}
+async function expectWaiting(setId: string) {
+  await waitForSubmission(setId);
+  await publishApprovedExpiries(db, options, options.commitPrecheck);
+  expect(await commitsOf(setId)).toEqual([]);
+}
+
+it.each([true, false])(
+  "adopts the switch to member IPs when the Zone gets its first private endpoint, once the operator enables it (%s)",
+  async (enabled) => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    if (enabled) await enableReferenceAdopt();
+    const before = { "node-1": ["10.0.5.10"] };
+    await publishReferenced(admin, referencedNetwork(before), {
+      source: ["aks"],
+      destination: [zone.id],
+      action: "allow",
+    });
+    expect(await latestNsgs()).toContain(aks.toLowerCase());
+    expect(await latestNsgs()).not.toContain("10.0.5.10");
+    await setLevel(admin, "four-eyes");
+    await saveNetworkRead(db, envId, 1, addEndpoint(referencedNetwork(before)));
+    const [adopt, ...rest] = await openAdopts();
+    if (!adopt) throw new Error("Missing private endpoint Adopt");
+    expect(rest).toEqual([]);
+    expect(adopt.adopt).toMatchObject({
+      facts: [{ kind: "subnet", id: zone.subnetId.toLowerCase() }],
+    });
+    expect(adopt.adopt.automatic).toBe(enabled ? true : undefined);
+    if (!enabled) {
+      expect(adopt.adopt.closesOnly).toBeUndefined();
+      await expectWaiting(adopt.id);
+      return;
+    }
+    expect(await preparedReason(adopt.id)).toEqual([
+      "Observed inventory changes proposed for automatic adoption",
+    ]);
+    await runToolCommits(adopt.id);
+    expect(
+      (
+        await sql`select from change_set_approval where set_id=${adopt.id}`.execute(
+          db,
+        )
+      ).rows,
+    ).toHaveLength(0);
+    const nsgs = await latestNsgs();
+    expect(nsgs).toContain("10.0.5.10");
+    expect(nsgs).not.toContain(aks.toLowerCase());
+    expect(await openAdopts()).toEqual([]);
+    // The last private endpoint leaves: the reference comes back on its own.
+    await saveNetworkRead(db, envId, 1, referencedNetwork(before));
+    const [back] = await openAdopts();
+    if (!back) throw new Error("Missing private endpoint Adopt");
+    expect(back.adopt.automatic).toBe(true);
+    await runToolCommits(back.id);
+    expect(await latestNsgs()).toContain(aks.toLowerCase());
+    expect(await latestNsgs()).not.toContain("10.0.5.10");
+  },
+  90000,
+);
+
+it("keeps the switch for Approval while the ASG reference stands for a member the Version does not record", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableReferenceAdopt();
+  await publishReferenced(
+    admin,
+    referencedNetwork({ "node-1": ["10.0.5.10"] }),
+    { source: ["aks"], destination: [zone.id], action: "deny" },
+  );
+  await setLevel(admin, "four-eyes");
+  // node-2 joined in Azure. The reference denies it until the switch, the
+  // member IPs would not, so the switch must not go ahead on its own.
+  await saveNetworkRead(
+    db,
+    envId,
+    1,
+    addEndpoint(
+      referencedNetwork({ "node-1": ["10.0.5.10"], "node-2": ["10.0.5.11"] }),
+    ),
+  );
+  const [adopt, ...rest] = await openAdopts();
+  if (!adopt) throw new Error("Missing private endpoint Adopt");
+  expect(rest).toEqual([]);
+  expect(adopt.adopt.automatic).toBeUndefined();
+  expect(adopt.adopt.closesOnly).toBeUndefined();
+  expect(
+    (adopt.adopt.facts as { kind: string }[]).map((f) => f.kind).sort(),
+  ).toEqual(["externalAsg", "subnet"]);
+  await expectWaiting(adopt.id);
+}, 60000);
+
+it.each([
+  ["adopts", true, false],
+  ["waits for the operator switch with", false, false],
+  ["keeps for Approval on a Zone with a private endpoint", true, true],
+] as const)(
+  "%s the IPv6 addresses of a new dual-stack External ASG member whose IPv4 address the reference lets in",
+  async (_, enabled, endpoint) => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    if (enabled) await enableReferenceAdopt();
+    const node1 = { "node-1": ["10.0.0.10", "fd00::10"] };
+    const network = (members: Record<string, string[]>) => {
+      const result = referencedNetwork(members, zone.subnetId);
+      return endpoint ? addEndpoint(result) : result;
+    };
+    await publishReferenced(
+      admin,
+      network(node1),
+      {
+        source: ["aks"],
+        destination: ["outside-v4", "outside-v6"],
+        action: "allow",
+      },
+      [
+        {
+          id: "outside-v4",
+          name: "Outside",
+          kind: "cidr",
+          prefix: "192.0.2.0/24",
+        },
+        {
+          id: "outside-v6",
+          name: "Outside v6",
+          kind: "cidr",
+          prefix: "2001:db8::/32",
+        },
+      ],
+    );
+    expect(await latestNsgs()).toContain("fd00::10");
+    expect(await latestNsgs()).toContain(
+      endpoint ? "10.0.0.10" : aks.toLowerCase(),
+    );
+    await setLevel(admin, "four-eyes");
+    await saveNetworkRead(
+      db,
+      envId,
+      1,
+      network({ ...node1, "node-2": ["10.0.0.11", "fd00::11"] }),
+    );
+    const [adopt, ...rest] = await openAdopts();
+    if (!adopt) throw new Error("Missing External ASG Adopt");
+    expect(rest).toEqual([]);
+    expect(adopt.adopt).toMatchObject({
+      facts: [{ kind: "externalAsg", id: aks.toLowerCase() }],
+    });
+    if (!enabled || endpoint) {
+      expect(adopt.adopt.automatic).toBeUndefined();
+      await expectWaiting(adopt.id);
+      expect(await latestNsgs()).not.toContain("fd00::11");
+      return;
+    }
+    expect(adopt.adopt.automatic).toBe(true);
+    expect(await preparedReason(adopt.id)).toEqual([
+      "Observed ASG member changes proposed for automatic adoption",
+    ]);
+    await runToolCommits(adopt.id);
+    const nsgs = await latestNsgs();
+    expect(nsgs).toContain("fd00::11");
+    expect(nsgs).not.toContain("10.0.0.11");
+  },
+  60000,
+);
+
+it("deploys the switch from the ASG reference to member IPs as one NSG write, without ASG or network interface writes", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableReferenceAdopt();
+  const members = { "node-1": ["10.0.5.10"] };
+  await publishReferenced(admin, referencedNetwork(members), {
+    source: ["aks"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const fake = deploymentFixture(zone.subnetId);
+  fake.control.visible = true;
+  fake.control.synchronous = true;
+  const deployed = await db
+    .selectFrom("deployed_state")
+    .select("value")
+    .where("resource_id", "=", zone.managedNsgId)
+    .executeTakeFirstOrThrow();
+  if (!("managedNsgId" in deployed.value))
+    throw new Error("Missing deployed NSG");
+  const previous = {
+    kind: "nsg" as const,
+    rules: armSecurityRules(deployed.value),
+    tags: { "nsgfw-zone": zone.id },
+    location: "eastus",
+    flushConnection: false,
+  };
+  await db
+    .updateTable("deployed_state")
+    .set({ arm_state: JSON.stringify(previous) })
+    .where("resource_id", "=", zone.managedNsgId)
+    .execute();
+  fake.resources.set(zone.subnetId, {
+    id: zone.subnetId,
+    etag: '"subnet"',
+    properties: {
+      addressPrefix: zone.prefixes[0],
+      networkSecurityGroup: { id: zone.managedNsgId },
+      provisioningState: "Succeeded",
+    },
+  });
+  fake.resources.set(zone.managedNsgId, {
+    id: zone.managedNsgId,
+    etag: '"baseline"',
+    location: "eastus",
+    tags: previous.tags,
+    properties: {
+      securityRules: previous.rules,
+      provisioningState: "Succeeded",
+      flushConnection: false,
+    },
+  });
+  const budget = sharedReadBudget(db);
+  const jobs = armDeploymentJobs(
+    db,
+    tenantId,
+    azureEnvironmentAccess(
+      tenantId,
+      azureRead(fakeCredential, budget, driftFixture(zone.subnetId).transport),
+    ),
+    deploymentArm(fakeCredential, budget, fake.transport),
+    options.commitPrecheck,
+  );
+  const deployLatest = () =>
+    expect
+      .poll(
+        async () => {
+          await jobs.deploy(tenantId, envId);
+          return (
+            await sql<{
+              status: string;
+              error: string | null;
+            }>`select d.status,d.error from arm_deployment d where d.environment_id=${envId}
+              and d.version=(select max(number) from version_commit)`.execute(
+              db,
+            )
+          ).rows[0];
+        },
+        { timeout: 45000, interval: 100 },
+      )
+      .toEqual({ status: "deployed", error: null });
+  const rules = () =>
+    JSON.stringify(
+      fake.resources.get(zone.managedNsgId)?.properties.securityRules,
+    );
+  await deployLatest();
+  expect(fake.writes).toEqual([zone.managedNsgId]);
+  expect(rules()).toContain(aks);
+  expect(rules()).not.toContain("10.0.5.10");
+
+  await saveNetworkRead(db, envId, 1, addEndpoint(referencedNetwork(members)));
+  const [adopt] = await openAdopts();
+  if (!adopt) throw new Error("Missing private endpoint Adopt");
+  expect(adopt.adopt.automatic).toBe(true);
+  await runToolCommits(adopt.id);
+  await deployLatest();
+  expect(fake.writes).toEqual([zone.managedNsgId, zone.managedNsgId]);
+  expect(rules()).toContain("10.0.5.10");
+  expect(rules()).not.toContain(aks);
+}, 90000);
+
+it("keeps a switch for Approval when the last private endpoint leaves and the ASG reference stands for a member the Version does not record", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableReferenceAdopt();
+  const before = { "node-1": ["10.0.5.10"] };
+  await publishReferenced(admin, addEndpoint(referencedNetwork(before)), {
+    source: ["aks"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect(await latestNsgs()).toContain("10.0.5.10");
+  await setLevel(admin, "four-eyes");
+  // node-2 joined in Azure. The member IPs keep it out, the reference that
+  // comes back with the switch would let it in.
+  await saveNetworkRead(
+    db,
+    envId,
+    1,
+    referencedNetwork({ ...before, "node-2": ["10.0.5.11"] }),
+  );
+  const [adopt, ...rest] = await openAdopts();
+  if (!adopt) throw new Error("Missing private endpoint Adopt");
+  expect(rest).toEqual([]);
+  expect(adopt.adopt.automatic).toBeUndefined();
+  expect(
+    (adopt.adopt.facts as { kind: string }[]).map((f) => f.kind).sort(),
+  ).toEqual(["externalAsg", "subnet"]);
+  await expectWaiting(adopt.id);
+  expect(await latestNsgs()).not.toContain(aks.toLowerCase());
+}, 60000);
+
+/** A Managed ASG whose members sit in the Zone's VNet, so the Zone's NSG
+ * references it while the Zone holds no private endpoint. */
+async function publishWeb(admin: Cookies, network: NetworkObservation) {
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  const recorded = await edit(admin, "unrelated", "Unrelated", "create", {
+    enabled: false,
+  });
+  expect((await post(app, admin, recorded)).statusCode).toBe(201);
+  const catalog = (
+    await app.inject({ url: "/api/objects/workloads", cookies: admin })
+  ).json<{ workload: Workload }[]>();
+  const found = catalog.find((c) => c.workload.name === "node-1");
+  if (!found) throw new Error("Missing workload node-1");
+  const created = await putObject(admin, {
+    id: "web",
+    name: "Web",
+    kind: "managedAsg",
+    workloads: [found.workload.id],
+  });
+  expect(created.statusCode, created.body).toBe(200);
+  const draft = await edit(admin, "web", "Web access", "create", {
+    source: ["web"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  const committed = await post(app, admin, draft);
+  expect(committed.statusCode, committed.body).toBe(201);
+  const {
+    rows: [web],
+  } = await sql<{
+    id: string | null;
+  }>`select lower(managed_asg#>>'{workloads,0,managedAsgId}') id from rule_base_value
+    where kind='managedAddress' and id='web' and end_version is null`.execute(
+    db,
+  );
+  if (!web?.id) throw new Error("Missing Managed ASG");
+  return web.id;
+}
+/** Open Drift the Drift poll keeps for the Managed ASG, or for a network
+ * interface whose Azure membership names it. */
+async function managedAsgDrift(
+  kind: "join" | "ipv6" | "privateEndpoint" | "asg",
+  managed: string,
+) {
+  const member = (name: string, ip: string) => ({
+    nicId: nicId(name).toLowerCase(),
+    environmentId: envId,
+    vnetId: zone.vnetId.toLowerCase(),
+    ips: [ip],
+    asgs: [],
+    region: "eastus",
+    ...(kind === "privateEndpoint" && { privateEndpoint: true }),
+  });
+  const nicDrift = (name: string, ip: string, field: string, held: string[]) =>
+    [
+      nicId(name),
+      { kind: "nic", asgs: held, managed: [managed] },
+      [{ field: field + managed, deployed: "false", azure: "true" }],
+      member(name, ip),
+    ] as const;
+  const [resource, baseline, differences, facts] =
+    kind === "asg"
+      ? ([
+          managed,
+          { kind: "asg", tags: { "nsgfw-managed-by": "x" }, location: null },
+          [
+            {
+              field: "tags/nsgfw-managed-by",
+              deployed: JSON.stringify("x"),
+              azure: "null",
+            },
+          ],
+          null,
+        ] as const)
+      : kind === "ipv6"
+        ? nicDrift("node-1", "10.0.5.10", "ipv6ApplicationSecurityGroups/", [
+            managed,
+          ])
+        : nicDrift(
+            kind === "join" ? "rogue" : "storage-pe",
+            kind === "join" ? "10.0.5.20" : "10.0.5.30",
+            "applicationSecurityGroups/",
+            [],
+          );
+  await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source,member)
+    values(${envId},${kind === "asg" ? "asg" : "nic"},${resource.toLowerCase()},${JSON.stringify(baseline)}::jsonb,
+      ${JSON.stringify(differences)}::jsonb,clock_timestamp(),clock_timestamp(),'poll',${JSON.stringify(facts)}::jsonb)`.execute(
+    db,
+  );
+}
+
+it.each([
+  ["a network interface joined it in Azure", "join"],
+  ["an IPv6 IP configuration holds it", "ipv6"],
+  ["a private endpoint joined it", "privateEndpoint"],
+  ["the Managed ASG itself drifted", "asg"],
+  ["nothing drifted", undefined],
+] as const)(
+  "keeps the switch back to a Managed ASG reference for Approval while the Managed ASG has open Drift (%s)",
+  async (_, drift) => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    await enableReferenceAdopt();
+    const members = { "node-1": ["10.0.5.10"] };
+    const managed = await publishWeb(
+      admin,
+      addEndpoint(referencedNetwork(members)),
+    );
+    expect(await latestNsgs()).toContain("10.0.5.10");
+    expect(await latestNsgs()).not.toContain(managed);
+    await setLevel(admin, "four-eyes");
+    if (drift) await managedAsgDrift(drift, managed);
+    // The last private endpoint leaves: the NSG would trade the member IPs
+    // for a reference that Azure may match with more network interfaces.
+    await saveNetworkRead(db, envId, 1, referencedNetwork(members));
+    const [adopt, ...rest] = await openAdopts();
+    if (!adopt) throw new Error("Missing private endpoint Adopt");
+    expect(rest).toEqual([]);
+    expect(adopt.adopt).toMatchObject({
+      facts: [{ kind: "subnet", id: zone.subnetId.toLowerCase() }],
+    });
+    if (drift) {
+      expect(adopt.adopt.automatic).toBeUndefined();
+      await expectWaiting(adopt.id);
+      expect(await latestNsgs()).not.toContain(managed);
+      return;
+    }
+    expect(adopt.adopt.automatic).toBe(true);
+    await runToolCommits(adopt.id);
+    expect(await latestNsgs()).toContain(managed);
+  },
+  90000,
+);
+
+it("reads Managed ASG Drift again when the tool commits a private endpoint switch", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableReferenceAdopt();
+  const members = { "node-1": ["10.0.5.10"] };
+  const managed = await publishWeb(
+    admin,
+    addEndpoint(referencedNetwork(members)),
+  );
+  await setLevel(admin, "four-eyes");
+  await saveNetworkRead(db, envId, 1, referencedNetwork(members));
+  const [adopt] = await openAdopts();
+  if (!adopt) throw new Error("Missing private endpoint Adopt");
+  expect(adopt.adopt.automatic).toBe(true);
+  // Drift is no part of the inventory poll that proposed the switch.
+  await managedAsgDrift("join", managed);
+  await expectWaiting(adopt.id);
+  expect(await latestNsgs()).not.toContain(managed);
+}, 60000);
+
+it("leaves a prepared private endpoint switch for Approval once the operator turns the switch off", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableReferenceAdopt();
+  const before = { "node-1": ["10.0.5.10"] };
+  await publishReferenced(admin, referencedNetwork(before), {
+    source: ["aks"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  await setLevel(admin, "four-eyes");
+  await saveNetworkRead(db, envId, 1, addEndpoint(referencedNetwork(before)));
+  const [adopt] = await openAdopts();
+  if (!adopt) throw new Error("Missing private endpoint Adopt");
+  expect(adopt.adopt.automatic).toBe(true);
+  await sql`update instance_commit_policy set pe_dualstack_adopt_enabled=false`.execute(
+    db,
+  );
+  await expectWaiting(adopt.id);
+  expect(await latestNsgs()).not.toContain("10.0.5.10");
+}, 60000);
+
+it.each([
+  ["a Rule that references an ASG with IPv6 members", "dual", false],
+  ["an unrelated Rule", "outside-v4", true],
+] as const)(
+  "checks a private endpoint switch again on the Version that %s rebased it onto",
+  async (_, source, adopted) => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    await enableReferenceAdopt();
+    const dualStack = asgId("dual");
+    const dualAddresses = [
+      { subnetId: nodesSubnet, address: "10.0.5.40" },
+      { subnetId: nodesSubnet, address: "fd00::40" },
+    ];
+    const network = (endpoint: boolean) => {
+      const result = referencedNetwork({ "node-1": ["10.0.5.10"] });
+      result.networkInterfaces.push({
+        ...nic("dual-1", nodesSubnet, ""),
+        ipConfigurations: dualAddresses,
+      });
+      result.externalAsgs?.push({
+        id: dualStack,
+        ipv6OnlyMemberIds: [],
+        members: [{ id: nicId("dual-1"), addresses: dualAddresses }],
+      });
+      return endpoint ? addEndpoint(result) : result;
+    };
+    await publishReferenced(
+      admin,
+      network(false),
+      { source: ["aks"], destination: [zone.id], action: "allow" },
+      [
+        {
+          id: "dual",
+          name: "Dual stack",
+          kind: "externalAsg",
+          asgId: dualStack,
+        },
+        {
+          id: "outside-v4",
+          name: "Outside",
+          kind: "cidr",
+          prefix: "192.0.2.0/24",
+        },
+      ],
+    );
+    await saveNetworkRead(db, envId, 1, network(true));
+    const [adopt] = await openAdopts();
+    if (!adopt) throw new Error("Missing private endpoint Adopt");
+    expect(adopt.adopt.automatic).toBe(true);
+    // A Rule lands before the tool commits. One that references an ASG with
+    // IPv6 members makes the switched NSG trade that reference as well.
+    const draft = await edit(admin, "landed", "Landed access", "create", {
+      source: [source],
+      destination: [zone.id],
+      action: "allow",
+    });
+    const committed = await post(app, admin, draft);
+    expect(committed.statusCode, committed.body).toBe(201);
+    await setLevel(admin, "four-eyes");
+    if (adopted) {
+      await runToolCommits(adopt.id);
+      expect(await latestNsgs()).toContain("10.0.5.10");
+      return;
+    }
+    expect(await latestNsgs()).toContain(dualStack.toLowerCase());
+    await expectWaiting(adopt.id);
+    expect(await latestNsgs()).not.toContain("10.0.5.10");
+  },
+  90000,
+);
+
+it("proposes the other changes of an External ASG for Approval once the automatic Adopt of its dual-stack member has stalled", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableReferenceAdopt();
+  const before = {
+    "node-0": ["10.0.0.9", "fd00::9"],
+    "node-1": ["10.0.0.10", "fd00::10"],
+  };
+  const network = (members: Record<string, string[]>) =>
+    referencedNetwork(members, zone.subnetId);
+  await publishReferenced(
+    admin,
+    network(before),
+    {
+      source: ["aks"],
+      destination: ["outside-v4", "outside-v6"],
+      action: "allow",
+    },
+    [
+      {
+        id: "outside-v4",
+        name: "Outside",
+        kind: "cidr",
+        prefix: "192.0.2.0/24",
+      },
+      {
+        id: "outside-v6",
+        name: "Outside v6",
+        kind: "cidr",
+        prefix: "2001:db8::/32",
+      },
+    ],
+  );
+  expect(await latestNsgs()).toContain("fd00::9");
+  await setLevel(admin, "four-eyes");
+  // node-2 joins with IPv6 while node-0 leaves, whose IPv6 address the NSG
+  // carries through the IP fallback.
+  const after = network({
+    "node-1": before["node-1"],
+    "node-2": ["10.0.0.11", "fd00::11"],
+  });
+  await saveNetworkRead(db, envId, 1, after);
+  const [automatic, ...rest] = await openAdopts();
+  if (!automatic) throw new Error("Missing dual-stack Adopt");
+  expect(rest).toEqual([]);
+  expect(automatic.adopt.automatic).toBe(true);
+  expect(JSON.stringify(automatic.adopt.facts)).toContain(
+    nicId("node-0").toLowerCase(),
+  );
+  await sql`update change_set_submission set submitted_at=clock_timestamp()-interval '61 minutes'
+    where set_id=${automatic.id}`.execute(db);
+  await saveNetworkRead(db, envId, 1, after);
+  const adopts = await openAdopts();
+  expect(adopts.map((a) => a.id)).toContain(automatic.id);
+  const waiting = adopts.find((a) => a.id !== automatic.id);
+  if (!waiting) throw new Error("Missing Adopt for the leave of node-0");
+  expect(waiting.adopt.automatic).toBeUndefined();
+  const facts = JSON.stringify(waiting.adopt.facts);
+  expect(facts).toContain(aks.toLowerCase());
+  expect(facts).toContain(nicId("node-2").toLowerCase());
+  expect(facts).not.toContain(nicId("node-0").toLowerCase());
+}, 90000);
+
+/** The Environment moves to a bootstrapped Terraform root. */
+const terraformMode = () =>
+  db
+    .updateTable("environment")
+    .set({
+      deployment_mode: "Terraform",
+      terraform_bootstrapped: true,
+      terraform_bootstrap_state: JSON.stringify({
+        completed: [subscriptionId],
+      }),
+      terraform_settings: JSON.stringify({
+        owner: "test",
+        name: "terraform",
+        baseBranch: "main",
+        pathPattern: ".",
+        autoMerge: false,
+        contractVersion: 1,
+        applyTimeoutMinutes: 120,
+      }),
+    })
+    .where("id", "=", envId)
+    .execute();
+
+it("refuses adopting an ASG in place in a Terraform Environment and blocks a Preview that still carries one", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableAutoAdopt();
+  const network = observed();
+  const member = (name: string, address: string) => ({
+    id: nicId(name),
+    addresses: [{ subnetId: appSubnet, address }],
+  });
+  network.externalAsgs = [
+    {
+      id: asgId("legacy"),
+      ipv6OnlyMemberIds: [],
+      members: [member("app-1", "10.1.1.10")],
+    },
+    {
+      id: asgId("spare"),
+      ipv6OnlyMemberIds: [],
+      members: [member("app-2", "10.1.1.11")],
+    },
+  ];
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  const adopt = (id: string, name: string) =>
+    putObject(admin, {
+      id,
+      name,
+      kind: "managedAsg",
+      workloads: [],
+      adoptAsgId: asgId(name),
+    });
+  // Drafted while the Environment still deployed through ARM.
+  const adopted = await adopt("legacy-hosts", "legacy");
+  expect(adopted.statusCode, adopted.body).toBe(200);
+  await edit(admin, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  await terraformMode();
+  // The pipeline would create the ASG that already exists.
+  const refused = await adopt("spare-hosts", "spare");
+  expect(refused.statusCode).toBe(422);
+  expect(refused.json()).toEqual({
+    errors: [{ code: "asgAdoptTerraform", params: { path: ["adoptAsgId"] } }],
+  });
+  // The next revision of the draft gets a Preview that names the adoption.
+  const probe = await putObject(admin, {
+    id: "probe",
+    name: "Probe",
+    kind: "ip",
+    address: "10.9.9.9",
+  });
+  expect(probe.statusCode, probe.body).toBe(200);
+  await expect
+    .poll(
+      async () =>
+        (
+          await app.inject({
+            url: "/api/change-sets/current/preview",
+            cookies: admin,
+          })
+        ).json<{ summary: { reason?: string } | null }>().summary?.reason,
+      { timeout: 10000 },
+    )
+    .toBe("asgAdoptTerraform");
+}, 60000);
+
+it("lets a Draft drop an ASG adopted in place before its Environment moved to Terraform, and deploys without writing that ASG", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  await enableAutoAdopt();
+  const legacy = asgId("legacy");
+  const network = observed();
+  network.externalAsgs = [
+    {
+      id: legacy,
+      ipv6OnlyMemberIds: [],
+      members: [
+        {
+          id: nicId("app-1"),
+          addresses: [{ subnetId: appSubnet, address: "10.1.1.10" }],
+        },
+      ],
+    },
+  ];
+  await saveNetworkRead(db, envId, 1, network);
+  await writerEvidence();
+  const adopted = await putObject(admin, {
+    id: "legacy-hosts",
+    name: "Legacy",
+    kind: "managedAsg",
+    workloads: [],
+    adoptAsgId: legacy,
+  });
+  expect(adopted.statusCode, adopted.body).toBe(200);
+  const draft = await edit(admin, "legacy", "Legacy access", "create", {
+    source: ["legacy-hosts"],
+    destination: [zone.id],
+    action: "allow",
+  });
+  expect((await post(app, admin, draft)).statusCode).toBe(201);
+  await terraformMode();
+  // Azure holds the Deployed NSG and subnet, and the ASG untagged with its
+  // member.
+  const azure = new Map<
+    string,
+    {
+      id: string;
+      location?: string;
+      tags?: Record<string, unknown>;
+      properties: Record<string, unknown>;
+    }
+  >();
+  for (const row of await db
+    .selectFrom("deployed_state")
+    .selectAll()
+    .where("environment_id", "=", envId)
+    .execute()) {
+    const { value } = row;
+    azure.set(
+      row.resource_id.toLowerCase(),
+      "managedNsgId" in value
+        ? {
+            id: row.resource_id,
+            location: "eastus",
+            tags: {},
+            properties: {
+              securityRules: armSecurityRules(value),
+              flushConnection: false,
+              provisioningState: "Succeeded",
+            },
+          }
+        : {
+            id: row.resource_id,
+            properties: {
+              networkSecurityGroup: value.nsgId && { id: value.nsgId },
+              provisioningState: "Succeeded",
+            },
+          },
+    );
+  }
+  azure.set(legacy.toLowerCase(), {
+    id: legacy,
+    location: "eastus",
+    tags: {},
+    properties: { provisioningState: "Succeeded" },
+  });
+  const member = [
+    {
+      name: "primary",
+      properties: {
+        privateIPAddress: "10.1.1.10",
+        privateIPAddressVersion: "IPv4",
+        subnet: { id: appSubnet },
+        applicationSecurityGroups: [{ id: legacy }],
+      },
+    },
+  ];
+  azure.set(nicId("app-1").toLowerCase(), {
+    id: nicId("app-1"),
+    properties: { provisioningState: "Succeeded", ipConfigurations: member },
+  });
+  const { git, pulls, revisions } = terraformGitFixture();
+  const terraform = terraformGithubJobs(db, tenantId, git, {
+    get: (id) => Promise.resolve(azure.get(id.toLowerCase()) ?? null),
+  });
+  const deployment = async () => {
+    await terraform.deploy(tenantId, envId);
+    return (
+      await sql<{
+        version: number;
+        status: string;
+        error: string | null;
+      }>`select version,status,error from arm_deployment where environment_id=${envId}
+        order by version desc limit 1`.execute(db)
+    ).rows[0];
+  };
+  // Only an ARM Deployment records the adopted ASG as Deployed, so the
+  // pipeline would create the ASG that exists.
+  await expect
+    .poll(deployment, { timeout: 20000, interval: 100 })
+    .toMatchObject({ status: "failed", error: "Drift: " + legacy });
+  expect(pulls.size).toBe(0);
+  // A Draft drops the Rule and the object, and closes some traffic, so the
+  // Deployment pre-checks the root.
+  const dropped = await app.inject({
+    method: "POST",
+    url: "/api/rules/actions",
+    cookies: admin,
+    headers: { origin },
+    payload: {
+      token: (await workspace(admin)).token,
+      verb: "delete",
+      ids: ["legacy"],
+    },
+  });
+  expect(dropped.statusCode, dropped.body).toBe(200);
+  const removed = await app.inject({
+    method: "DELETE",
+    url: "/api/objects/addresses/legacy-hosts",
+    cookies: admin,
+    headers: { origin },
+    payload: { token: (await workspace(admin)).token },
+  });
+  expect(removed.statusCode, removed.body).toBe(200);
+  const closing = await edit(admin, "closing", "Closing", "create");
+  expect((await post(app, admin, closing)).statusCode).toBe(201);
+  await expect
+    .poll(
+      async () => {
+        await terraform.deploy(tenantId, envId);
+        return pulls.size;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe(1);
+  const bytes = revisions.get("merge-1")?.get("nsgfw.contract.json");
+  const pull = pulls.get(1);
+  if (!bytes || !pull) throw new Error("Missing Terraform pull request");
+  const contract = JSON.parse(bytes) as {
+    nsgs: Record<
+      string,
+      {
+        location: string;
+        flushConnection: boolean;
+        tags: Record<string, string>;
+        securityRules: unknown[];
+      }
+    >;
+    asgs: Record<string, unknown>;
+    asgMemberships: Record<string, unknown>;
+  };
+  // The contract holds no Managed ASG, so the pipeline leaves the ASG alone.
+  expect(contract.asgs).toEqual({});
+  expect(contract.asgMemberships).toEqual({});
+  pull.state = "merged";
+  revisions.set("main", new Map([["nsgfw.contract.json", bytes]]));
+  for (const [id, nsg] of Object.entries(contract.nsgs)) {
+    const live = azure.get(id);
+    if (!live) throw new Error("Missing NSG " + id);
+    live.location = nsg.location;
+    live.tags = { ...live.tags, ...nsg.tags };
+    live.properties = {
+      ...live.properties,
+      securityRules: structuredClone(nsg.securityRules),
+      flushConnection: nsg.flushConnection,
+    };
+  }
+  await expect
+    .poll(deployment, { timeout: 20000, interval: 100 })
+    .toMatchObject({ status: "deployed", error: null });
+  expect(
+    (
+      await sql`select kind from arm_resource_write where environment_id=${envId}
+        and version=${await latestVersion()} order by position`.execute(db)
+    ).rows,
+  ).toEqual([{ kind: "updateNsg" }]);
+  expect(azure.get(legacy.toLowerCase())?.tags).toEqual({});
+  expect(member[0]?.properties.applicationSecurityGroups).toEqual([
+    { id: legacy },
+  ]);
+  expect(await deployedAsgs()).toEqual([]);
+}, 90000);

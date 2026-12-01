@@ -27,11 +27,24 @@ import type { AccessActor } from "@nsgfw/db";
 import type { AccessGrant } from "@nsgfw/model/access";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { SessionOptions } from "./session-routes.js";
+import { defaultRuleWriteLimit } from "./config.js";
 import { adminRoutes } from "./admin-routes.js";
 import { auditRoutes } from "./audit-routes.js";
 import { versionRoutes } from "./version-routes.js";
 import { deploymentRoutes } from "./deployment-routes.js";
 import type { ZoneOnboardingInput } from "@nsgfw/model/inventory";
+
+/** RFC 7240 `Prefer: return=minimal`, among any other preferences. */
+function prefersMinimal(header: string | string[] | undefined) {
+  return [header ?? []]
+    .flat()
+    .flatMap((value) => value.split(","))
+    .some((preference) =>
+      /^return\s*=\s*"?minimal"?$/i.test(
+        preference.split(";")[0]?.trim() ?? "",
+      ),
+    );
+}
 
 export function ruleRoutes(
   app: FastifyInstance,
@@ -45,7 +58,7 @@ export function ruleRoutes(
     const encodeWorkspace = ruleWorkspaceEncoder();
     // Rule writes hold a connection while assembling the workspace.
     // Leave pool capacity for authentication and Preview polling.
-    const ruleWriteLimit = 4;
+    const ruleWriteLimit = options?.ruleWriteLimit ?? defaultRuleWriteLimit;
     const ruleWriteQueueLimit = 20;
     let activeRuleWrites = 0;
     let closing = false;
@@ -208,16 +221,15 @@ export function ruleRoutes(
       },
       async (req, reply) => {
         const [db, tenant] = author(req);
-        return reply
-          .code(
-            await resolveConflict(
-              db,
-              { tenant, ...actor(req) },
-              req.params.id,
-              req.body,
-            ),
-          )
-          .send();
+        const result = await resolveConflict(
+          db,
+          { tenant, ...actor(req) },
+          req.params.id,
+          req.body,
+        );
+        return typeof result === "number"
+          ? reply.code(result).send()
+          : reply.code(result.status).send(result.body);
       },
     );
     scope.get<{
@@ -303,6 +315,7 @@ export function ruleRoutes(
     async function workspace(
       req: FastifyRequest,
       edit?: Parameters<typeof ruleWorkspace>[2],
+      response?: Parameters<typeof ruleWorkspace>[6],
     ) {
       const actor = authors.get(req);
       if (!options || !actor)
@@ -339,6 +352,7 @@ export function ruleRoutes(
         options.toolSubnetIds,
         options.flowIdentity,
         options.readWriterEvidence,
+        response,
       );
     }
     for (const path of [
@@ -759,16 +773,21 @@ export function ruleRoutes(
         let result: Awaited<ReturnType<typeof workspace>>;
         try {
           if (reply.raw.destroyed) return;
-          result = await workspace(req, {
-            ...req.body,
-            id: req.params.id,
-            value: req.body.rule,
-          });
+          result = await workspace(
+            req,
+            { ...req.body, id: req.params.id, value: req.body.rule },
+            prefersMinimal(req.headers.prefer) ? "minimal" : "full",
+          );
         } finally {
           const next = waitingRuleWrites.shift();
           if (next) next(true);
           else activeRuleWrites--;
         }
+        if ("minimal" in result)
+          return reply
+            .header("Preference-Applied", "return=minimal")
+            .code(result.status)
+            .send(result.body);
         if (
           result.status === 200 &&
           "body" in result &&

@@ -23,6 +23,8 @@ import type { Database } from "./index.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import {
   armWriteWaits,
+  confirmMemberBarriers,
+  memberBarrier,
   recordLegacySettle,
   onlyPeerWork,
   pendingPeerReplan,
@@ -91,8 +93,11 @@ async function deploymentInputs(
     .where("tenant_id", "=", tenant)
     .execute();
   const envs = new Map(catalog.map((e) => [e.id, e.flush_connection]));
-  const arm = new Set(
-    catalog.flatMap((e) => (e.deployment_mode === "ARM" ? [e.id] : [])),
+  // Both Deployment modes run member steps: ARM writes them, Terraform puts
+  // each step into its own pull request (ADR 0010, ADR 0024).
+  const stepping = new Set(catalog.map((e) => e.id));
+  const terraform = new Set(
+    catalog.flatMap((e) => (e.deployment_mode === "Terraform" ? [e.id] : [])),
   );
   const zones = (
     await versionEntities(trx, planVersion).where("kind", "=", "zone").execute()
@@ -131,8 +136,16 @@ async function deploymentInputs(
   const adopted = new Map(
     membership.adopted.map((a) => [a.value.id.toLowerCase(), a.baseline]),
   );
+  // memberStepStates leaves adopted ASGs the target still uses out of the
+  // Deployed ones, so their createAsg writes the marker (#205).
   const { deployed: confirmedMembers, target: desiredMembers } =
-    memberStepStates(membership, addresses, stored.inventory, arm, asgMembers);
+    memberStepStates(
+      membership,
+      addresses,
+      stored.inventory,
+      stepping,
+      asgMembers,
+    );
   // Only membership that member steps cannot write still holds writes.
   const stepped = new Set(
     [...confirmedMembers.asgs, ...desiredMembers.asgs].map((a) =>
@@ -141,7 +154,7 @@ async function deploymentInputs(
   );
   const members = (
     await pendingManagedAsgMembers(trx, tenant, addresses)
-  ).filter((m) => !arm.has(m.owner) || !stepped.has(m.asg));
+  ).filter((m) => !stepping.has(m.owner) || !stepped.has(m.asg));
   const target: WriteState = {
     ...versionWriteState({
       base: { zones },
@@ -171,6 +184,7 @@ async function deploymentInputs(
     stored,
     nsgs,
     envs,
+    terraform,
     byNsg,
     bySubnet,
     target,
@@ -285,10 +299,16 @@ export async function prepareDeployment(
       plan_version: number | null;
       member_steps_planned: boolean;
       member_writes_held: boolean;
+      adopted_asg_gone: boolean;
       error: string | null;
     }>`select version,status,write_order_recorded,plan_version,member_steps_planned,error,
         exists(select from arm_resource_write w where w.environment_id=d.environment_id and w.version=d.version
           and w.status='failed' and w.error=${memberStepsRequired}) as member_writes_held,
+        exists(select from arm_resource_write w where w.environment_id=d.environment_id and w.version=d.version
+          and w.kind='createAsg' and w.status in ('pending','failed') and w.member_baseline->>'kind'='asg'
+          and jsonb_typeof(w.member_baseline->'tags'->'nsgfw-managed-by') is distinct from 'string'
+          and not exists(select from deployed_member m where m.environment_id=w.environment_id and m.kind='asg'
+            and lower(m.resource_id)=lower(w.resource_id))) as adopted_asg_gone,
         ${hasDeploymentPlan} as has_plan,
         ${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
       trx,
@@ -359,6 +379,18 @@ export async function prepareDeployment(
         trx,
       );
     await auditDeployment(trx, record, tenant, superseded.rows);
+    // A barrier whose writes before it all succeeded passes their Settle
+    // time on to the writes after it and to this Version, as their edges
+    // did (issue 221).
+    const { rows: ready } = await sql<{
+      version: number;
+      ids: string[];
+    }>`select version,array_agg(id) ids from arm_resource_write where environment_id=${env} and version<${job.version}
+      and kind=${memberBarrier} and status='pending' group by version`.execute(
+      trx,
+    );
+    for (const { version, ids } of ready)
+      await confirmMemberBarriers(tenant, env, version, ids).execute(trx);
     await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version<${job.version} and status='pending'`.execute(
       trx,
     );
@@ -400,13 +432,17 @@ export async function prepareDeployment(
     // A plan materialized by a worker without member steps held its
     // dependent writes. Plan it again with the member steps (ADR 0024).
     // Only such plans: every Deployment from before 042 lacks the flag, and
-    // a plain Retry of those must keep its plan, payloads and history.
+    // a plain Retry of those must keep its plan, payloads and history. A
+    // plan that writes the marker onto an ASG adopted in place that ARM has
+    // since proven deleted is planned again too: it creates the ASG and joins
+    // its members.
     const rematerialize =
       job.has_plan &&
-      !job.member_steps_planned &&
-      ((["running", "waiting"].includes(job.status) &&
-        job.member_writes_held) ||
-        (job.status === "failed" && job.error === memberStepsRequired));
+      ((!job.member_steps_planned &&
+        ((["running", "waiting"].includes(job.status) &&
+          job.member_writes_held) ||
+          (job.status === "failed" && job.error === memberStepsRequired))) ||
+        (["running", "waiting"].includes(job.status) && job.adopted_asg_gone));
     if (rematerialize && job.status === "failed") {
       const resumed =
         await sql<DeploymentChange>`update arm_deployment set status='running',error=null
@@ -472,6 +508,7 @@ export async function prepareDeployment(
       stored,
       nsgs,
       envs,
+      terraform,
       byNsg,
       bySubnet,
       target,
@@ -663,7 +700,11 @@ export async function prepareDeployment(
           ),
         ]),
     );
-    for (const { before, after, wait, crossings } of plan.edges) {
+    const dependency = (
+      before: string,
+      wait: WriteEdge["wait"],
+      crossings: WriteEdge["crossings"],
+    ): Dependency => {
       const seconds =
         wait === "succeeded" ? 0 : wait === "settle" ? settle : privateSettle;
       const resource = before.slice(before.indexOf(":") + 1);
@@ -676,7 +717,7 @@ export async function prepareDeployment(
       const peerTarget = member
         ? (member.value ?? undefined)
         : (policies.get(resource) ?? associations.get(resource));
-      addDependency(after, {
+      return {
         id: before,
         wait,
         crossings,
@@ -688,14 +729,86 @@ export async function prepareDeployment(
             peerResource: resource,
             peerTarget,
           }),
-      });
-    }
+      };
+    };
+    for (const { before, after, wait, crossings } of plan.edges)
+      addDependency(after, dependency(before, wait, crossings));
+    // Issue 221: a barrier is a row of the Environment of the writes after
+    // it. It waits for the writes before it to succeed, and the writes after
+    // it wait the Settle time from the latest of them.
+    const positions = new Map(plan.writes.map((w, i) => [w.id, i]));
+    const barriers = plan.barriers.map((barrier) => {
+      const owner = members.get(barrier.after[0] ?? "")?.environmentId;
+      if (!owner) throw new Error("Member-step barrier without Environment.");
+      let position = Number.POSITIVE_INFINITY;
+      for (const after of barrier.after) {
+        addDependency(after, dependency(barrier.id, barrier.wait, []));
+        position = Math.min(position, positions.get(after) ?? 0);
+      }
+      return {
+        region: null,
+        previous_value: null,
+        due_at: null,
+        legacy_settle: null,
+        scopes: ["environment:" + owner],
+        environment_id: owner,
+        id: barrier.id,
+        position,
+        terraform_step: null,
+        resource_id: barrier.id,
+        kind: memberBarrier,
+        target: null,
+        engine_value: null,
+        member_baseline: null,
+        dependencies: barrier.before.map((before) =>
+          dependency(before, "succeeded", []),
+        ),
+      };
+    });
     const terraformSteps = new Map(
       plan.steps.flatMap((step, index) =>
         step.map((id) => [id, index] as const),
       ),
     );
     const splitTerraform = plan.edges.some((edge) => edge.crossings.length > 0);
+    // Member steps make every step of a Terraform Environment its own pull
+    // request. Deleting a Managed ASG rides in its Environment's last one,
+    // unless it waits for an NSG that is only deleted after that (ADR 0010).
+    const memberSteps = new Set(
+      [...members.values()].flatMap((m) =>
+        terraform.has(m.environmentId) ? [m.environmentId] : [],
+      ),
+    );
+    const deferredKinds = new Set(["deleteNsg", "deleteAsg"]);
+    const deferred = new Set(
+      plan.writes.flatMap((w) => (deferredKinds.has(w.kind) ? [w.id] : [])),
+    );
+    const afterDeletion = new Set(
+      plan.edges.flatMap((e) => (deferred.has(e.before) ? [e.after] : [])),
+    );
+    const ownerOfWrite = (write: (typeof plan.writes)[number]) =>
+      members.get(write.id)?.environmentId ??
+      (write.kind === "associateSubnet" ? bySubnet : byNsg).get(
+        write.resourceId.toLowerCase(),
+      )?.environmentId ??
+      owners.get(write.resourceId.toLowerCase())?.environment_id;
+    const lastSteps = new Map<string, number>();
+    for (const write of plan.writes) {
+      const owner = ownerOfWrite(write);
+      if (!owner || deferred.has(write.id)) continue;
+      const step = terraformSteps.get(write.id) ?? 0;
+      lastSteps.set(owner, Math.max(step, lastSteps.get(owner) ?? 0));
+    }
+    const terraformStep = (write: (typeof plan.writes)[number]) => {
+      const owner = ownerOfWrite(write);
+      if (!owner || !(splitTerraform || memberSteps.has(owner))) return 0;
+      const last = lastSteps.get(owner);
+      return write.kind === "deleteAsg" &&
+        last !== undefined &&
+        !afterDeletion.has(write.id)
+        ? last
+        : (terraformSteps.get(write.id) ?? 0);
+    };
     const writes = plan.writes.map((write, position) => {
       const member = members.get(write.id);
       if (member)
@@ -715,7 +828,9 @@ export async function prepareDeployment(
           environment_id: member.environmentId,
           id: write.id,
           position,
-          terraform_step: null,
+          terraform_step: terraform.has(member.environmentId)
+            ? terraformStep(write)
+            : null,
           resource_id: write.resourceId,
           kind: write.kind,
           target: member.target,
@@ -752,9 +867,7 @@ export async function prepareDeployment(
         environment_id: owner,
         id: write.id,
         position,
-        terraform_step: splitTerraform
-          ? (terraformSteps.get(write.id) ?? 0)
-          : 0,
+        terraform_step: terraformStep(write),
         resource_id: write.resourceId,
         kind: write.kind,
         target: arm,
@@ -763,6 +876,7 @@ export async function prepareDeployment(
         dependencies: dependencies.get(write.id) ?? [],
       };
     });
+    const rows = [...writes, ...barriers];
     // Check both possible outcomes of each unresolved operation. Crossings
     // depend on pairs of Zones, so each ambiguous peer can be examined separately.
     const ownerOf = (resource: string) =>
@@ -826,27 +940,36 @@ export async function prepareDeployment(
           ...planWrites(deployed, during, facts).edges,
           ...planWrites(projected, target, facts).edges,
         ];
-        paired = edges.some((edge) => {
-          const before = edge.before.slice(edge.before.indexOf(":") + 1);
-          const after = edge.after.slice(edge.after.indexOf(":") + 1);
-          return (
-            (before === id && ownerOf(after) === env) ||
-            (after === id && ownerOf(before) === env)
+        const resource = (write: string) => write.slice(write.indexOf(":") + 1);
+        paired =
+          edges.some((edge) => {
+            const before = resource(edge.before);
+            const after = resource(edge.after);
+            return (
+              (before === id && ownerOf(after) === env) ||
+              (after === id && ownerOf(before) === env)
+            );
+          }) ||
+          plan.barriers.some(
+            ({ before, after }) =>
+              (before.some((w) => resource(w) === id) &&
+                after.some((w) => ownerOf(resource(w)) === env)) ||
+              (after.some((w) => resource(w) === id) &&
+                before.some((w) => ownerOf(resource(w)) === env)),
           );
-        });
       } catch {
         // A hypothetical state cannot establish independence.
       }
       if (paired) return park();
     }
-    const affected = [...new Set(writes.map((w) => w.environment_id))];
+    const affected = [...new Set(rows.map((w) => w.environment_id))];
     if (affected.length)
       await sql`insert into arm_deployment(environment_id,version)
         select e.id,${planVersion} from environment e where e.id=any(${affected}::uuid[])
         and not exists(select from arm_deployment existing where existing.environment_id=e.id and
           existing.status in ('queued','running','waiting','failed') and not exists(select from arm_deployment newer where newer.environment_id=e.id and newer.version>existing.version))
         on conflict do nothing`.execute(trx);
-    const local = writes.filter((w) => w.environment_id === env);
+    const local = rows.filter((w) => w.environment_id === env);
     // Publication can precede an Import baseline or an inflight readback.
     // Check this actual planning baseline too, including a retained older job.
     const held = managedAsgWriteDependencies(
@@ -885,6 +1008,16 @@ export async function prepareDeployment(
           ? [id]
           : [];
       });
+      // The writes after a barrier of the new plan wait for it too. Its local
+      // writes before are rows of this Deployment.
+      const added = local.filter((w) => w.kind === memberBarrier);
+      if (added.length)
+        await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,due_at,scopes)
+          select n.environment_id,${version},n.id,n.position,n.resource_id,n.kind,(select coalesce(jsonb_agg(dep),'[]'::jsonb)
+            from jsonb_array_elements(n.dependencies) dep where dep ? 'peerEnvironment' or exists(select from arm_resource_write r
+              where r.environment_id=n.environment_id and r.version=${version} and r.id=dep->>'id')),clock_timestamp(),n.scopes
+          from jsonb_to_recordset(${JSON.stringify(added)}::jsonb) as n(environment_id uuid,id text,position int,resource_id text,kind text,dependencies jsonb,scopes jsonb)
+          on conflict(version,id) do nothing`.execute(trx);
       await sql`with planned as (
         select id,dependencies from jsonb_to_recordset(${JSON.stringify(updated)}::jsonb) n(id text,dependencies jsonb)
       ) update arm_resource_write w set dependencies=(
@@ -896,7 +1029,7 @@ export async function prepareDeployment(
             or (not dep ? 'peerEnvironment' and not exists(select from arm_resource_write peer
             where peer.id=dep->>'id' and peer.environment_id<>w.environment_id and peer.version=coalesce((dep->>'version')::int,w.version)))
           union select edge from planned n, lateral jsonb_array_elements(n.dependencies) edge
-            where n.id=w.id and (edge ? 'peerEnvironment' or edge ? 'version')
+            where n.id=w.id and (edge ? 'peerEnvironment' or edge ? 'version' or edge->>'id' like 'barrier:%')
           union select (dep-'peerEnvironment'-'peerResource'-'peerTarget') || jsonb_build_object('confirmedAt',s.confirmed_at,
               'version',receipt.version,'id',receipt.id)
             from jsonb_array_elements(w.dependencies) dep join deployed_state s

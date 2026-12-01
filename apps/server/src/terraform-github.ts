@@ -12,6 +12,7 @@ import {
 } from "@nsgfw/git";
 import {
   environmentCatalog,
+  memberStepsRequired,
   recoveryStatus,
   prepareDeployment,
   publicationLock,
@@ -99,6 +100,14 @@ export function configuredGit(credential: VaultCredential | undefined) {
 
 type Db = ReturnType<typeof openDatabase>;
 
+// The latest Deployment of the Environment (d) has writes a worker without
+// Terraform member steps held. The planner plans it again (ADR 0024).
+const heldPlan = sql`not d.member_steps_planned and not exists(select from arm_deployment next
+    where next.environment_id=d.environment_id and next.version>d.version)
+  and ((d.status='failed' and d.error=${memberStepsRequired}) or (d.status in ('running','waiting')
+    and exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
+      and w.status='failed' and w.error=${memberStepsRequired})))`;
+
 export function terraformGithubJobs(
   db: Db,
   tenant: string,
@@ -132,6 +141,7 @@ export function terraformGithubJobs(
             or exists(select from terraform_overwrite o where o.environment_id=environment.id and not o.consumed)
             or exists(select from arm_deployment d where d.environment_id=environment.id and d.status in ('queued','running','waiting')
               and not exists(select from arm_deployment next where next.environment_id=d.environment_id and next.version>d.version))
+            or exists(select from arm_deployment d where d.environment_id=environment.id and ${heldPlan})
           )
         )))
         order by id
@@ -240,7 +250,8 @@ export function terraformGithubJobs(
               } = await sql<{ needed: boolean }>`
               select exists(select from (select status from arm_deployment where environment_id=${id} order by version desc limit 1) latest
                 where status in ('queued','waiting'))
-                or exists(select from arm_deployment_retry where environment_id=${id}) as needed
+                or exists(select from arm_deployment_retry where environment_id=${id})
+                or exists(select from arm_deployment d where d.environment_id=${id} and ${heldPlan}) as needed
             `.execute(conn);
               if (plan?.needed)
                 await prepareDeployment(
