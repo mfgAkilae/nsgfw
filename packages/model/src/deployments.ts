@@ -55,6 +55,9 @@ const wait = z.object({
   seconds: z.int(),
   readyAt: z.string().nullable(),
   error: z.string().nullable(),
+  // Issue 245: the other Environment confirmed this network interface with
+  // another target. API replicas before it omit it.
+  reason: z.enum(["target"]).optional(),
   crossings: z.array(
     z.object({
       sourceZone: z.string(),

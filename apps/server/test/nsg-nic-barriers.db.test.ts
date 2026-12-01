@@ -1202,6 +1202,15 @@ async function peerLeavesBarrier() {
     ).toContain(barrier.id);
   return { fake, remote, jobs, peer, v2, leaves, joins, barriers, barrier };
 }
+/** How often the Deployment of Version 2 planned again. */
+async function replans() {
+  return (
+    await sql<{
+      count: number;
+    }>`select count(*)::int count from audit_entry where "tenantId"=${tenantId} and action='armDeployment'
+      and result='replanned' and subject=${"V2 · " + envId}`.execute(db)
+  ).rows[0]?.count;
+}
 
 it("releases the joins after a pending barrier once the network interfaces before it in another Environment confirm the new targets of a replan", async () => {
   const { fake, remote, jobs, peer, v2, leaves, joins, barriers, barrier } =
@@ -1305,4 +1314,127 @@ it("releases the joins after a pending barrier once the network interfaces befor
   expect((await barriers()).map((b) => [b.id, b.status]).sort()).toEqual(
     replanned.map((b) => [b.id, "confirmed"]).sort(),
   );
+}, 120000);
+
+it("plans the joins again without a newer Commit once a network interface before a pending barrier confirms another target in the other Environment", async () => {
+  const { fake, remote, jobs, peer, leaves, joins, barrier } =
+    await peerLeavesBarrier();
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  const recorded = barrier.dependencies.find((d) => d.id === p1) as
+    { peerTarget?: { asgs: string[] } } | undefined;
+  expect(recorded?.peerTarget?.asgs).toEqual([]);
+  // vm-a4 joins y in this Environment's first member step, and the
+  // Deployment waits for the other Environment.
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (await rows(2)).find((w) => w.id === nic(1, "vm-a4"))?.status;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe("confirmed");
+  // The other Environment plans only now, from the Deployed state with vm-a4
+  // in y, and writes vm-p1 into red in step one. No Commit follows.
+  fake.history.length = 0;
+  await remote.deploy(jobs, 2);
+  const red = [peer.asgId("red").toLowerCase()];
+  expect(
+    (
+      await sql<{
+        asgs: string[];
+      }>`select value->'asgs' asgs from deployed_member where environment_id=${remote.peer}
+        and lower(resource_id)=${p1.slice(5)}`.execute(db)
+    ).rows[0]?.asgs,
+  ).toEqual(red);
+  // The Deployment view tells why the barrier still waits for vm-p1.
+  const response = await app.inject({
+    url: "/api/deployments/" + envId + "/2",
+    cookies: await session(randomUUID()),
+  });
+  expect(response.statusCode).toBe(200);
+  expect(
+    response
+      .json<DeploymentDetail>()
+      .writes.find((w) => w.id === barrier.id)
+      ?.waits?.filter((w) => w.reason === "target")
+      .map((w) => w.resourceId?.toLowerCase()),
+  ).toEqual([p1.slice(5)]);
+  // The scheduler finds the waiting Deployment due, and it plans again.
+  expect((await jobs.due()).map((e) => e.id)).toContain(envId);
+  await deploy(jobs, 2);
+  const proven = (
+    await sql<{
+      at: Date;
+    }>`select max(confirmed_at) at from deployed_member where environment_id=${remote.peer}
+      and kind='nic' and lower(resource_id)=any(${leaves.map((id) => id.slice(5))}::text[])`.execute(
+      db,
+    )
+  ).rows[0]?.at;
+  for (const w of (await rows(2)).filter((w) => joins.includes(w.id)))
+    expect(
+      (w.started?.getTime() ?? 0) - (proven?.getTime() ?? Infinity),
+    ).toBeGreaterThanOrEqual(1000);
+  const sent = methods(fake);
+  for (const id of leaves)
+    expect(sent.indexOf("PUT " + id.slice(5))).toBeLessThan(
+      sent.indexOf("PUT " + nicId("vm-a1").toLowerCase()),
+    );
+  expect(await replans()).toBe(1);
+}, 120000);
+
+it("keeps the joins waiting without planning again, as the edges did, while the other Environment's write of a network interface before a pending barrier failed", async () => {
+  const { fake, remote, jobs, leaves, barrier } = await peerLeavesBarrier();
+  const [p1] = leaves;
+  if (!p1) throw Error("Missing leave");
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return (await rows(2)).find((w) => w.id === nic(1, "vm-a4"))?.status;
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toBe("confirmed");
+  const send = fake.transport.sendRequest.bind(fake.transport);
+  fake.transport.sendRequest = async (request) => {
+    if (
+      request.method !== "PUT" ||
+      new URL(request.url).pathname.toLowerCase() !== p1.slice(5)
+    )
+      return send(request);
+    return {
+      request,
+      status: 403,
+      headers: request.headers,
+      bodyAsText: JSON.stringify({
+        error: {
+          code: "RequestDisallowedByPolicy",
+          message: "Denied by fixture",
+        },
+      }),
+    };
+  };
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, remote.peer);
+        return (
+          await sql<{
+            status: string;
+          }>`select status from arm_resource_write where environment_id=${remote.peer} and version=2
+            and lower(resource_id)=${p1.slice(5)}`.execute(db)
+        ).rows.map((w) => w.status);
+      },
+      { timeout: 25000, interval: 100 },
+    )
+    .toContain("failed");
+  for (let sweep = 0; sweep < 3; sweep++) await jobs.deploy(tenantId, envId);
+  expect(await job()).toMatchObject({ version: 2, status: "waiting" });
+  expect((await jobs.due()).map((e) => e.id)).not.toContain(envId);
+  expect(await replans()).toBe(0);
+  expect(
+    (await rows(2)).find((w) => w.id === barrier.id)?.dependencies,
+  ).toEqual(barrier.dependencies);
 }, 120000);

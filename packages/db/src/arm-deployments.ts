@@ -38,6 +38,7 @@ import {
   heldMemberBarriers,
   memberBarrier,
   onlyPeerWork,
+  peerTargetMoved,
   pendingPeerReplan,
   writeWaitQuery,
 } from "./arm-write-waits.js";
@@ -147,7 +148,7 @@ export async function dueArmDeployments(db: Db, tenant: string) {
     or exists(select from drift_overwrite q where q.environment_id=e.id and not q.consumed)
     or exists(select from arm_deployment d where d.environment_id=e.id and d.status='waiting' and not ${pendingPeerReplan}
       and (d.replan_hold is not null or d.plan_version < (select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=e.tenant_id)
-        or not ${onlyPeerWork(tenant)}))
+        or ${peerTargetMoved} or not ${onlyPeerWork(tenant)}))
     or exists(select from arm_deployment d join arm_resource_write w using(environment_id,version)
       where d.environment_id=e.id and d.status='failed' and w.status='uncertain'
       and not exists(select from arm_deployment n where n.environment_id=e.id and n.version>d.version)

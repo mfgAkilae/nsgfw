@@ -30,6 +30,7 @@ import {
   passedBarrierWaits,
   recordLegacySettle,
   onlyPeerWork,
+  peerTargetMoved,
   pendingPeerReplan,
 } from "./arm-write-waits.js";
 import { auditTransaction, zoneScopes } from "./audit-log.js";
@@ -334,8 +335,10 @@ export async function prepareDeployment(
       member_steps_planned: boolean;
       member_writes_held: boolean;
       adopted_asg_gone: boolean;
+      peer_target_moved: boolean;
       error: string | null;
     }>`select version,status,write_order_recorded,plan_version,member_steps_planned,error,
+        ${peerTargetMoved} as peer_target_moved,
         exists(select from arm_resource_write w where w.environment_id=d.environment_id and w.version=d.version
           and w.status='failed' and w.error=${memberStepsRequired}) as member_writes_held,
         exists(select from arm_resource_write w where w.environment_id=d.environment_id and w.version=d.version
@@ -486,10 +489,15 @@ export async function prepareDeployment(
       await auditDeployment(trx, record, tenant, resumed.rows);
       job.status = "running";
     }
+    // Another Environment that planned the same Version from another Deployed
+    // state confirmed a network interface with another target than this plan
+    // waits for (issue 245). Plan again from the Deployed state with it.
     const replan =
       rematerialize ||
       (["running", "waiting"].includes(job.status) &&
-        (job.plan_version === null || job.plan_version < job.latest));
+        (job.plan_version === null ||
+          job.plan_version < job.latest ||
+          job.peer_target_moved));
     if (job.status !== "queued" && !replan) {
       // 013c marked unsent local descendants failed. Repair them while holding
       // the worker lease; schema migration itself never mutates leased rows.

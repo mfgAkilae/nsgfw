@@ -119,6 +119,8 @@ export const deploymentMessages = {
     depWaitingWrite: "Waiting write: {resource}",
     depWaitingFor: "Waiting for {resource}",
     depReadbackWait: "Waiting for confirmed readback",
+    depTargetMoved:
+      "confirmed by the other Environment with another target than planned here; the Deployment plans again",
     depPrivateSettle: "Private endpoint Settle time",
     depEarliest: "Earliest send {time}",
     depIndependent: "No prerequisite",
@@ -311,6 +313,8 @@ export const deploymentMessages = {
     depWaitingWrite: "Wartender Schreibvorgang: {resource}",
     depWaitingFor: "Wartet auf {resource}",
     depReadbackWait: "Wartet auf bestätigten Readback",
+    depTargetMoved:
+      "vom anderen Environment mit einem anderen Target bestätigt als hier geplant; das Deployment plant neu",
     depPrivateSettle: "Settle time für Private Endpoint",
     depEarliest: "Frühester Send-Zeitpunkt {time}",
     depIndependent: "Keine Voraussetzung",

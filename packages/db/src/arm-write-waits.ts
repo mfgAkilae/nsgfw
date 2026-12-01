@@ -347,6 +347,37 @@ export function onlyPeerWork(tenant: string) {
     w.status in ('inflight','failed','uncertain') or (w.status='pending' and not exists(select from held where id=w.id))))`;
 }
 
+/** The other Environment (`peer`) wrote network interface `resource` in a
+ * Deployment planned from Version `planVersion` or later and has no write of
+ * it left open or failed there. Until a newer Version, its confirmed state
+ * stays, so a wait for another target ends only when the waiting Deployment
+ * plans again (issue 245). */
+export function peerNicWritten(
+  peer: RawBuilder<unknown>,
+  resource: RawBuilder<unknown>,
+  planVersion: RawBuilder<unknown>,
+) {
+  return sql`exists(select from (select p.version,bool_or(p.status='confirmed') and bool_and(p.status in ('confirmed','superseded')) done
+      from arm_resource_write p where p.environment_id=${peer} and p.id in ('nic1:'||${resource},'nic2:'||${resource})
+      group by p.version order by p.version desc limit 1) written
+    join arm_deployment n on (n.environment_id,n.version)=(${peer},written.version)
+    where written.done and coalesce(n.plan_version,n.version)>=${planVersion})`;
+}
+
+/** In the scheduler and worker this expression is correlated with Deployment
+ * d. A write of d waits for a network interface of another Environment to
+ * reach the target d recorded when it planned its member steps, but that
+ * Environment planned them from another Deployed state and confirmed another
+ * target (issue 245). The edges waited until a newer Commit; d plans again
+ * now. Drift, a write in flight or an open Handover there keeps the wait:
+ * peer_write_confirmation then lists no state for the interface. */
+export const peerTargetMoved = sql`exists(select from arm_resource_write w
+  cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,"peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb)
+  join peer_write_confirmation proof on proof.environment_id=dep."peerEnvironment" and proof.resource=dep."peerResource"
+  where (w.environment_id,w.version)=(d.environment_id,d.version) and w.status='pending' and dep.id ~ '^nic[12]:'
+    and proof.target_hash<>sha256(convert_to(dep."peerTarget"::text,'UTF8'))
+    and ${peerNicWritten(sql`dep."peerEnvironment"`, sql`dep."peerResource"`, sql`coalesce(d.plan_version,d.version)`)})`;
+
 // An accepted PUT outlives its lease. A newer Commit may remove the pairing.
 export const pendingPeerReplan = sql`exists(select from arm_resource_write old where
   (old.version,old.id)=((d.replan_hold->>'version')::int,d.replan_hold->>'id') and old.status in ('inflight','uncertain')

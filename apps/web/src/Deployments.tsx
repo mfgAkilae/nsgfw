@@ -145,7 +145,9 @@ export function WaitReason({ wait }: { wait: DeploymentWait }) {
             timeStyle: "medium",
           }),
         })
-      : t("depReadbackWait"));
+      : wait.reason === "target"
+        ? t("depTargetMoved")
+        : t("depReadbackWait"));
   return (
     <div role="status">
       <p>

@@ -14,6 +14,7 @@ import {
   drainRecoveryWrites,
   environmentCatalog,
   memberStepsRequired,
+  peerTargetMoved,
   recoveryStatus,
   prepareDeployment,
   publicationLock,
@@ -256,7 +257,9 @@ export function terraformGithubJobs(
               select exists(select from (select status from arm_deployment where environment_id=${id} order by version desc limit 1) latest
                 where status in ('queued','waiting'))
                 or exists(select from arm_deployment_retry where environment_id=${id})
-                or exists(select from arm_deployment d where d.environment_id=${id} and ${heldPlan}) as needed
+                or exists(select from arm_deployment d where d.environment_id=${id} and ${heldPlan})
+                or exists(select from (select * from arm_deployment where environment_id=${id} order by version desc limit 1) d
+                  where d.status in ('running','waiting') and ${peerTargetMoved}) as needed
             `.execute(conn);
               if (plan?.needed)
                 await prepareDeployment(

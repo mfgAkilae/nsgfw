@@ -1,4 +1,8 @@
-import { memberBarrier, writeWaitQuery } from "./arm-write-waits.js";
+import {
+  memberBarrier,
+  peerNicWritten,
+  writeWaitQuery,
+} from "./arm-write-waits.js";
 import { sql, type Kysely } from "kysely";
 import { atLeast, hasRole, type AccessGrant } from "@nsgfw/model/access";
 import type {
@@ -375,7 +379,13 @@ export async function deploymentDetail(
               from jsonb_array_elements(a.crossings) c
               where (peer.id is not null or known.resource is not null) and exists(select from visible_zones z where z.id=c->>'sourceZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
                 and exists(select from visible_zones z where z.id=c->>'destinationZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
-            ),'[]'::jsonb)) order by a."dependencyVersion",a."dependencyId")
+            ),'[]'::jsonb)) ||
+            -- The other Environment confirmed this network interface with
+            -- another target than the one this Deployment waits for (issue 245).
+            case when a."readyAt" is null and a."dependencyId" ~ '^nic[12]:' and exists(select from peer_write_confirmation proof
+              where proof.environment_id=a."peerEnvironment" and proof.resource=a."peerResource")
+              and ${peerNicWritten(sql`a."peerEnvironment"`, sql`a."peerResource"`, sql`coalesce(j.plan_version,j.version)`)}
+            then jsonb_build_object('reason','target') else '{}'::jsonb end order by a."dependencyVersion",a."dependencyId")
             from active_waits a left join visible_writes peer on (peer.version,peer.id)=(a."dependencyVersion",a."dependencyId")
             left join lateral (select a."peerResource" as resource,e.id as environment_id from envs e
               where e.id=a."peerEnvironment" and a."dependencyVersion" is null and (e.whole or exists(
