@@ -47,6 +47,8 @@ export const deploymentMessages = {
       "NSG Overwrite is locked: membership Drift or unfinished membership writes are open in this VNet. Overwrite the membership first or wait for the writes, then refresh the finding.",
     driftOverwriteWorkerUpgrade:
       "Membership Overwrite waits for the upgrade: an older worker still holds this Environment. Try again once every worker runs the current release.",
+    driftOverwriteAsgPair:
+      "An External ASG object references a Managed ASG this Overwrite writes. The Overwrite pauses until one of the Objects changes; Health lists the pair.",
     driftOverwriteMembers:
       "The Overwrite restores the membership of every network interface with membership Drift in this VNet:",
     driftIpv6Leave:
@@ -198,6 +200,8 @@ export const deploymentMessages = {
       "NSG-Overwrite gesperrt: In dieser VNet sind Membership-Drift oder offene Membership-Writes offen. Überschreibe zuerst die Membership oder warte auf die Writes und aktualisiere dann den Drift.",
     driftOverwriteWorkerUpgrade:
       "Membership-Overwrite wartet auf das Upgrade: Ein älterer Worker hält dieses Environment noch. Versuche es erneut, sobald alle Worker das aktuelle Release ausführen.",
+    driftOverwriteAsgPair:
+      "Ein External-ASG-Object referenziert eine Managed ASG, die dieser Overwrite schreibt. Der Overwrite pausiert, bis sich eines der Objects ändert; Health listet das Paar.",
     driftOverwriteMembers:
       "Der Overwrite stellt die Membership aller Network Interfaces mit Membership-Drift in dieser VNet wieder her:",
     driftIpv6Leave:

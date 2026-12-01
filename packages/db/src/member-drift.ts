@@ -210,6 +210,23 @@ const endpoint = (drift: MemberDrift) =>
 export const restorable = (drift: MemberDrift) =>
   !deletedNic(drift) && !endpoint(drift);
 
+/** Whether a membership Drift is about an ASG that an External ASG object
+ * also references. Its Overwrite pauses until one of the Objects changes:
+ * the automatic adoption of the External ASG would take back what it
+ * restores (ADR 0006). */
+export function touchesPairedAsg(
+  drift: { kind?: string; resourceId: string; differences: DriftDifference[] },
+  paired: ReadonlySet<string>,
+) {
+  if (drift.kind === "asg") return paired.has(key(drift.resourceId));
+  return drift.differences.some((d) => {
+    const asg = /^(?:ipv6A|a)pplicationSecurityGroups\/(.+)$/.exec(
+      d.field,
+    )?.[1];
+    return asg !== undefined && paired.has(key(asg));
+  });
+}
+
 /** The membership Drift of the network interfaces in one VNet, and whether
  * each row still matches its Deployed checkpoint. */
 export async function vnetMemberDrift(db: Db, env: string, vnet: string) {

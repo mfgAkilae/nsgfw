@@ -44,6 +44,7 @@ import {
 } from "./effective-operations.js";
 
 import {
+  asgPairRefusal,
   externalAsgPins,
   newExternalAsgBinding,
   observedExternalAsg,
@@ -1389,6 +1390,21 @@ and ((kind=${kind} and entity_id=any(${ids}::text[])) or
         }
         if (result.status !== 200) return result;
         if (result.unchanged) return workspace();
+        if (ruleEdit.collection === "addresses" && result.value) {
+          const value = result.value as RuleBase["addresses"][number];
+          const refused = asgPairRefusal(
+            base.addresses,
+            [...base.addresses.filter((o) => o.id !== ruleEdit.id), value],
+            value.kind === "externalAsg"
+              ? "asgId"
+              : ruleEdit.value &&
+                  typeof ruleEdit.value === "object" &&
+                  "adoptAsgId" in ruleEdit.value
+                ? "adoptAsgId"
+                : "workloads",
+          );
+          if (refused) return refused;
+        }
         const previous = base[ruleEdit.collection].find(
           (o) => o.id === ruleEdit.id,
         );

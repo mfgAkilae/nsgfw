@@ -195,6 +195,9 @@ export const driftReportSchema = z.object({
       /** A Managed ASG adopted in place that someone else marked before the
        * tool did: only a Handover takes it over. */
       handover: z.boolean().optional(),
+      /** The Overwrite writes a Managed ASG that an External ASG object also
+       * references: it pauses until one of the Objects changes. */
+      asgPair: z.boolean().optional(),
       flowPreview: z
         .array(z.object({ opens: z.boolean(), flow: z.string() }))
         .optional(),

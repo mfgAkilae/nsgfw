@@ -29,8 +29,11 @@ const jobProblems = [
   ["retrying", "healthRetryingJobs"],
   ["stalled", "healthStalledJobs"],
 ] as const;
+type Named = { id: string; name: string };
 type Readiness = {
   problems: Problem[];
+  /** ASGs that an External ASG object and a Managed ASG share. */
+  asgPairs?: { asgId: string; external: Named[]; managed: Named[] }[];
   alertConfigured?: boolean;
   certificate?: { status: keyof typeof certificateStatus; expiresAt?: string };
   jobs?:
@@ -59,6 +62,7 @@ export function AdminIndicator({ grants }: { grants: AccessGrant[] }) {
   const certificate = data?.certificate?.status;
   return broken ||
     data?.problems.length ||
+    data?.asgPairs?.length ||
     data?.jobs?.length ||
     data?.jobs === null ||
     data?.alertConfigured === false ||
@@ -219,6 +223,23 @@ export function Health({
           </section>
         );
       })}
+      {data?.asgPairs?.length ? (
+        <section>
+          <h3>{t("healthAsgPairs")}</h3>
+          <p>{t("healthAsgPairsFix")}</p>
+          <ul>
+            {data.asgPairs.map((pair) => (
+              <li key={pair.asgId}>
+                {t("healthAsgPair", {
+                  asg: pair.asgId.split("/").at(-1) ?? pair.asgId,
+                  external: intl.formatList(pair.external.map((o) => o.name)),
+                  managed: intl.formatList(pair.managed.map((o) => o.name)),
+                })}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {[...permissionGroups(data?.problems ?? [])].map(
         ([key, { action, label, rows }]) => (
           <section key={key}>

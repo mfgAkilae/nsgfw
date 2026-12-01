@@ -16,6 +16,7 @@ import { deployedArmCheckpoint } from "./deployed-arm-checkpoint.js";
 import type { Zone } from "@nsgfw/model";
 import type { LeaseGuard } from "./deployment-lease.js";
 import { auditDeployment } from "./deployment-audit.js";
+import { ruleBaseAsgPairs } from "./external-asg.js";
 import {
   driftZones,
   memberDriftBaseline,
@@ -24,6 +25,7 @@ import {
   nsgOverwriteHeld,
   planMemberOverwrite,
   restorable,
+  touchesPairedAsg,
   unmarkedAsgDrift,
   vnetMemberDrift,
   type MemberDrift,
@@ -36,9 +38,10 @@ const key = (id: string) => id.toLowerCase();
 
 /** Why an Overwrite request waits: NSG Drift or unfinished writes in the
  * VNet of a membership Overwrite, membership Drift or writes in the VNet of
- * an NSG Overwrite, or a worker that cannot run member Overwrites. */
+ * an NSG Overwrite, a worker that cannot run member Overwrites, or a Managed
+ * ASG of the Overwrite that an External ASG object also references. */
 export type OverwriteRefusal =
-  "vnetNsgBusy" | "vnetMemberBusy" | "workerUpgrade";
+  "vnetNsgBusy" | "vnetMemberBusy" | "workerUpgrade" | "asgObjectPair";
 export type OverwriteResult =
   number | { status: 409; reason: OverwriteRefusal };
 
@@ -142,6 +145,18 @@ export async function requestOverwrite(
         return 403;
     }
     const member = target.kind === "asg" || target.kind === "nic";
+    if (member) {
+      const paired = new Set((await ruleBaseAsgPairs(trx)).map((p) => p.asgId));
+      if (
+        paired.size &&
+        (target.kind === "asg"
+          ? paired.has(key(id))
+          : (target.members ?? [])
+              .filter(restorable)
+              .some((m) => touchesPairedAsg(m, paired)))
+      )
+        return { status: 409, reason: "asgObjectPair" };
+    }
     const vnets = new Set(
       member
         ? target.vnet
@@ -442,6 +457,14 @@ async function dispatchMemberOverwrite(trx: Db, tenant: string, id: string) {
       member,
     }));
   }
+  const paired = new Set((await ruleBaseAsgPairs(trx)).map((p) => p.asgId));
+  if (
+    paired.size &&
+    (selected.kind === "asg"
+      ? touchesPairedAsg(selected, paired)
+      : drifts.filter(restorable).some((d) => touchesPairedAsg(d, paired)))
+  )
+    return "An External ASG object references a Managed ASG of this Overwrite.";
   const planned = await planMemberOverwrite(trx, tenant, selected, drifts);
   if (typeof planned === "string") return planned;
   const rows = planned.map((write, index) => ({ ...write, offset: index }));

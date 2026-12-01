@@ -208,16 +208,15 @@ export function ruleRoutes(
       },
       async (req, reply) => {
         const [db, tenant] = author(req);
-        return reply
-          .code(
-            await resolveConflict(
-              db,
-              { tenant, ...actor(req) },
-              req.params.id,
-              req.body,
-            ),
-          )
-          .send();
+        const result = await resolveConflict(
+          db,
+          { tenant, ...actor(req) },
+          req.params.id,
+          req.body,
+        );
+        return typeof result === "number"
+          ? reply.code(result).send()
+          : reply.code(result.status).send(result.body);
       },
     );
     scope.get<{

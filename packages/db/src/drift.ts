@@ -9,6 +9,7 @@ import type {
 import { driftFlowPreview } from "./drift-flow-preview.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import { requestOverwrite } from "./drift-overwrite.js";
+import { ruleBaseAsgPairs } from "./external-asg.js";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
@@ -41,6 +42,7 @@ import {
   nicCheckpoint,
   observedMembers,
   restorable,
+  touchesPairedAsg,
   unmarkedAsgDrift,
   type MemberDrift,
   type MemberFacts,
@@ -745,6 +747,9 @@ export async function driftReport(
   const editor = (zones: readonly Zone[]) =>
     zones.length > 0 &&
     zones.every((z) => hasRole(grants, "editor", committedZonePath(nodes, z)));
+  const paired = rows.some((r) => memberKind(r.kind))
+    ? new Set((await ruleBaseAsgPairs(db)).map((p) => p.asgId))
+    : new Set<string>();
   const resources = rows.flatMap(({ member, unmarked, ...row }) => {
     const owners = driftZones(current, { ...row, member });
     const scoped = owners.filter((zone) => visibleZones.has(zone.id));
@@ -768,8 +773,15 @@ export async function driftReport(
           d.field === "tags/nsgfw-managed-by" &&
           typeof JSON.parse(d.azure) === "string",
       );
+    // An External ASG object references a Managed ASG the Overwrite writes.
+    const asgPair =
+      paired.size > 0 &&
+      memberKind(row.kind) &&
+      (touchesPairedAsg(row, paired) ||
+        restored.some((m) => touchesPairedAsg(m, paired)));
     const canResolve =
       overwritable &&
+      !asgPair &&
       editor(owners) &&
       restored.every((m) =>
         editor(memberZones(current, row.environmentId, m.member)),
@@ -783,6 +795,7 @@ export async function driftReport(
             ...(row.kind === "nic" &&
               deletedNic(row) && { deleted: true as const }),
             ...(handover && { handover: true as const }),
+            ...(asgPair && { asgPair: true as const }),
             ...(row.kind === "nic" &&
               overwritable && {
                 overwrites: restored.map((m) => m.resourceId).sort(),

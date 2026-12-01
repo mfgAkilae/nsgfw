@@ -20,6 +20,7 @@ import {
 } from "./member-adopt.js";
 import { readToolPaths } from "./tool-paths.js";
 import { baseline } from "./rule-edits.js";
+import { dropDeletedAdoptedAsgs } from "./deployment-members.js";
 import {
   pinnedTranslation,
   loadPreviewSource,
@@ -86,6 +87,23 @@ export async function reconcileInventory(
     db,
   );
   if ((await recoveryStatus(db)).mode !== "normal") return;
+  for (const id of await dropDeletedAdoptedAsgs(
+    db,
+    environment,
+    poll.deletedAsgs ?? [],
+  ))
+    record({
+      tenantId: tenant,
+      actorId: "nsgfw",
+      actor: "nsgfw",
+      kind: "automatic",
+      action: "adoptedAsgDeleted",
+      subject: id,
+      reason:
+        "ARM shows the ASG adopted in place deleted before nsgfw marked it.",
+      result: "removed",
+      scopes: ["environment:" + environment],
+    });
   const head = await db
     .selectFrom("rule_base_version")
     .select("number")
