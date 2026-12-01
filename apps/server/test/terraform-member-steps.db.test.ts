@@ -2430,3 +2430,74 @@ it("fails the stage pre-check of a confirmed root whose Version keeps a membersh
   expect(failure).toContain("Overwrite");
   expect(pulls.size).toBe(3);
 }, 90000);
+
+it("lets a confirmed root drop a membership that a timed-out step put into the Terraform state, whose apply deletes it", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  await publish(1, v1);
+  await run.deploy(1, 3);
+  await settledBefore();
+  // Version 2 joins vm-web2 to admins as well, and the pipeline applies that
+  // join only after the apply timeout.
+  await publish(
+    2,
+    version(
+      [object("admins", ["vm-web1", "vm-web2"]), object("batch", ["vm-web2"])],
+      [
+        rule("rdp", 101, asgId("admins"), 3389),
+        rule("sql", 102, asgId("batch"), 1433),
+      ],
+    ),
+  );
+  const joined = await run.step(false);
+  expect(memberships(joined)).toContain(pair("vm-web2", "admins"));
+  await expect
+    .poll(
+      async () => {
+        await run.terraform.deploy(tenantId, envId);
+        return (
+          await sql<{
+            status: string;
+          }>`select status from terraform_stage where environment_id=${envId} and version=2`.execute(
+            db,
+          )
+        ).rows[0]?.status;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toBe("merged");
+  await sql`update terraform_stage set merged_at=merged_at-interval '3 hours'
+    where environment_id=${envId} and version=2`.execute(db);
+  await run.settle(2, "failed");
+  run.apply(joined);
+  expect(asgsOf(azure, "vm-web2")).toEqual([[asgId("batch"), asgId("admins")]]);
+  // The Deployed state lacks the association that Azure shows and the Data
+  // contract on the base branch holds, and the committer of Version 3
+  // confirms that Drift of the root.
+  await driftPoll(azure);
+  await checkTerraformContracts(db, tenantId, envId, run.git);
+  const { root } = await driftRoot(await session(randomUUID()));
+  expect(root.resources).toEqual([nicId("vm-web2"), pair("vm-web2", "admins")]);
+  await settledBefore();
+  // Version 3 keeps vm-web2 in batch alone and opens a port on data.
+  await publish(3, withHttps);
+  const { rows, missing } = await confirmedTerraformRoots(
+    db,
+    tenantId,
+    randomUUID(),
+    1,
+    [data.managedNsgId],
+    [{ environmentId: envId, root: ".", reviewed: root.reviewed }],
+    [{ scope: "instance", role: "editor" }],
+  );
+  expect(missing).toEqual([]);
+  await saveTerraformCommitConfirmations(db, 3, rows);
+  const dropped = await run.step();
+  expect(memberships(dropped)).toEqual([
+    pair("vm-web1", "admins"),
+    pair("vm-web2", "batch"),
+  ]);
+  await run.settle(3);
+  expect(run.pulls.size).toBe(5);
+  expect(asgsOf(azure, "vm-web2")).toEqual([[asgId("batch")]]);
+}, 90000);
