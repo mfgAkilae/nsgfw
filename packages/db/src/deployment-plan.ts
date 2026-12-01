@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import {
@@ -6,6 +7,7 @@ import {
   planWrites,
   pinnedAsgMembers,
   remainingSettleDependencies,
+  type WriteBarrier,
   type WriteEdge,
   type RecentWrite,
   WriteOrderError,
@@ -53,6 +55,35 @@ export const publicationLock = sql`select pg_advisory_xact_lock(1314080582,69)`;
 // ordinary resource writes prove the worker actually materialized a plan.
 export const hasDeploymentPlan = sql`(d.write_order_recorded or exists(select from arm_resource_write planned
   where (planned.environment_id,planned.version)=(d.environment_id,d.version) and planned.id not like 'overwrite/%'))`;
+/** Issue 230: a barrier is a row of the Environment of the writes after it.
+ * NSG and subnet writes after one barrier can belong to several; each gets a
+ * row named by the barrier and its Environment, also when there is one: the
+ * barrier's name leaves their Environment out, and a Version holds a row
+ * name in one Environment only. */
+export function barrierRows(
+  barrier: Pick<WriteBarrier, "id" | "after">,
+  owner: (write: string) => string | undefined,
+) {
+  const byOwner = new Map<string, string[]>();
+  for (const after of barrier.after) {
+    const env = owner(after);
+    if (!env) throw new Error("Member-step barrier without Environment.");
+    byOwner.set(env, [...(byOwner.get(env) ?? []), after]);
+  }
+  const nsgs = barrier.after.some((id) => /^(nsg|subnet):/.test(id));
+  return [...byOwner].map(([env, after]) => ({
+    id:
+      byOwner.size === 1 && !nsgs
+        ? barrier.id
+        : "barrier:" +
+          createHash("sha256")
+            .update(JSON.stringify([barrier.id, env]))
+            .digest("hex")
+            .slice(0, 32),
+    owner: env,
+    after,
+  }));
+}
 export function plannedArmTarget(
   value:
     | TranslationSnapshot["nsgs"][number]
@@ -239,7 +270,9 @@ export async function terraformPlanClosesOnly(
       }>`
         select resource_id as "resourceId",kind,engine_value as value from arm_resource_write
         where environment_id=${env} and version=${version}
-        and status not in ('confirmed','superseded')`.execute(trx);
+        and status not in ('confirmed','superseded') and kind<>${memberBarrier}`.execute(
+        trx,
+      );
       return closesOnlyNsgWrites(
         deployed,
         rows.map((row) => ({ ...row, policy: row.value })),
@@ -599,9 +632,22 @@ export async function prepareDeployment(
     // latest success. Keep the longest still-active interval on each opener.
     active.sort((a, b) => b.seconds - a.seconds);
     // A barrier that only some writes before it passed shows the writes after
-    // it no active wait. Their edges would have (issue 221).
+    // it no active wait. Their edges would have (issue 221). An active wait
+    // on a barrier after NSG or subnet writes passes those writes on.
     const passed = prior
-      ? await passedBarrierWaits(trx, tenant, env, prior.version, prior.ids)
+      ? await passedBarrierWaits(
+          trx,
+          tenant,
+          env,
+          prior.version,
+          prior.ids,
+          active.flatMap((w) =>
+            w.dependencyId?.startsWith("barrier:") &&
+            w.dependencyVersion === prior.version
+              ? [w.dependencyId]
+              : [],
+          ),
+        )
       : { before: [], after: [] };
     const recoveryFloor =
       active.length || passed.after.length ? (prior?.floor ?? null) : null;
@@ -613,10 +659,16 @@ export async function prepareDeployment(
       ),
       ...passed.before,
     ];
+    // A barrier after NSG or subnet writes succeeded with the last of them,
+    // which stand here themselves, within the window or passed on with its
+    // active wait; as a member write it would move the Settle floor of every
+    // write past them (issue 230).
     const recent = await sql<
       RecentWrite & { version: number }
     >`select w.id,w.version,w.previous_value as previous,w.confirmed_at as "confirmedAt",coalesce(w.succeeded_at,w.confirmed_at) as "succeededAt" from arm_resource_write w join environment e on e.id=w.environment_id
       where e.tenant_id=${tenant} and w.version<=${planVersion} and w.confirmed_at is not null and
+        not (w.kind=${memberBarrier} and exists(select from jsonb_array_elements(w.dependencies) d
+          where d->>'id' like 'nsg:%' or d->>'id' like 'subnet:%')) and
         (w.confirmed_at>clock_timestamp()-${Math.max(settle, privateSettle)}*interval '1 second'
         or (w.version,w.id) in (select version,id from jsonb_to_recordset(${JSON.stringify(predecessors)}::jsonb) p(version int,id text)))`.execute(
       trx,
@@ -749,38 +801,48 @@ export async function prepareDeployment(
     };
     for (const { before, after, wait, crossings } of plan.edges)
       addDependency(after, dependency(before, wait, crossings));
+    const ownerOfWrite = (write: (typeof plan.writes)[number]) =>
+      members.get(write.id)?.environmentId ??
+      (write.kind === "associateSubnet" ? bySubnet : byNsg).get(
+        write.resourceId.toLowerCase(),
+      )?.environmentId ??
+      owners.get(write.resourceId.toLowerCase())?.environment_id;
     // Issue 221: a barrier is a row of the Environment of the writes after
     // it. It waits for the writes before it to succeed, and the writes after
     // it wait the Settle time from the latest of them.
     const positions = new Map(plan.writes.map((w, i) => [w.id, i]));
-    const barriers = plan.barriers.map((barrier) => {
-      const owner = members.get(barrier.after[0] ?? "")?.environmentId;
-      if (!owner) throw new Error("Member-step barrier without Environment.");
-      let position = Number.POSITIVE_INFINITY;
-      for (const after of barrier.after) {
-        addDependency(after, dependency(barrier.id, barrier.wait, []));
-        position = Math.min(position, positions.get(after) ?? 0);
-      }
-      return {
-        region: null,
-        previous_value: null,
-        due_at: null,
-        legacy_settle: null,
-        scopes: ["environment:" + owner],
-        environment_id: owner,
-        id: barrier.id,
-        position,
-        terraform_step: null,
-        resource_id: barrier.id,
-        kind: memberBarrier,
-        target: null,
-        engine_value: null,
-        member_baseline: null,
-        dependencies: barrier.before.map((before) =>
-          dependency(before, "succeeded", []),
-        ),
-      };
-    });
+    const planned = new Map(plan.writes.map((w) => [w.id, w]));
+    const barriers = plan.barriers.flatMap((barrier) =>
+      barrierRows(barrier, (id) => {
+        const write = planned.get(id);
+        return write && ownerOfWrite(write);
+      }).map(({ id, owner, after }) => {
+        let position = Number.POSITIVE_INFINITY;
+        for (const write of after) {
+          addDependency(write, dependency(id, barrier.wait, []));
+          position = Math.min(position, positions.get(write) ?? 0);
+        }
+        return {
+          region: null,
+          previous_value: null,
+          due_at: null,
+          legacy_settle: null,
+          scopes: ["environment:" + owner],
+          environment_id: owner,
+          id,
+          position,
+          terraform_step: null,
+          resource_id: id,
+          kind: memberBarrier,
+          target: null,
+          engine_value: null,
+          member_baseline: null,
+          dependencies: barrier.before.map((before) =>
+            dependency(before, "succeeded", []),
+          ),
+        };
+      }),
+    );
     const terraformSteps = new Map(
       plan.steps.flatMap((step, index) =>
         step.map((id) => [id, index] as const),
@@ -802,12 +864,6 @@ export async function prepareDeployment(
     const afterDeletion = new Set(
       plan.edges.flatMap((e) => (deferred.has(e.before) ? [e.after] : [])),
     );
-    const ownerOfWrite = (write: (typeof plan.writes)[number]) =>
-      members.get(write.id)?.environmentId ??
-      (write.kind === "associateSubnet" ? bySubnet : byNsg).get(
-        write.resourceId.toLowerCase(),
-      )?.environmentId ??
-      owners.get(write.resourceId.toLowerCase())?.environment_id;
     const lastSteps = new Map<string, number>();
     for (const write of plan.writes) {
       const owner = ownerOfWrite(write);
@@ -1024,6 +1080,107 @@ export async function prepareDeployment(
           ? [id]
           : [];
       });
+      // A barrier waits for and holds on the targets of the NSG and subnet
+      // writes before it in another Environment, as their edges did. The new
+      // Commit replaces those edges: the barrier takes the new target of a
+      // write that the new plan orders before a write after it, keeps a peer
+      // that still has the same desired state, and no longer waits for the
+      // others (issue 230).
+      const { rows: peerBefores } = await sql<{
+        barrier: string;
+        id: string;
+        resource: string;
+        target: unknown;
+      }>`select b.id barrier,dep->>'id' id,dep->>'peerResource' resource,dep->'peerTarget' target from arm_resource_write b
+        cross join lateral jsonb_array_elements(b.dependencies) dep
+        where b.environment_id=${env} and b.version=${version} and b.kind=${memberBarrier}
+          and dep ? 'peerEnvironment' and (dep->>'id' like 'nsg:%' or dep->>'id' like 'subnet:%')`.execute(
+        trx,
+      );
+      if (peerBefores.length) {
+        const { rows: afters } = await sql<{
+          barrier: string;
+          writes: string[];
+        }>`select dep.id barrier,array_agg(w.id) writes from arm_resource_write w
+          cross join lateral jsonb_to_recordset(w.dependencies) dep(id text,version int,"peerEnvironment" uuid)
+          where w.environment_id=${env} and w.version=${version} and dep."peerEnvironment" is null
+            and coalesce(dep.version,w.version)=w.version and dep.id=any(${peerBefores.map((p) => p.barrier)}::text[])
+          group by dep.id`.execute(trx);
+        const after = new Map(
+          afters.map((a) => [a.barrier, new Set(a.writes)]),
+        );
+        const ordered = new Map<string, (readonly string[])[]>();
+        const order = (before: string, writes: readonly string[]) => {
+          const lists = ordered.get(before) ?? [];
+          lists.push(writes);
+          ordered.set(before, lists);
+        };
+        for (const edge of plan.edges) order(edge.before, [edge.after]);
+        for (const barrier of plan.barriers)
+          for (const before of barrier.before) order(before, barrier.after);
+        const matching = new Set(matchingPeers);
+        const targets = peerBefores.map(({ barrier, id, resource, target }) => {
+          const writes = after.get(barrier);
+          const held = (ordered.get(id) ?? []).some((next) =>
+            next.some((w) => writes?.has(w)),
+          );
+          return {
+            barrier,
+            id,
+            target:
+              matching.has(resource) &&
+              isDeepStrictEqual(owners.get(resource)?.value, target)
+                ? target
+                : held
+                  ? (policies.get(resource) ??
+                    associations.get(resource) ??
+                    null)
+                  : null,
+          };
+        });
+        // A later confirmation of a peer it drops may have started the Settle
+        // time of the writes after it again (heldBarriers). They keep it as a
+        // witness, as the edges below do.
+        const dropped = targets.filter((t) => t.target === null);
+        if (dropped.length)
+          await sql`with dropped as materialized (
+            select t.barrier,dep from jsonb_to_recordset(${JSON.stringify(dropped)}::jsonb) t(barrier text,id text)
+            join arm_resource_write b on b.environment_id=${env} and b.version=${version} and b.id=t.barrier
+            cross join lateral jsonb_array_elements(b.dependencies) dep
+            where dep ? 'peerEnvironment' and dep->>'id'=t.id
+          ), witness as (
+            select w.id,jsonb_agg(distinct a||jsonb_build_object('confirmedAt',s.confirmed_at,'version',receipt.version,'id',receipt.id)) dependencies
+            from arm_resource_write w join arm_deployment job using(environment_id,version)
+            cross join lateral jsonb_array_elements(w.dependencies) a
+            join dropped x on x.barrier=a->>'id'
+            join deployed_state s on s.environment_id=(x.dep->>'peerEnvironment')::uuid
+              and lower(s.resource_id)=x.dep->>'peerResource' and s.value=x.dep->'peerTarget'
+            left join lateral (select prior.version,prior.id from arm_resource_write prior where prior.id=x.dep->>'id'
+              and prior.environment_id=s.environment_id and prior.status='confirmed' and prior.engine_value=s.value
+              order by prior.confirmed_at desc limit 1) receipt on true
+            where w.environment_id=${env} and w.version=${version} and w.status='pending'
+              and not a ? 'peerEnvironment' and coalesce((a->>'version')::int,w.version)=w.version
+              and exists(select from peer_write_confirmation proof where proof.environment_id=s.environment_id and proof.resource=lower(s.resource_id))
+              and greatest(s.confirmed_at,job.settle_from)+(a->>'seconds')::int*interval '1 second'>statement_timestamp()
+            group by w.id
+          ) update arm_resource_write w set dependencies=w.dependencies||witness.dependencies from witness
+          where w.environment_id=${env} and w.version=${version} and w.id=witness.id`.execute(
+            trx,
+          );
+        await sql`with target as (
+          select * from jsonb_to_recordset(${JSON.stringify(targets)}::jsonb) t(barrier text,id text,target jsonb)
+        ) update arm_resource_write b set dependencies=(
+          select coalesce(jsonb_agg(case when t.id is null then dep else jsonb_set(dep,'{peerTarget}',t.target) end
+            order by x.ord),'[]'::jsonb)
+          from jsonb_array_elements(b.dependencies) with ordinality x(dep,ord)
+          left join target t on t.barrier=b.id and dep ? 'peerEnvironment' and t.id=dep->>'id'
+          where t.id is null or t.target is not null)
+        where b.environment_id=${env} and b.version=${version} and b.kind=${memberBarrier} and exists(
+          select from jsonb_array_elements(b.dependencies) dep join target t on t.barrier=b.id and t.id=dep->>'id'
+          where dep ? 'peerEnvironment' and t.target is distinct from dep->'peerTarget')`.execute(
+          trx,
+        );
+      }
       // The writes after a barrier of the new plan wait for it too. Its local
       // writes before are rows of this Deployment.
       const added = local.filter((w) => w.kind === memberBarrier);

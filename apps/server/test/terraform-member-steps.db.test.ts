@@ -931,8 +931,14 @@ it("opens no pull request for a member-step barrier and opens the joins behind i
     where environment_id=${envId} and version=2 order by position,id`.execute(
     db,
   );
-  const barrier = rows.find((w) => w.kind === "memberBarrier");
-  expect(barrier).toMatchObject({ status: "confirmed", terraform_step: null });
+  // Issue 230: the leaves hold the two NSG writes through a barrier too.
+  const barriers = rows.filter((w) => w.kind === "memberBarrier");
+  expect(barriers).toHaveLength(2);
+  for (const barrier of barriers)
+    expect(barrier).toMatchObject({
+      status: "confirmed",
+      terraform_step: null,
+    });
   const { rows: stages } = await sql<{
     write_ids: string[];
     opened_at: Date;
@@ -959,7 +965,7 @@ it("opens no pull request for a member-step barrier and opens the joins behind i
     (stages[2]?.opened_at.getTime() ?? 0) -
       (stages[0]?.succeeded.getTime() ?? 0),
   ).toBeGreaterThanOrEqual(1000);
-  expect((await detail(2)).totalWrites).toBe(rows.length - 1);
+  expect((await detail(2)).totalWrites).toBe(rows.length - barriers.length);
 }, 90000);
 
 it("holds a member-step barrier and the joins behind it when its leaves time out, and a Retry of a leave releases them (#221)", async () => {
@@ -1032,9 +1038,10 @@ it("holds a member-step barrier and the joins behind it when its leaves time out
     });
     expect(response.statusCode, response.body).toBe(202);
   };
-  // The leaves failed as one pull request; the barrier and the joins behind
-  // it stay unsent.
+  // The leaves failed as one pull request; the barriers before the NSG
+  // writes (issue 230) and before the joins, and the joins, stay unsent.
   expect(await states()).toEqual([
+    ["memberBarrier", "pending", null],
     ["memberBarrier", "pending", null],
     ["updateNic", "pending", null],
     ["updateNic", "pending", null],
@@ -1044,6 +1051,7 @@ it("holds a member-step barrier and the joins behind it when its leaves time out
   await run();
   expect(await job()).toMatchObject({ version: 2, status: "deployed" });
   expect((await states()).map(([, status]) => status)).toEqual([
+    "confirmed",
     "confirmed",
     "confirmed",
     "confirmed",

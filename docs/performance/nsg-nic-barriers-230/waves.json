@@ -1,0 +1,333 @@
+[
+  {
+    "label": "after-full-1000-appasgs",
+    "commit": "83dca6943a96978b88ad7195270afc6d406994f7",
+    "seed": {
+      "phase": "seed translation",
+      "zones": 20002,
+      "nics": 1000,
+      "posture": "strict",
+      "variant": "app-asgs",
+      "spokes": 0,
+      "ms": 791.0641999999998
+    },
+    "summary": {
+      "phase": "summary",
+      "nics": 1000,
+      "editors": 1,
+      "ready": 1,
+      "failed": [],
+      "blocked": [],
+      "p50Ms": 7691.933099999998,
+      "p95Ms": 7691.933099999998,
+      "maxMs": 7691.933099999998,
+      "within2s": 0,
+      "editP95Ms": 1474.539499999999,
+      "afterEditP50Ms": 6217.393599999999,
+      "afterEditP95Ms": 6217.393599999999,
+      "waveMs": 7697.720399999998,
+      "nicWrites": 2000,
+      "edges": 0,
+      "barriers": 1,
+      "shape": {
+        "barrier nic1×1000>nic2×1000 settle": 1
+      },
+      "nsgWrites": 0,
+      "artifactBytes": 6144649
+    }
+  },
+  {
+    "label": "after-full-2000-appasgs",
+    "commit": "83dca6943a96978b88ad7195270afc6d406994f7",
+    "seed": {
+      "phase": "seed translation",
+      "zones": 20002,
+      "nics": 2000,
+      "posture": "strict",
+      "variant": "app-asgs",
+      "spokes": 0,
+      "ms": 761.1787000000002
+    },
+    "summary": {
+      "phase": "summary",
+      "nics": 2000,
+      "editors": 1,
+      "ready": 1,
+      "failed": [],
+      "blocked": [],
+      "p50Ms": 9101.789700000001,
+      "p95Ms": 9101.789700000001,
+      "maxMs": 9101.789700000001,
+      "within2s": 0,
+      "editP95Ms": 1767.0427000000018,
+      "afterEditP50Ms": 7334.746999999999,
+      "afterEditP95Ms": 7334.746999999999,
+      "waveMs": 9107.439899999998,
+      "nicWrites": 4000,
+      "edges": 0,
+      "barriers": 1,
+      "shape": {
+        "barrier nic1×2000>nic2×2000 settle": 1
+      },
+      "nsgWrites": 0,
+      "artifactBytes": 9994889
+    }
+  },
+  {
+    "label": "after-full-2000-appasgs-e4",
+    "commit": "83dca6943a96978b88ad7195270afc6d406994f7",
+    "seed": {
+      "phase": "seed translation",
+      "zones": 20002,
+      "nics": 2000,
+      "posture": "strict",
+      "variant": "app-asgs",
+      "spokes": 0,
+      "ms": 817.7011000000002
+    },
+    "summary": {
+      "phase": "summary",
+      "nics": 2000,
+      "editors": 4,
+      "ready": 4,
+      "failed": [],
+      "blocked": [],
+      "p50Ms": 11432.591800000002,
+      "p95Ms": 11557.3796,
+      "maxMs": 11557.3796,
+      "within2s": 0,
+      "editP95Ms": 3695.748599999999,
+      "afterEditP50Ms": 7795.184500000003,
+      "afterEditP95Ms": 7866.3897,
+      "waveMs": 11564.856899999999,
+      "nicWrites": 4000,
+      "edges": 0,
+      "barriers": 1,
+      "shape": {
+        "barrier nic1×2000>nic2×2000 settle": 1
+      },
+      "artifactParts": {
+        "plan": 4880393,
+        "edits": 151,
+        "status": 7,
+        "preview": 5114074,
+        "toolPaths": 119
+      },
+      "planParts": {
+        "edges": 2,
+        "steps": 544005,
+        "writes": 3792257,
+        "barriers": 544088
+      },
+      "nsgWrites": 0,
+      "artifactBytes": 9994889
+    }
+  },
+  {
+    "label": "after-full-1000-appasgs-s200",
+    "commit": "83dca6943a96978b88ad7195270afc6d406994f7",
+    "seed": {
+      "phase": "seed translation",
+      "zones": 20202,
+      "nics": 1000,
+      "posture": "strict",
+      "variant": "app-asgs",
+      "spokes": 200,
+      "ms": 1325.1507
+    },
+    "summary": {
+      "phase": "summary",
+      "nics": 1000,
+      "editors": 1,
+      "ready": 1,
+      "failed": [],
+      "blocked": [],
+      "p50Ms": 8766.384600000001,
+      "p95Ms": 8766.384600000001,
+      "maxMs": 8766.384600000001,
+      "within2s": 0,
+      "editP95Ms": 1299.6118999999999,
+      "afterEditP50Ms": 7466.772700000001,
+      "afterEditP95Ms": 7466.772700000001,
+      "waveMs": 8771.7347,
+      "nicWrites": 2000,
+      "edges": 0,
+      "barriers": 3,
+      "shape": {
+        "barrier nsg×200>nic2×1000 settle": 1,
+        "barrier nic1×1000>nic2×1000 settle": 1,
+        "barrier nic1×1000>nsg×200 settle": 1
+      },
+      "nsgWrites": 200,
+      "artifactBytes": 9735529
+    }
+  },
+  {
+    "label": "after-full-2000-appasgs-s200",
+    "commit": "83dca6943a96978b88ad7195270afc6d406994f7",
+    "seed": {
+      "phase": "seed translation",
+      "zones": 20202,
+      "nics": 2000,
+      "posture": "strict",
+      "variant": "app-asgs",
+      "spokes": 200,
+      "ms": 1025.9622
+    },
+    "summary": {
+      "phase": "summary",
+      "nics": 2000,
+      "editors": 1,
+      "ready": 1,
+      "failed": [],
+      "blocked": [],
+      "p50Ms": 10847.1443,
+      "p95Ms": 10847.1443,
+      "maxMs": 10847.1443,
+      "within2s": 0,
+      "editP95Ms": 1707.4183999999987,
+      "afterEditP50Ms": 9139.725900000001,
+      "afterEditP95Ms": 9139.725900000001,
+      "waveMs": 10849.820500000002,
+      "nicWrites": 4000,
+      "edges": 0,
+      "barriers": 3,
+      "shape": {
+        "barrier nsg×200>nic2×2000 settle": 1,
+        "barrier nic1×2000>nic2×2000 settle": 1,
+        "barrier nic1×2000>nsg×200 settle": 1
+      },
+      "nsgWrites": 200,
+      "artifactBytes": 16769769
+    }
+  },
+  {
+    "label": "after-full-2000-appasgs-s200-b",
+    "commit": "83dca6943a96978b88ad7195270afc6d406994f7",
+    "seed": {
+      "phase": "seed translation",
+      "zones": 20202,
+      "nics": 2000,
+      "posture": "strict",
+      "variant": "app-asgs",
+      "spokes": 200,
+      "ms": 1040.4776000000002
+    },
+    "summary": {
+      "phase": "summary",
+      "nics": 2000,
+      "editors": 1,
+      "ready": 1,
+      "failed": [],
+      "blocked": [],
+      "p50Ms": 11179.6129,
+      "p95Ms": 11179.6129,
+      "maxMs": 11179.6129,
+      "within2s": 0,
+      "editP95Ms": 1614.0485999999983,
+      "afterEditP50Ms": 9565.564300000002,
+      "afterEditP95Ms": 9565.564300000002,
+      "waveMs": 11182.493900000001,
+      "nicWrites": 4000,
+      "edges": 0,
+      "barriers": 3,
+      "shape": {
+        "barrier nsg×200>nic2×2000 settle": 1,
+        "barrier nic1×2000>nic2×2000 settle": 1,
+        "barrier nic1×2000>nsg×200 settle": 1
+      },
+      "artifactParts": {
+        "plan": 5574019,
+        "edits": 151,
+        "status": 7,
+        "preview": 11195328,
+        "toolPaths": 119
+      },
+      "planParts": {
+        "edges": 2,
+        "steps": 572497,
+        "writes": 3856237,
+        "barriers": 1145242
+      },
+      "nsgWrites": 200,
+      "artifactBytes": 16769769
+    }
+  },
+  {
+    "label": "before-full-1000-appasgs-s200",
+    "commit": "83dca694",
+    "seed": {
+      "phase": "seed translation",
+      "zones": 20202,
+      "nics": 1000,
+      "posture": "strict",
+      "variant": "app-asgs",
+      "spokes": 200,
+      "ms": 1310.4018999999998
+    },
+    "summary": {
+      "phase": "summary",
+      "nics": 1000,
+      "editors": 1,
+      "ready": 1,
+      "failed": [],
+      "blocked": [],
+      "p50Ms": 26031.868700000003,
+      "p95Ms": 26031.868700000003,
+      "maxMs": 26031.868700000003,
+      "within2s": 0,
+      "editP95Ms": 1712.9426000000021,
+      "afterEditP50Ms": 24318.9261,
+      "afterEditP95Ms": 24318.9261,
+      "waveMs": 26035.9867,
+      "nicWrites": 2000,
+      "edges": 400000,
+      "barriers": 1,
+      "shape": {
+        "nic1>nsg settle": 200000,
+        "nsg>nic2 settle": 200000,
+        "barrier nic1×1000>nic2×1000 settle": 1
+      },
+      "artifactParts": {
+        "plan": 133912744,
+        "edits": 151,
+        "status": 7,
+        "preview": 6873208,
+        "toolPaths": 119
+      },
+      "planParts": {
+        "edges": 131380001,
+        "steps": 300497,
+        "writes": 1960117,
+        "barriers": 272088
+      },
+      "nsgWrites": 200,
+      "artifactBytes": 140786374
+    }
+  },
+  {
+    "label": "before-full-2000-appasgs-s200",
+    "commit": "83dca694",
+    "seed": {
+      "phase": "seed translation",
+      "zones": 20202,
+      "nics": 2000,
+      "posture": "strict",
+      "variant": "app-asgs",
+      "spokes": 200,
+      "ms": 1734.4914000000003
+    },
+    "summary": {
+      "phase": "summary",
+      "nics": 2000,
+      "editors": 1,
+      "ready": 0,
+      "failed": [
+        "The operation was aborted due to timeout"
+      ],
+      "blocked": [],
+      "within2s": 0,
+      "waveMs": 120093.7266
+    }
+  }
+]

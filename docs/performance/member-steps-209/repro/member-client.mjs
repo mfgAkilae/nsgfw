@@ -75,6 +75,29 @@ try {
     r.status = artifact?.status;
     r.artifactBytes = text.length;
     r.edges = artifact?.plan?.edges?.length;
+    r.barriers = artifact?.plan?.barriers?.length ?? 0;
+    // Edges and barriers by the kinds of writes they join (issue 230).
+    const kind = (id) => id.slice(0, id.indexOf(":"));
+    const shape = {};
+    for (const e of artifact?.plan?.edges ?? []) {
+      const k = kind(e.before) + ">" + kind(e.after) + " " + e.wait;
+      shape[k] = (shape[k] ?? 0) + 1;
+    }
+    for (const x of artifact?.plan?.barriers ?? []) {
+      const k = `barrier ${kind(x.before[0])}×${x.before.length}>${kind(x.after[0])}×${x.after.length} ${x.wait}`;
+      shape[k] = (shape[k] ?? 0) + 1;
+    }
+    r.shape = shape;
+    // Bytes of the artifact's parts, and of its plan's (issue 230).
+    const parts = (o) =>
+      Object.fromEntries(
+        Object.entries(o ?? {}).map(([k, v]) => [k, JSON.stringify(v).length]),
+      );
+    r.artifactParts = parts(artifact);
+    r.planParts = parts(artifact?.plan);
+    r.nsgWrites = artifact?.plan?.writes?.filter(
+      (w) => w.kind === "updateNsg",
+    ).length;
     r.nicWrites = artifact?.plan?.writes?.filter(
       (w) => w.kind === "updateNic",
     ).length;
@@ -105,6 +128,11 @@ try {
     waveMs,
     nicWrites: ok[0]?.nicWrites,
     edges: ok[0]?.edges,
+    barriers: ok[0]?.barriers,
+    shape: ok[0]?.shape,
+    artifactParts: ok[0]?.artifactParts,
+    planParts: ok[0]?.planParts,
+    nsgWrites: ok[0]?.nsgWrites,
     artifactBytes: ok[0]?.artifactBytes,
   };
   console.log(JSON.stringify(summary));
