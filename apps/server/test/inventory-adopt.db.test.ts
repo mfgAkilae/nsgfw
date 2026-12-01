@@ -1009,6 +1009,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "048-preview-member-writes",
         "049-terraform-drift-console",
         "050-preview-settings",
+        "051-pe-dualstack-adopt",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);

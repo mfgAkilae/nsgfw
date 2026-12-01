@@ -204,6 +204,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "048-preview-member-writes",
         "049-terraform-drift-console",
         "050-preview-settings",
+        "051-pe-dualstack-adopt",
       ]);
       expect(await receipts()).toEqual(receipt);
       await checkPublic(replica);

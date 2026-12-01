@@ -18,7 +18,8 @@ import {
   managedAsgWriteDependencies,
   type ManagedAsgBoundaryMember,
 } from "./managed-asg-dependencies.js";
-import { membershipLimitFindings } from "./managed-asg.js";
+import { managedAsgs, membershipLimitFindings } from "./managed-asg.js";
+import { addressUnion, coveredBy } from "./prefixes.js";
 import { previewResources, ruleDiff } from "./preview.js";
 import { targetInventory } from "./translation-result.js";
 import { policyDeltas } from "./flow-space.js";
@@ -42,6 +43,8 @@ import type {
   FrameRule,
   InventoryVnet,
   InventorySubnet,
+  NsgRule,
+  PartitionKey,
   PlacementInventory,
 } from "./types.js";
 
@@ -89,6 +92,141 @@ export function closingAdoptEnvironments(
     environments.add(zone.environmentId);
   }
   return closed ? [...environments].sort() : undefined;
+}
+
+const partitionFamily = (partition: PartitionKey | undefined) =>
+  partition?.[0] === "prefix"
+    ? partition[1]
+    : partition?.[0] === "fallback"
+      ? partition[2]
+      : undefined;
+const ipv6Row = (row: NsgRule) =>
+  "sourcePartition" in row &&
+  (partitionFamily(row.sourcePartition) === 6 ||
+    partitionFamily(row.destinationPartition) === 6);
+// Stored rows come back from JSONB without undefined fields.
+const ipv4Rows = (rows: readonly NsgRule[]): unknown =>
+  JSON.parse(JSON.stringify(rows.filter((r) => !ipv6Row(r))));
+const asgRows = (rows: readonly NsgRule[]) =>
+  rows.flatMap((row) =>
+    "sourcePartition" in row
+      ? [
+          ...(row.sourcePartition[0] === "asg" ? row.source : []),
+          ...(row.destinationPartition[0] === "asg" ? row.destination : []),
+        ]
+      : [],
+  );
+
+/** ADR 0006: an Adopt that changes how NSGs carry ASG members, not which flows
+ * they let through. Every ASG reference stands for the IPv4 members the
+ * candidate records, and no flow may open except IPv6 flows to or from the
+ * IPv6 addresses of a joined member, on rows next to an unchanged reference
+ * to its ASG that already lets its IPv4 address in. An External ASG whose
+ * reference may match IPv6 addresses, or whose Azure membership differs from
+ * the candidate's, is not known exactly. An NSG that references one must keep
+ * all rows outside IPv6, so the NSG of a Zone that got its first or lost its
+ * last private endpoint cannot trade it for member IPs. A Managed ASG with
+ * open membership Drift is not known at all, and no NSG that references it
+ * may change. */
+export function referenceAdoptable(
+  result: ReturnType<typeof translateDraft>,
+  {
+    switchedZoneIds,
+    joins = [],
+    unsettledAsgIds = [],
+  }: {
+    switchedZoneIds: readonly string[];
+    joins?: readonly { asgId: string; ipv6: readonly string[] }[];
+    unsettledAsgIds?: readonly string[];
+  },
+) {
+  const switched = new Set(switchedZoneIds);
+  const unsettled = new Set(unsettledAsgIds.map((id) => id.toLowerCase()));
+  const asgs = pinnedAsgMembers(
+    result.snapshot.inventory,
+    result.snapshot.base.addresses,
+  );
+  const ipv4Only = new Set(
+    (result.snapshot.inventory.externalAsgs ?? [])
+      .filter(
+        (asg) =>
+          "members" in asg &&
+          !unsettled.has(asg.id.toLowerCase()) &&
+          asg.ipv6OnlyMemberIds.length === 0 &&
+          asg.members.every(
+            (member) =>
+              member.addresses.length > 0 &&
+              member.addresses.every(({ address }) => !address.includes(":")),
+          ),
+      )
+      .map((asg) => asg.id.toLowerCase()),
+  );
+  const managed = new Set(managedAsgs(result.snapshot.base.addresses).keys());
+  for (const group of managed) if (!unsettled.has(group)) ipv4Only.add(group);
+  for (const change of result.preview.nsgs) {
+    const id = change.managedNsgId.toLowerCase();
+    const before = result.previous.nsgs.find(
+      (n) => n.managedNsgId.toLowerCase() === id,
+    );
+    const after = result.snapshot.nsgs.find(
+      (n) => n.managedNsgId.toLowerCase() === id,
+    );
+    const zone = result.snapshot.base.zones.find(
+      (z) => z.managedNsgId.toLowerCase() === id,
+    );
+    if (!before || !after || !zone) return false;
+    for (const direction of ["inbound", "outbound"] as const) {
+      const referenced = new Set(
+        asgRows([...before[direction], ...after[direction]]).map((asg) =>
+          asg.toLowerCase(),
+        ),
+      );
+      if (
+        [...referenced].some(
+          (asg) => !asgs.has(asg) || (managed.has(asg) && unsettled.has(asg)),
+        )
+      )
+        return false;
+      if (
+        [...referenced].some((asg) => !ipv4Only.has(asg)) &&
+        (switched.has(zone.id) ||
+          !isDeepStrictEqual(
+            ipv4Rows(before[direction]),
+            ipv4Rows(after[direction]),
+          ))
+      )
+        return false;
+      const allowed = addressUnion(
+        joins.flatMap((j) =>
+          referenced.has(j.asgId.toLowerCase()) ? j.ipv6 : [],
+        ),
+      ).filter((r) => r.family === "ipv6");
+      const within = (spans: readonly { first: bigint; last: bigint }[]) =>
+        spans.every((s) =>
+          coveredBy({ family: "ipv6", first: s.first, last: s.last }, allowed),
+        );
+      const deltas = policyDeltas(
+        before,
+        after,
+        direction,
+        ["0.0.0.0/0", "::/0"],
+        { local: [], includeLoadBalancer: true, asgs },
+        [],
+      );
+      if (
+        deltas.some(
+          ({ access, box }) =>
+            access === "allow" &&
+            !(
+              box.family === "ipv6" &&
+              (within(box.source) || within(box.destination))
+            ),
+        )
+      )
+        return false;
+    }
+  }
+  return true;
 }
 
 export interface PreviewEdit {

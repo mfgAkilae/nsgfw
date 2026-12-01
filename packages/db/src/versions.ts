@@ -1014,11 +1014,13 @@ async function publishReviewedVersion(
     reviewedDraft.edits.every((e) => e.kind === "inventory");
   const reviewedAuto =
     qualifiesForAutomaticAdopt &&
-    automaticAdoptEnvironments(
+    (await automaticAdoptEnvironments(
+      db,
+      tenantId,
       source.adopt,
       reviewedDraft.candidate,
       reviewedOrdinary,
-    );
+    ));
   if (
     reviewedAuto &&
     !(await validInventoryProposal(db, tenantId, request.setId))
@@ -1403,7 +1405,13 @@ async function publishReviewedVersion(
     const automaticAdoptEnvironmentIds =
       qualifiesForAutomaticAdopt &&
       draft.edits.every((e) => e.kind === "inventory") &&
-      automaticAdoptEnvironments(source.adopt, draft.candidate, ordinary);
+      (await automaticAdoptEnvironments(
+        trx,
+        tenantId,
+        source.adopt,
+        draft.candidate,
+        ordinary,
+      ));
     if (!isDeepStrictEqual(automaticAdoptEnvironmentIds, reviewedAuto))
       return { status: 409, body: { reason: "inventoryChanged" } } as const;
     const translated = automaticAdoptEnvironmentIds
