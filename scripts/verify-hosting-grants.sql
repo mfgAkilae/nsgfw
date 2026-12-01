@@ -39,7 +39,7 @@ select audit_runtime_is_safe(:'runtime_role') and
   ) and not exists (
     select from (values ('recovery_handover','UPDATE'),('recovery_difference_snapshot','UPDATE'),
       ('recovery_difference_decision','INSERT'),('recovery_adopted_field','INSERT'),
-      ('peer_write_confirmation','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
+      ('peer_write_confirmation','SELECT'),('member_barrier_peer_state','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
       ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
       ('precheck_waiver','SELECT'),('precheck_waiver','INSERT'),('precheck_waiver','DELETE'),
       ('approved_preview','SELECT'),('approved_preview','INSERT'),
