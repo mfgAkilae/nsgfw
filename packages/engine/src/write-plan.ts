@@ -165,15 +165,16 @@ export interface WriteEdge {
   wait: "succeeded" | "settle" | "privateEndpointSettle";
   crossings: Crossing[];
 }
-/** A member-step boundary between groups of writes (ADR 0024): every write
- * of `after` waits until every write of `before` has succeeded and then the
- * Settle time. It stands for the edges from each write of `before` to each
- * of `after`. The writes of `after` belong to one Environment. */
+/** A member-step boundary between groups of writes, or the NSG writes a
+ * member step holds back (ADR 0024): every write of `after` waits until every
+ * write of `before` has succeeded and then the Settle time of `wait`. It
+ * stands for the edges from each write of `before` to each of `after`. The
+ * network interface writes of `after` belong to one Environment. */
 export interface WriteBarrier {
   id: string;
   before: string[];
   after: string[];
-  wait: "settle";
+  wait: "settle" | "privateEndpointSettle";
 }
 
 const key = (id: string) => id.toLowerCase();
@@ -445,6 +446,7 @@ function addMemberWrites(
   changes: readonly Change[],
   old: ReadonlyMap<string, WriteState["nsgs"][number]>,
   desired: ReadonlyMap<string, WriteState["nsgs"][number]>,
+  targets: ReadonlyMap<string, PlanSubnet>,
   addEdge: (before: string, after: string, wait: WriteEdge["wait"]) => void,
 ) {
   const { before, after } = members.asgs;
@@ -495,6 +497,19 @@ function addMemberWrites(
       if (writes.get(asgWrite(asg))?.kind === "deleteAsg")
         addEdge(write.id, asgWrite(asg), "succeeded");
   }
+  // The writes each held write waits for, with the wait of each edge.
+  const heldNsgs = new Map<string, Map<string, WriteEdge["wait"]>>();
+  const heldNics = new Map<string, Map<string, WriteEdge["wait"]>>();
+  const hold = (
+    into: Map<string, Map<string, WriteEdge["wait"]>>,
+    before: string,
+    after: string,
+    wait: WriteEdge["wait"],
+  ) => {
+    const waits = into.get(after) ?? new Map<string, WriteEdge["wait"]>();
+    into.set(after, waits);
+    if (waits.get(before) !== "privateEndpointSettle") waits.set(before, wait);
+  };
   for (const change of changes)
     for (const [nic, steps] of nics) {
       const value = members.nics.get(nic);
@@ -510,15 +525,101 @@ function addMemberWrites(
             ),
         );
       if (!held) continue;
-      if (steps.has(1)) addEdge(nicWrite(nic, 1), change.write, "settle");
+      if (steps.has(1))
+        hold(heldNsgs, nicWrite(nic, 1), change.write, "settle");
       if (steps.has(2))
-        addEdge(
+        hold(
+          heldNics,
           change.write,
           nicWrite(nic, 2),
           change.subnet.hasPrivateEndpoint ? "privateEndpointSettle" : "settle",
         );
     }
-  return memberBarriers(members, writes, addEdge);
+  // What a write before a barrier writes. A replan stores a barrier only
+  // under a new name, so a Version that changes an NSG before it must name
+  // another one.
+  const content = (id: string) =>
+    writes.get(id)?.member ??
+    (id.startsWith("nsg:")
+      ? desired.get(id.slice(4))
+      : targets.get(id.slice(id.indexOf(":") + 1))) ??
+    null;
+  return [
+    ...heldBarriers(heldNsgs, () => "", content, addEdge),
+    ...heldBarriers(
+      heldNics,
+      (after) =>
+        members.nics.get(after.slice(after.indexOf(":") + 1))?.environmentId ??
+        "",
+      content,
+      addEdge,
+    ),
+    ...memberBarriers(members, writes, addEdge),
+  ].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** Issue 230: the held writes that wait for the same writes with the same
+ * wait form a group, per Environment of the network interface writes among
+ * them. A group becomes a barrier when that lists fewer writes than its
+ * edges would. The deployment plan gives the NSG and subnet writes after a
+ * barrier one row per Environment. */
+function heldBarriers(
+  held: ReadonlyMap<string, ReadonlyMap<string, WriteEdge["wait"]>>,
+  environment: (after: string) => string,
+  content: (write: string) => unknown,
+  addEdge: (before: string, after: string, wait: WriteEdge["wait"]) => void,
+) {
+  const names = [
+    ...new Set([...held.values()].flatMap((waits) => [...waits.keys()])),
+  ].sort();
+  const index = new Map(names.map((id, i) => [id, i]));
+  const groups = new Map<
+    string,
+    {
+      env: string;
+      before: string[];
+      after: string[];
+      wait: WriteBarrier["wait"];
+    }
+  >();
+  for (const after of [...held.keys()].sort())
+    for (const wait of ["settle", "privateEndpointSettle"] as const) {
+      const before = [...(held.get(after) ?? [])]
+        .flatMap(([id, w]) => (w === wait ? [id] : []))
+        .sort();
+      if (!before.length) continue;
+      const env = environment(after);
+      const group = JSON.stringify([
+        env,
+        wait,
+        before.map((id) => index.get(id)),
+      ]);
+      const entry = groups.get(group) ?? { env, before, after: [], wait };
+      entry.after.push(after);
+      groups.set(group, entry);
+    }
+  const barriers: WriteBarrier[] = [];
+  for (const { env, before, after, wait } of groups.values()) {
+    if (before.length * after.length <= before.length + after.length) {
+      for (const a of before) for (const b of after) addEdge(a, b, wait);
+      continue;
+    }
+    const hash = createHash("sha256").update(
+      JSON.stringify([
+        "held",
+        env,
+        wait,
+        before.map((id) => [id, content(id)]),
+      ]),
+    );
+    barriers.push({
+      id: "barrier:" + hash.digest("hex").slice(0, 32),
+      before,
+      after,
+      wait,
+    });
+  }
+  return barriers;
 }
 
 /** Issue 221: a boundary group becomes a barrier per Environment of its
@@ -567,7 +668,7 @@ function memberBarriers(
       (lastRank.get(b) ?? 0) - (lastRank.get(d) ?? 0),
   );
   for (const [a, b] of pairs) addEdge(nicWrite(a, 1), nicWrite(b, 2), "settle");
-  return barriers.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return barriers;
 }
 
 export function equalPolicyRules(observed: PlanPolicy, desired: PlanPolicy) {
@@ -786,7 +887,7 @@ export function planWrites(
     );
   });
   const barriers = members
-    ? addMemberWrites(members, writes, changes, old, desired, addEdge)
+    ? addMemberWrites(members, writes, changes, old, desired, targets, addEdge)
     : [];
   const dependencies = [...edges.values()];
   const steps = order(writes, dependencies, barriers);

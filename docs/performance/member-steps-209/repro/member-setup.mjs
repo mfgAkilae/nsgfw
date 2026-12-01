@@ -1,10 +1,12 @@
 // Usage: node member-setup.mjs pilot|full NICS [strict|destination-enforced]
+//   [base|app-asgs] [SPOKES]
 import assert from "node:assert/strict";
 import { checkRecovery, migrate, openDatabase } from "@nsgfw/db";
 import { tenantId } from "./estate.mjs";
 import { seed } from "./member-estate.mjs";
 
-const [profile, nics, posture = "strict"] = process.argv.slice(2);
+const [profile, nics, posture = "strict", variant = "base", spokes = "0"] =
+  process.argv.slice(2);
 assert(["pilot", "full"].includes(profile));
 assert(["strict", "destination-enforced"].includes(posture));
 const db = openDatabase(process.env.DATABASE_URL, "migrate");
@@ -18,7 +20,14 @@ try {
       highest: 0,
     }),
   });
-  await seed(db, profile === "full" ? 20000 : 204, Number(nics), posture);
+  await seed(
+    db,
+    profile === "full" ? 20000 : 204,
+    Number(nics),
+    posture,
+    variant,
+    Number(spokes),
+  );
 } finally {
   await db.destroy();
 }

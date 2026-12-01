@@ -181,10 +181,41 @@ const appIp = (i: number) =>
 export const azureNics =
   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-app/providers/Microsoft.Network/networkInterfaces/";
 
+/** Issue 230: `count` spoke subnets of the same VNet whose NSGs change a
+ * literal rule in the same Change set. */
+function spokes(count: number, port: number) {
+  const ids = Array.from({ length: count }, (_, i) => i);
+  return {
+    subnets: ids.map((i) =>
+      subnet("spoke-" + String(i), `10.1.${String(32 + i)}.0/24`),
+    ),
+    nsgs: ids.map((i): PlanPolicy => ({
+      managedNsgId: "spoke-" + String(i),
+      inbound: [
+        row("web-api", 100, {
+          source: ["10.1.1.0/24"],
+          destinationPorts: { from: port, to: port },
+        }),
+        denyAll,
+      ],
+      outbound: [allowOut, denyAll],
+    })),
+  };
+}
+
 /** `count` network interfaces in the app subnet leave asg-blue and join
  * asg-green. Ten admin interfaces in web keep asg-admins. `prefix` goes in
- * front of every interface ID. */
-export function memberMove(count: number, rules: RuleSet, prefix = "") {
+ * front of every interface ID. `changed` spoke NSGs in the same VNet change
+ * along (issue 230). */
+export function memberMove(
+  count: number,
+  rules: RuleSet,
+  prefix = "",
+  changed = 0,
+) {
+  if (changed > 200) throw new RangeError("At most 200 spoke subnets");
+  const before = spokes(changed, 8080),
+    after = spokes(changed, 8443);
   const admins = Array.from({ length: 10 }, (_, i) =>
     nic(prefix + "admin-" + String(i), "10.1.1." + String(10 + i), [
       "asg-admins",
@@ -197,14 +228,14 @@ export function memberMove(count: number, rules: RuleSet, prefix = "") {
   const ips = Array.from({ length: count }, (_, i) => appIp(i));
   const asgs = ["asg-admins", "asg-blue", "asg-green"].map(group);
   const deployed: WriteState = {
-    nsgs: policies(rules, { blue: ips, green: [] }),
-    subnets,
+    nsgs: [...policies(rules, { blue: ips, green: [] }), ...before.nsgs],
+    subnets: [...subnets, ...before.subnets],
     asgs,
     members: [...admins, ...tier("asg-blue")],
   };
   const target: WriteState = {
-    nsgs: policies(rules, { blue: [], green: ips }),
-    subnets,
+    nsgs: [...policies(rules, { blue: [], green: ips }), ...after.nsgs],
+    subnets: [...subnets, ...after.subnets],
     asgs,
     members: [...admins, ...tier("asg-green")],
   };
