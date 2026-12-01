@@ -149,6 +149,8 @@ export const deploymentDetailSchema = summary.extend({
         rejectedByPolicy: z.boolean().optional(),
         // Merged with a head or files the step did not publish.
         foreignMerge: z.boolean().optional(),
+        // Merged during Recovery mode; the apply shows as Drift.
+        recoveryMerge: z.boolean().optional(),
       }),
     )
     .optional(),

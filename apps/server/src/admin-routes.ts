@@ -95,7 +95,10 @@ export function adminRoutes(
         return null;
       }),
       certificateHealth(options.certificatePath),
-      armedPullRequests(db, tenantId),
+      armedPullRequests(db, tenantId).catch(() => {
+        req.log.warn("Armed pull requests unavailable.");
+        return null;
+      }),
       ruleBaseAsgPairs(db),
     ]);
     return {

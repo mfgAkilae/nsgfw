@@ -97,10 +97,16 @@ export function withdrawalsDue(
   `.execute(db);
 }
 
+// mergedAt is the provider's clock and the mode start the database's. A
+// merge shortly before the mode counts as one from the mode: the step fails
+// and its apply shows as Drift.
+const clockSkew = sql`interval '5 minutes'`;
+
 /**
  * A pull request that was open in Recovery mode and merged after the mode
  * started is not the stage's result. Until a Deployment run after the mode
- * takes it over, its merge counts as one from the mode.
+ * takes it over, its merge counts as one from the mode. A step that passed
+ * the Recovery gate before the mode started sees the mode itself.
  */
 export async function mergedInRecovery(
   trx: Db,
@@ -109,12 +115,18 @@ export async function mergedInRecovery(
   pull: PullRequest,
 ) {
   if (pull.state !== "merged") return false;
-  const { rows } = await sql`select from terraform_recovery_pull
-    where environment_id=${env} and version=${stage.version} and position=${stage.position}
-    and (${pull.mergedAt ?? null}::timestamptz is null or recovery_since<=${pull.mergedAt ?? null}::timestamptz)`.execute(
+  const mergedAt = sql`${pull.mergedAt ?? null}::timestamptz`;
+  const {
+    rows: [row],
+  } = await sql<{
+    merged: boolean;
+  }>`select exists(select from terraform_recovery_pull
+      where environment_id=${env} and version=${stage.version} and position=${stage.position}
+      and (${mergedAt} is null or recovery_since-${clockSkew}<=${mergedAt}))
+    or exists(select from instance_recovery where since is not null and since-${clockSkew}<=${mergedAt}) as merged`.execute(
     trx,
   );
-  return rows.length > 0;
+  return row?.merged ?? false;
 }
 
 /** A Deployment run after the mode decides again about an open pull request. */

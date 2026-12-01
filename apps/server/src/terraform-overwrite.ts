@@ -649,7 +649,8 @@ async function publishOverwrite(
         : undefined);
   const failed = observed.state === "merged" && rejection !== undefined;
   // The receipt keeps the head nsgfw wrote, whatever the provider reports.
-  await sql`update terraform_stage set pull=${JSON.stringify({ ...observed, headSha: expectedHead })}::jsonb,
+  const receipt = { ...observed, headSha: expectedHead };
+  await sql`update terraform_stage set pull=${JSON.stringify(rejection === recoveryMergeFailure ? { ...receipt, recoveryMerge: true } : receipt)}::jsonb,
     status=${failed ? "closed" : observed.state}, merged_at=case when ${observed.state}='merged' then coalesce(${observed.mergedAt ?? null}::timestamptz,clock_timestamp()) end
     where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(
     trx,

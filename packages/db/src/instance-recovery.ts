@@ -3,7 +3,6 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import { activePrincipal, type AccessActor } from "./access.js";
 import { auditTransaction, type AuditEvent } from "./audit-log.js";
 import type { Database } from "./index.js";
-import { armedPullRequests } from "./terraform-recovery.js";
 
 type Db = Kysely<Database>;
 interface RecoveryRow {
@@ -92,12 +91,7 @@ export async function recoveryWorkspace(db: Db, tenant: string) {
       left join lateral (select timestamp,reason from audit_entry where "tenantId"=${tenant} and action='endRecovery' order by id desc limit 1) ending on true`.execute(
     db,
   );
-  return {
-    identity,
-    handovers,
-    summary,
-    armedPullRequests: await armedPullRequests(db, tenant),
-  };
+  return { identity, handovers, summary };
 }
 export async function recoveryCheckDue(db: Db) {
   const {

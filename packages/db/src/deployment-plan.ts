@@ -25,6 +25,7 @@ import {
   armWriteWaits,
   confirmMemberBarriers,
   memberBarrier,
+  passedBarrierWaits,
   recordLegacySettle,
   onlyPeerWork,
   pendingPeerReplan,
@@ -597,12 +598,21 @@ export async function prepareDeployment(
     // For an ambiguous preimage the engine fences all openings behind the
     // latest success. Keep the longest still-active interval on each opener.
     active.sort((a, b) => b.seconds - a.seconds);
-    const recoveryFloor = active.length ? (prior?.floor ?? null) : null;
-    const predecessors = active.flatMap((w) =>
-      w.dependencyId === null
-        ? []
-        : [{ id: w.dependencyId, version: w.dependencyVersion }],
-    );
+    // A barrier that only some writes before it passed shows the writes after
+    // it no active wait. Their edges would have (issue 221).
+    const passed = prior
+      ? await passedBarrierWaits(trx, tenant, env, prior.version, prior.ids)
+      : { before: [], after: [] };
+    const recoveryFloor =
+      active.length || passed.after.length ? (prior?.floor ?? null) : null;
+    const predecessors = [
+      ...active.flatMap((w) =>
+        w.dependencyId === null
+          ? []
+          : [{ id: w.dependencyId, version: w.dependencyVersion }],
+      ),
+      ...passed.before,
+    ];
     const recent = await sql<
       RecentWrite & { version: number }
     >`select w.id,w.version,w.previous_value as previous,w.confirmed_at as "confirmedAt",coalesce(w.succeeded_at,w.confirmed_at) as "succeededAt" from arm_resource_write w join environment e on e.id=w.environment_id
@@ -642,13 +652,19 @@ export async function prepareDeployment(
       crossings,
       seconds: plannedSeconds,
     } of inherited) {
-      const carried = active.find(
-        (w) =>
-          w.writeId === after &&
-          (!crossings.length ||
-            (w.dependencyId === predecessor.id &&
-              w.dependencyVersion === predecessor.version)),
-      );
+      const carried =
+        active.find(
+          (w) =>
+            w.writeId === after &&
+            (!crossings.length ||
+              (w.dependencyId === predecessor.id &&
+                w.dependencyVersion === predecessor.version)),
+        ) ??
+        (crossings.length
+          ? undefined
+          : passed.after
+              .filter((w) => w.writeId === after)
+              .sort((a, b) => b.seconds - a.seconds)[0]);
       const seconds = Math.max(plannedSeconds, carried?.seconds ?? 0);
       const at =
         Math.max(

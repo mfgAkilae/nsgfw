@@ -11292,14 +11292,33 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
   expect(marker(2, closingId)).toBe("1");
   expect(marker(2, openingId)).toBe("1");
   const reads = git.pullRequest.mock.calls.length;
+  const requests = git.mergeWhenAllowed.mock.calls.length;
   await checkRecovery(db, {
     ...recoveryProbe,
     tenantId,
     marker: "Terraform restore test",
   });
+  // Recovery mode opens and merges nothing; the worker only withdraws auto-merge.
+  expect(await jobs.due()).toEqual([{ id: envId, tenant_id: tenantId }]);
+  await jobs.deploy(tenantId, envId);
+  expect(git.pullRequest).toHaveBeenCalledTimes(reads + 1);
+  expect(git.cancelAutoMerge).toHaveBeenCalledWith(
+    expect.objectContaining({ name: "terraform" }),
+    2,
+  );
+  expect(git.mergeWhenAllowed).toHaveBeenCalledTimes(requests);
+  expect(pulls.size).toBe(2);
+  expect(pulls.get(2)?.state).toBe("open");
+  const withdrawals = await sql<{ subject: string; result: string }>`
+    select subject,result from audit_entry where action='withdrawAutoMerge'`.execute(
+    db,
+  );
+  expect(withdrawals.rows).toEqual([
+    { subject: pulls.get(2)?.url, result: "withdrawn" },
+  ]);
   expect(await jobs.due()).toEqual([]);
   await jobs.deploy(tenantId, envId);
-  expect(git.pullRequest).toHaveBeenCalledTimes(reads);
+  expect(git.pullRequest).toHaveBeenCalledTimes(reads + 1);
   expect(fake.writes).toEqual([]);
 }, 20_000);
 
