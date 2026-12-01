@@ -87,6 +87,7 @@ it.runIf(!!process.env.NSGFW_039B_ROOT)(
         "047-asg-membership-drift",
         "048-preview-member-writes",
         "052-terraform-managed-asg",
+        "053-member-barriers",
       ]);
       expect(
         (

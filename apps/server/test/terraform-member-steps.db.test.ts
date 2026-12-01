@@ -844,6 +844,88 @@ it("puts each member step into its own pull request after Azure shows the previo
   ).toEqual([]);
 }, 90000);
 
+it("opens no pull request for a member-step barrier and opens the joins behind it a Settle time after the leaves (#221)", async () => {
+  // The Zone of the network interfaces references both ASGs, so every leave
+  // of blue bounds every join of green: one barrier, not six edges.
+  const own = (blue: string[], green: string[], withBlue: boolean) => ({
+    ...first,
+    base: {
+      ...first.base,
+      addresses: [
+        ...(blue.length ? [object("blue", blue)] : []),
+        object("green", green),
+      ],
+    },
+    nsgs: first.nsgs.map((n) =>
+      n.zoneId === zone.id
+        ? {
+            ...n,
+            inbound: [
+              ...(withBlue
+                ? [rule("blue-metrics", 101, asgId("blue"), 9100)]
+                : []),
+              rule("green-metrics", 102, asgId("green"), 9101),
+              ...n.inbound,
+            ],
+            outbound: [egress, ...n.outbound],
+          }
+        : {
+            ...n,
+            inbound: [
+              ...(withBlue ? [rule("blue-pg", 101, asgId("blue"), 5432)] : []),
+              rule("green-sql", 102, asgId("green"), 1433),
+              ...n.inbound,
+            ],
+          },
+    ),
+  });
+  const azure = await estate();
+  const { deploy } = pipeline(azure);
+  await publish(1, own(["vm-web1", "vm-web2", "vm-app1"], ["vm-web1"], true));
+  await deploy(1, 3);
+  await settledBefore();
+  await publish(2, own([], ["vm-web1", "vm-web2", "vm-app1"], false));
+  await deploy(2, 3);
+  const { rows } = await sql<{
+    id: string;
+    kind: string;
+    status: string;
+    terraform_step: number | null;
+  }>`select id,kind,status,terraform_step from arm_resource_write
+    where environment_id=${envId} and version=2 order by position,id`.execute(
+    db,
+  );
+  const barrier = rows.find((w) => w.kind === "memberBarrier");
+  expect(barrier).toMatchObject({ status: "confirmed", terraform_step: null });
+  const { rows: stages } = await sql<{
+    write_ids: string[];
+    opened_at: Date;
+    succeeded: Date;
+  }>`select s.write_ids,s.opened_at,
+      (select max(w.succeeded_at) from arm_resource_write w where w.environment_id=s.environment_id
+        and w.version=s.version and w.id=any(s.write_ids)) succeeded
+    from terraform_stage s where s.environment_id=${envId} and s.version=2 order by s.position`.execute(
+    db,
+  );
+  expect(stages.map((s) => [...s.write_ids].sort())).toEqual([
+    ["vm-app1", "vm-web1", "vm-web2"].map((n) => "nic1:" + nicId(n)),
+    [
+      "nsg:" + data.managedNsgId.toLowerCase(),
+      "nsg:" + zone.managedNsgId.toLowerCase(),
+    ].sort(),
+    [
+      "asg:" + asgId("blue"),
+      "nic2:" + nicId("vm-app1"),
+      "nic2:" + nicId("vm-web2"),
+    ],
+  ]);
+  expect(
+    (stages[2]?.opened_at.getTime() ?? 0) -
+      (stages[0]?.succeeded.getTime() ?? 0),
+  ).toBeGreaterThanOrEqual(1000);
+  expect((await detail(2)).totalWrites).toBe(rows.length - 1);
+}, 90000);
+
 it("ends a Terraform Deployment whose writes are held for member steps as failed, as an ARM Deployment", async () => {
   const azure = await estate();
   const { pulls, terraform, deploy, step, settle } = pipeline(azure);

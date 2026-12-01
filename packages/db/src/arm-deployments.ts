@@ -34,6 +34,8 @@ import {
 } from "./deployed-arm-checkpoint.js";
 import {
   armWriteWaits,
+  confirmMemberBarriers,
+  memberBarrier,
   onlyPeerWork,
   pendingPeerReplan,
   writeWaitQuery,
@@ -202,7 +204,7 @@ async function checkDeploymentStart(
     end related
       from arm_resource_write w left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
       where w.environment_id=${env} and w.version=${job.version}
-        and w.status='pending' and w.id not like 'overwrite/%' and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
+        and w.status='pending' and w.id not like 'overwrite/%' and w.kind<>${memberBarrier} and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
         -- The first member step checks the Deployed membership of a network interface.
         and not (w.id like 'nic2:%' and exists(select from arm_resource_write first where first.version=w.version and first.id='nic1:'||substr(w.id,6)))
         order by w.position`.execute(db);
@@ -238,7 +240,7 @@ async function checkDeploymentStart(
     const failure =
       typeof decision === "object" && decision ? decision.failure : decision;
     const result =
-      await sql<DeploymentChange>`update arm_deployment set inventory_skipped=array(select id from arm_resource_write where environment_id=${env} and version=${job.version} and status='pending' and id not like 'overwrite/%' and not(lower(resource_id)=any(${writes.map((w) => w.resource_id.toLowerCase())}::text[]))),precheck_due_at=null,prechecked=${failure === null},status=${failure === null ? "running" : "failed"},error=${failure}
+      await sql<DeploymentChange>`update arm_deployment set inventory_skipped=array(select id from arm_resource_write where environment_id=${env} and version=${job.version} and status='pending' and id not like 'overwrite/%' and kind<>${memberBarrier} and not(lower(resource_id)=any(${writes.map((w) => w.resource_id.toLowerCase())}::text[]))),precheck_due_at=null,prechecked=${failure === null},status=${failure === null ? "running" : "failed"},error=${failure}
         where environment_id=${env} and version=${job.version} and status='running' and not exists
         (select from arm_deployment where environment_id=${env} and version>${job.version})
         returning environment_id,version,status,error`.execute(trx);
@@ -347,6 +349,12 @@ async function runWrites(
       (await armWriteWaits(db, tenant, env, step.version, [step.id])).length
     )
       continue;
+    if (step.kind === memberBarrier) {
+      await checkpoint(
+        confirmMemberBarriers(tenant, env, step.version, [step.id]),
+      );
+      continue;
+    }
     const where = sql`version=${step.version} and id=${step.id}`;
     const event = (status: string, error?: string): DeploymentChange => ({
       environment_id: env,
@@ -791,7 +799,7 @@ async function runWrites(
         select s.resource_id,${deployedArmCheckpoint} as checkpoint from deployed_state s
         where s.environment_id=${env} and ${managedDeployedResource}
         union all select resource_id,arm_state from deployed_member where environment_id=${env} and value->'asgs' is distinct from '[]'::jsonb
-        union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed'`.execute(
+        union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed' and kind<>${memberBarrier}`.execute(
         db,
       );
       for (const item of targets) {

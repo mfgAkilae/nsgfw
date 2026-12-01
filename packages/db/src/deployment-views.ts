@@ -1,4 +1,4 @@
-import { writeWaitQuery } from "./arm-write-waits.js";
+import { memberBarrier, writeWaitQuery } from "./arm-write-waits.js";
 import { sql, type Kysely } from "kysely";
 import { atLeast, hasRole, type AccessGrant } from "@nsgfw/model/access";
 import type {
@@ -125,9 +125,10 @@ export async function failedDeploymentsFor(
     order by j.version desc,j.name,j.environment_id`.execute(db)
   ).rows;
 }
+// A member-step barrier is no resource write (issue 221).
 const writeCounts = sql`cross join lateral (
   select count(*)::int as total, (count(*) filter(where w.status='confirmed'))::int as confirmed
-  from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
+  from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version) and w.kind<>${memberBarrier}
 ) counts`;
 
 export async function deploymentOverview(

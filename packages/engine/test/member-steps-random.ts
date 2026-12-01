@@ -4,7 +4,8 @@ import {
   type PlanPolicy,
   type PolicyRow,
 } from "../src/index.js";
-import type { MemberStepInput } from "../src/member-steps.js";
+import type { MemberBoundary, MemberStepInput } from "../src/member-steps.js";
+import { boundaryPairs } from "./member-barriers.js";
 
 // Issue 209: small random member steps for the grouped planner and the
 // planner before issue 209. A seed always gives the same step.
@@ -255,9 +256,18 @@ export function randomMemberStep(seed: number, { wide: anyWide = false } = {}) {
   };
 }
 
-export function outcome(plan: () => unknown) {
+/** A member-step plan with its boundaries as sorted pairs (issue 221), or
+ * its failure. */
+export function outcome(
+  plan: () => {
+    boundaries: readonly MemberBoundary[] | readonly (readonly string[])[];
+  },
+) {
   try {
-    return { value: plan() };
+    const value = plan();
+    return {
+      value: { ...value, boundaries: boundaryPairs(value.boundaries) },
+    };
   } catch (error) {
     const e = error as Error & { reason?: unknown; flows?: unknown };
     return { error: { message: e.message, reason: e.reason, flows: e.flows } };

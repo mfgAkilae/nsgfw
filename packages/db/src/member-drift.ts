@@ -496,7 +496,22 @@ export async function planMemberOverwrite(
       states.wanted,
       states.deployed.asgs ?? [],
     );
-    const dependencies: unknown[] = plan.edges.flatMap((edge) => {
+    // An Overwrite has no barrier rows: a write after a member-step barrier
+    // waits for each write before it (issue 221).
+    const edges = [
+      ...plan.edges,
+      ...plan.barriers.flatMap((barrier) =>
+        barrier.after.includes(write.id)
+          ? barrier.before.map((before) => ({
+              before,
+              after: write.id,
+              wait: barrier.wait,
+              crossings: [],
+            }))
+          : [],
+      ),
+    ];
+    const dependencies: unknown[] = edges.flatMap((edge) => {
       const id = ids.get(edge.before);
       return edge.after === write.id && id
         ? [

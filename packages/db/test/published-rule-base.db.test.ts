@@ -97,6 +97,7 @@ it("rechecks version, current database visibility and transactional changes befo
       "047-asg-membership-drift",
       "048-preview-member-writes",
       "052-terraform-managed-asg",
+      "053-member-barriers",
     ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {

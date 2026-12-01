@@ -119,6 +119,40 @@ export function writeWaitQuery(
     order by w.position,dep.id,dep.version`;
 }
 
+/** The kind of a row that stands for a member-step barrier (issue 221). It
+ * writes nothing to Azure. */
+export const memberBarrier = "memberBarrier";
+
+/** A member-step barrier waits only for writes to succeed. Confirm it as of
+ * the latest of them, so the writes after it wait their Settle time from
+ * there, from settle_from after a worker restart too, as their edges did. */
+export function confirmMemberBarriers(
+  tenant: string,
+  environmentId: string,
+  version: number,
+  ids: readonly string[],
+) {
+  return sql`update arm_resource_write b set status='confirmed',confirmed_at=statement_timestamp(),
+      succeeded_at=coalesce(s.at,statement_timestamp())
+    from (select b.version,b.id,max(success.at) as at,bool_and(dep.id is null or success.at is not null) as done
+      from arm_resource_write b join environment e on e.id=b.environment_id
+      left join lateral jsonb_to_recordset(b.dependencies) dep(id text,version int,"confirmedAt" timestamptz,
+        "peerEnvironment" uuid,"peerResource" text,"peerTarget" jsonb) on true
+      left join lateral (select prior.status,prior.confirmed_at,prior.succeeded_at from arm_resource_write prior where prior.id=dep.id and
+        (case when dep."peerEnvironment" is null then prior.version=coalesce(dep.version,b.version)
+          else prior.environment_id=dep."peerEnvironment" end)
+        order by prior.version desc limit 1) p on true
+      left join peer_write_confirmation proof on proof.environment_id=dep."peerEnvironment"
+        and proof.resource=dep."peerResource" and proof.target_hash=sha256(convert_to(dep."peerTarget"::text,'UTF8'))
+      cross join lateral (select coalesce(dep."confirmedAt",case when dep."peerEnvironment" is not null then proof.confirmed_at
+        when p.status='confirmed' and p.confirmed_at is not null then coalesce(p.succeeded_at,p.confirmed_at) end) as at) success
+      where e.tenant_id=${tenant} and b.environment_id=${environmentId} and b.version=${version}
+        and b.kind=${memberBarrier} and b.status='pending' and b.id=any(${ids}::text[])
+      group by b.version,b.id) s
+    where (b.version,b.id)=(s.version,s.id) and b.environment_id=${environmentId} and s.done
+    returning b.id`;
+}
+
 /** In the scheduler and worker this expression is correlated with Deployment d.
  * A local chain whose root is waiting for a peer also releases the lease. */
 export function onlyPeerWork(tenant: string) {

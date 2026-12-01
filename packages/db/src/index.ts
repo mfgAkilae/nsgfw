@@ -83,6 +83,7 @@ import * as asgAutoAdopt from "./migrations/046-asg-auto-adopt.js";
 import * as membershipDrift from "./migrations/047-asg-membership-drift.js";
 import * as previewMemberWrites from "./migrations/048-preview-member-writes.js";
 import * as terraformManagedAsg from "./migrations/052-terraform-managed-asg.js";
+import * as memberBarriers from "./migrations/053-member-barriers.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
@@ -269,6 +270,7 @@ const migrations = {
   "047-asg-membership-drift": membershipDrift,
   "048-preview-member-writes": previewMemberWrites,
   "052-terraform-managed-asg": terraformManagedAsg,
+  "053-member-barriers": memberBarriers,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -304,6 +306,9 @@ export function openDatabase(
         );
         await connection.executeQuery(
           CompiledQuery.raw("set nsgfw.member_write_reader = '048'"),
+        );
+        await connection.executeQuery(
+          CompiledQuery.raw("set nsgfw.member_barrier_reader = '053'"),
         );
       },
     }),
@@ -350,7 +355,12 @@ export async function hasRequiredSchema(
 export * from "./arm-deployments.js";
 export * from "./policy-preview.js";
 export * from "./deployment-recovery.js";
-export { armWriteWaits, type ArmWriteWait } from "./arm-write-waits.js";
+export {
+  armWriteWaits,
+  confirmMemberBarriers,
+  memberBarrier,
+  type ArmWriteWait,
+} from "./arm-write-waits.js";
 export * from "./adopt-drift.js";
 export * from "./drift-overwrite.js";
 export * from "./terraform-drift.js";

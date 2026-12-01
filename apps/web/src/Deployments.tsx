@@ -38,6 +38,7 @@ const operations = {
   createAsg: "depCreateAsg",
   deleteAsg: "depDeleteAsg",
   updateNic: "depUpdateNic",
+  memberBarrier: "depMemberBarrier",
 } as const;
 
 export function VersionDeploymentBadges({

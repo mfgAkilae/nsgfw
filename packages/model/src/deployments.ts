@@ -78,6 +78,8 @@ const write = z.object({
     "createAsg",
     "deleteAsg",
     "updateNic",
+    // Issue 221: a member-step barrier, written by no ARM request.
+    "memberBarrier",
   ]),
   status: writeStatus,
   error: z.string().nullable(),

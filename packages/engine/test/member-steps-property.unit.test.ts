@@ -3,14 +3,17 @@ import { expect, it } from "vitest";
 import {
   addressUnion,
   planMemberSteps,
+  planWrites,
   type NicMembership,
   type PlanPolicy,
   type PolicyRow,
 } from "../src/index.js";
 import type { MemberStepInput } from "../src/member-steps.js";
+import { writeOutcome, writeStates } from "./member-barriers.js";
 import { memberMove } from "./member-scale.js";
 import { outcome, randomMemberStep } from "./member-steps-random.js";
 import { referencePlanMemberSteps } from "./reference/member-steps.js";
+import { referencePlanWrites } from "./reference/write-plan.js";
 
 // Issue 209: member steps planned by the grouped planner and by the planner
 // before issue 209. The perf project runs many more random steps.
@@ -127,6 +130,10 @@ it("names the first pair above the combination limit when its class comes second
       flows: [{ nics: ["n0", "n1"] }],
     },
   });
+  const { deployed, target, facts } = writeStates(input);
+  expect(writeOutcome(() => planWrites(deployed, target, facts))).toEqual(
+    writeOutcome(() => referencePlanWrites(deployed, target, facts)),
+  );
 });
 
 it("plans past an unreadable address as the planner before issue 209", () => {
@@ -172,3 +179,44 @@ it("plans past an unreadable address as the planner before issue 209", () => {
   expect(failed).toEqual(outcome(() => referencePlanMemberSteps(changed)));
   expect(failed).toHaveProperty("error");
 });
+
+// Issue 221: the write plan with barriers orders random member steps, the
+// tiers and the first-limit case exactly as the write plan before issue 221.
+it("orders random member steps exactly as the write plan before issue 221", () => {
+  const tally = { planned: 0, failed: 0, barriers: 0 };
+  for (let seed = 1; seed <= 120; seed++) {
+    const { deployed, target, facts } = writeStates(
+      randomMemberStep(seed).input,
+    );
+    const plan = writeOutcome(() => {
+      const result = planWrites(deployed, target, facts);
+      tally.barriers += result.barriers.length;
+      return result;
+    });
+    const reference = writeOutcome(() =>
+      referencePlanWrites(deployed, target, facts),
+    );
+    if (!isDeepStrictEqual(plan, reference))
+      expect({ seed, plan }).toEqual({ seed, plan: reference });
+    if ("error" in plan) tally.failed++;
+    else tally.planned++;
+  }
+  expect(tally.planned).toBeGreaterThan(90);
+  expect(tally.failed).toBeGreaterThan(3);
+  expect(tally.barriers).toBeGreaterThan(0);
+}, 60_000);
+
+it.each(["trivial", "realistic", "unorderable", "fallback"] as const)(
+  "orders tiers of interfaces that move between Managed ASGs as before issue 221 (%s)",
+  (rules) => {
+    for (const size of [2, 3, 12, 40]) {
+      const { deployed, target, facts } = memberMove(size, rules);
+      expect(
+        writeOutcome(() => planWrites(deployed, target, facts)),
+        String(size),
+      ).toEqual(
+        writeOutcome(() => referencePlanWrites(deployed, target, facts)),
+      );
+    }
+  },
+);

@@ -38,7 +38,7 @@ export async function withDeploymentLease(
         await sql`select set_config('nsgfw.managed_asg_planner',case when may_read_managed_asg_holds() then '042' else '' end,true)`.execute(
           trx,
         );
-        await sql`select set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true),set_config('nsgfw.member_overwrite','047',true)`.execute(
+        await sql`select set_config('nsgfw.inventory_worker','037',true),set_config('nsgfw.peer_worker','1',true),set_config('nsgfw.recovery_worker','027',true),set_config('nsgfw.handover_worker','031',true),set_config('nsgfw.arm_write_order','020',true),set_config('nsgfw.arm_regional_worker','022a',true),set_config('nsgfw.member_overwrite','047',true),set_config('nsgfw.member_barriers','053',true)`.execute(
           trx,
         );
         if (mode === "Terraform")
