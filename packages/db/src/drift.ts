@@ -1,10 +1,15 @@
 import { storeNetworkRead } from "./network-inventory.js";
 import { pollFacts, type PollFacts } from "./inventory-delta.js";
 import { reconcileInventory } from "./inventory-adopt.js";
-import type { NetworkObservation } from "@nsgfw/model/inventory";
+import { memberEvidenceCandidates } from "./member-adopt.js";
+import type {
+  ArmMemberEvidence,
+  NetworkObservation,
+} from "@nsgfw/model/inventory";
 import { driftFlowPreview } from "./drift-flow-preview.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import { requestOverwrite } from "./drift-overwrite.js";
+import { ruleBaseAsgPairs } from "./external-asg.js";
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
@@ -27,6 +32,24 @@ import {
 } from "./deployed-arm-checkpoint.js";
 import type { Database } from "./index.js";
 import {
+  addressZones,
+  deletedNic,
+  driftZones,
+  memberCheckpoint,
+  memberDriftBaseline,
+  memberOverwriteFlows,
+  memberZones,
+  nicCheckpoint,
+  observedMembers,
+  restorable,
+  touchesPairedAsg,
+  unmarkedAsgDrift,
+  type MemberDrift,
+  type MemberFacts,
+} from "./member-drift.js";
+import { targetMembership } from "@nsgfw/engine";
+import { ruleBaseIntervals, versionEntities } from "./version-values.js";
+import {
   layerTargets,
   saveSecurityLayers,
   type SecurityLayerFacts,
@@ -38,9 +61,12 @@ interface Resource {
   id: string;
   kind: ArmTarget["kind"];
   baseline: DeployedArmCheckpoint | null;
+  member?: MemberFacts | null;
   active: boolean;
   recent: boolean;
 }
+type ObservedMembers = ReturnType<typeof observedMembers>;
+const memberKind = (kind: string) => kind === "asg" || kind === "nic";
 interface Observation {
   resource: Resource;
   differences: DriftDifference[];
@@ -73,6 +99,18 @@ const baseline = sql`${managedDeployedResource} and (
   )
 )`;
 
+// Drift row d still describes the current Deployed state of its resource.
+// A new Managed ASG in the VNet only widens a membership checkpoint.
+const driftCheckpointMatches = sql`((d.kind in ('nsg','subnet') and exists(select from deployed_state s where s.environment_id=d.environment_id
+      and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline}))
+    or (d.kind in ('asg','nic') and ${memberDriftBaseline}-'managed'=d.baseline-'managed'))`;
+const withoutManaged = (checkpoint: unknown) =>
+  checkpoint && typeof checkpoint === "object"
+    ? Object.fromEntries(
+        Object.entries(checkpoint).filter(([name]) => name !== "managed"),
+      )
+    : checkpoint;
+
 export async function dueDriftChecks(db: Db, tenant: string) {
   return (
     await sql<{ id: string; tenant_id: string }>`
@@ -96,6 +134,7 @@ async function zones(db: Db, tenant: string, env?: string) {
   ).rows.map((row) => row.value);
 }
 
+// Kept for the NSG and subnet lookups of the flow preview.
 function resourceZones(current: Zone[]) {
   const byResource = new Map<string, Zone[]>();
   for (const zone of current)
@@ -108,7 +147,35 @@ function resourceZones(current: Zone[]) {
   return byResource;
 }
 
-async function watchList(db: Db, tenant: string, env: string, since: Date) {
+/** The network interfaces the newest Version pins into a Managed ASG. */
+async function pinnedNics(db: Db, tenant: string) {
+  const {
+    rows: [head],
+  } = await sql<{ version: number | null }>`select max(c.number) as version
+    from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}`.execute(
+    db,
+  );
+  if (head?.version == null) return new Set<string>();
+  const addresses = (
+    await versionEntities(db, head.version, await ruleBaseIntervals(db))
+      .where("kind", "=", "address")
+      .where(sql<boolean>`value->>'kind'='managedAsg'`)
+      .execute()
+  ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
+  return new Set(
+    targetMembership(addresses, { subnets: [] }).members.map((m) =>
+      m.nicId.toLowerCase(),
+    ),
+  );
+}
+
+async function watchList(
+  db: Db,
+  tenant: string,
+  env: string,
+  since: Date,
+  inventory?: { members: ObservedMembers; asgs: ReadonlySet<string> },
+) {
   const confirmed = await sql<Resource>`
     with writes as (
       select lower(resource_id) as id, bool_or(status='inflight') as active,
@@ -122,8 +189,53 @@ async function watchList(db: Db, tenant: string, env: string, since: Date) {
     from deployed_state s left join writes w on w.id=lower(s.resource_id)
     where s.environment_id=${env} and ${baseline}
   `.execute(db);
+  // Managed ASGs and memberships the tool confirmed, network interfaces with
+  // open membership Drift, and those the inventory shows in a Managed ASG.
+  // A pending membership Overwrite is in its member steps.
+  const listed = [...(inventory?.members ?? [])];
+  const members = await sql<Resource & { drifted: boolean }>`
+    with writes as (
+      select lower(resource_id) as id, bool_or(status='inflight' or (status='pending' and id like 'overwrite/%')) as active,
+        bool_or(status='uncertain' or retry_started_at>=${since} or confirmed_at>=${since}) as recent
+      from arm_resource_write where environment_id=${env}
+        and (status in ('inflight','uncertain') or (status='pending' and id like 'overwrite/%') or retry_started_at>=${since} or confirmed_at>=${since})
+      group by lower(resource_id)
+    ), rows as (
+      select lower(m.resource_id) id,m.kind,${memberCheckpoint} baseline,m.value member from deployed_member m where m.environment_id=${env}
+      union all select d.resource_id,d.kind,${nicCheckpoint(sql`d.environment_id`, sql`null::jsonb`, sql`d.member->>'vnetId'`)},d.member from resource_drift d
+        where d.environment_id=${env} and d.kind='nic' and not exists(select from deployed_member m
+          where m.environment_id=d.environment_id and m.kind='nic' and lower(m.resource_id)=d.resource_id)
+      union all select x.id,'nic',${nicCheckpoint(sql`${env}::uuid`, sql`null::jsonb`, sql`x.vnet`)},null
+        from unnest(${listed.map(([id]) => id)}::text[],${listed.map(([, entry]) => ("vnetId" in entry.member ? entry.member.vnetId : ""))}::text[]) x(id,vnet)
+        where not exists(select from deployed_member m where m.environment_id=${env} and m.kind='nic' and lower(m.resource_id)=x.id)
+          and not exists(select from resource_drift d where d.environment_id=${env} and d.kind='nic' and d.resource_id=x.id)
+    )
+    select r.id,r.kind,r.baseline,r.member,coalesce(w.active,false) active,coalesce(w.recent,false) recent,
+      exists(select from resource_drift d where d.environment_id=${env} and d.kind=r.kind and d.resource_id=r.id) drifted
+    from rows r left join writes w on w.id=r.id order by r.id
+  `.execute(db);
   const current = await zones(db, tenant, env);
   const resources = new Map(confirmed.rows.map((r) => [r.id, r]));
+  for (const { drifted, ...row } of members.rows) {
+    if (inventory) {
+      const observed = inventory.members.get(row.id);
+      row.member ??= observed?.member ?? null;
+      // The inventory read shows a difference or may show a repair; the GET decides.
+      const deployed =
+        row.baseline?.kind === "nic"
+          ? row.baseline.asgs.map((a) => a.toLowerCase()).sort()
+          : [];
+      if (
+        drifted ||
+        (row.kind === "nic" &&
+          (!isDeepStrictEqual(observed?.asgs ?? [], deployed) ||
+            !!observed?.ipv6.length)) ||
+        (row.kind === "asg" && !inventory.asgs.has(row.id))
+      )
+        row.recent = true;
+    }
+    resources.set(row.id, row);
+  }
   for (const zone of current)
     for (const [kind, raw] of [
       ["subnet", zone.subnetId],
@@ -144,6 +256,8 @@ async function watchList(db: Db, tenant: string, env: string, since: Date) {
 
 export interface DriftReader {
   inventory?(subscriptions: readonly string[]): Promise<NetworkObservation>;
+  /** ARM GETs: what Azure proves about the given members and ASGs. */
+  memberEvidence?(ids: readonly string[]): Promise<ArmMemberEvidence>;
   authorizeMembership(environment: Environment): Promise<void>;
   authorize(environment: Environment): Promise<void>;
   changes(
@@ -209,13 +323,6 @@ async function checkEnvironment(
       time.now.getTime() - 13 * 24 * 60 * 60_000,
     ),
   );
-  const { current: watchedZones, resources } = await watchList(
-    db,
-    tenant,
-    env,
-    since,
-  );
-  const targets = layerTargets(watchedZones, subs);
   let layerFacts: SecurityLayerFacts | undefined;
   const observations: Observation[] = [];
   let membershipVerified = false;
@@ -237,11 +344,40 @@ async function checkEnvironment(
   if (authorized && reader.inventory) {
     try {
       network = await reader.inventory(subs);
-      inventory = pollFacts(network, subs);
+      const evidence = reader.memberEvidence
+        ? await reader.memberEvidence(
+            await memberEvidenceCandidates(db, env, network, subs),
+          )
+        : undefined;
+      inventory = pollFacts(network, subs, evidence);
     } catch {
       /* Incomplete inventory cannot establish resource absence. */
     }
   }
+  const managedAsgs = new Set(
+    (
+      await sql<{
+        id: string;
+      }>`select lower(resource_id) id from deployed_member where environment_id=${env} and kind='asg'`.execute(
+        db,
+      )
+    ).rows.map((r) => r.id),
+  );
+  const memberInventory =
+    network?.externalAsgs && inventory
+      ? {
+          members: observedMembers(network, managedAsgs, env),
+          asgs: new Set(network.externalAsgs.map((a) => a.id.toLowerCase())),
+        }
+      : undefined;
+  const { current: watchedZones, resources } = await watchList(
+    db,
+    tenant,
+    env,
+    since,
+    memberInventory,
+  );
+  const targets = layerTargets(watchedZones, subs);
   if (authorized && time.poll) {
     try {
       changes = await reader.changes(subs, since, time.now);
@@ -313,7 +449,7 @@ async function checkEnvironment(
         trx,
       );
     }
-    const current = await watchList(trx, tenant, env, since);
+    const current = await watchList(trx, tenant, env, since, memberInventory);
     const latestTargets = layerTargets(current.current, subs);
     const currentVnets = new Set(latestTargets.avnm);
     const currentSubnets = new Set(latestTargets.nic);
@@ -328,7 +464,6 @@ async function checkEnvironment(
       },
       layerFacts,
     );
-    const resourceScopes = resourceZones(current.current);
     const prior = await sql<{
       resource_id: string;
       baseline: DeployedArmCheckpoint;
@@ -339,22 +474,41 @@ async function checkEnvironment(
     const priorByResource = new Map(
       prior.rows.map((entry) => [entry.resource_id, entry]),
     );
-    for (const { resource, differences, source, checkedAt } of observations) {
+    let pinned: Set<string> | undefined;
+    for (const observation of observations) {
+      const { resource, source, checkedAt } = observation;
+      let { differences } = observation;
       const { id, kind, baseline: expected } = resource;
       const now = current.resources.get(id);
       if (!now || now.active || !isDeepStrictEqual(now.baseline, expected))
         continue;
       const key = sql`environment_id=${env} and kind=${kind} and resource_id=${id}`;
+      const member = memberKind(kind) ? (now.member ?? null) : null;
       const previous = priorByResource.get(id);
+      // A deleted network interface is Drift only while the newest Version
+      // still pins it; the adoption of member changes resolves that (#123).
+      // Otherwise its row keeps no Managed ASG, like after a last leave.
+      if (kind === "nic" && deletedNic({ differences })) {
+        pinned ??= await pinnedNics(trx, tenant);
+        if (!pinned.has(id)) {
+          differences = [];
+          await sql`update deployed_member set value=jsonb_set(value,'{asgs}','[]'::jsonb),arm_state=jsonb_set(arm_state,'{asgs}','[]'::jsonb),
+            confirmed_at=clock_timestamp() where environment_id=${env} and kind='nic' and lower(resource_id)=${id} and arm_state->'asgs'<>'[]'::jsonb`.execute(
+            trx,
+          );
+        }
+      }
       const changed =
-        !isDeepStrictEqual(previous?.baseline, expected) ||
-        !isDeepStrictEqual(previous?.differences, differences);
+        !isDeepStrictEqual(
+          withoutManaged(previous?.baseline),
+          withoutManaged(expected),
+        ) || !isDeepStrictEqual(previous?.differences, differences);
       if (differences.length)
-        await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source)
-          values(${env},${kind},${id},${JSON.stringify(expected)}::jsonb,${JSON.stringify(differences)}::jsonb,${checkedAt},${checkedAt},${source})
+        await sql`insert into resource_drift(environment_id,kind,resource_id,baseline,differences,detected_at,checked_at,source,member)
+          values(${env},${kind},${id},${JSON.stringify(expected)}::jsonb,${JSON.stringify(differences)}::jsonb,${checkedAt},${checkedAt},${source},${member && JSON.stringify(member)}::jsonb)
           on conflict(environment_id,kind,resource_id) do update set
-            baseline=excluded.baseline,differences=excluded.differences,
-            detected_at=case when resource_drift.baseline=excluded.baseline then resource_drift.detected_at else excluded.detected_at end,
+            baseline=excluded.baseline,differences=excluded.differences,member=excluded.member,
+            detected_at=case when resource_drift.baseline-'managed'=excluded.baseline-'managed' then resource_drift.detected_at else excluded.detected_at end,
             checked_at=excluded.checked_at,source=excluded.source`.execute(trx);
       else if (previous) {
         // Start peer Settle at the matching GET, including repairs outside the Overwrite queue.
@@ -364,6 +518,11 @@ async function checkEnvironment(
           and ${deployedArmCheckpoint}=${JSON.stringify(expected)}::jsonb`.execute(
           trx,
         );
+        if (memberKind(kind))
+          await sql`update deployed_member m set confirmed_at=clock_timestamp() where m.environment_id=${env}
+            and m.kind=${kind} and lower(m.resource_id)=${id} and ${memberCheckpoint}=${JSON.stringify(expected)}::jsonb`.execute(
+            trx,
+          );
       }
       if (
         entry.environment.automaticOverwrite &&
@@ -393,14 +552,19 @@ async function checkEnvironment(
           result: differences.length ? "detected" : "cleared",
           scopes: [
             "environment:" + env,
-            ...zoneScopes(resourceScopes.get(id) ?? []),
+            ...zoneScopes(
+              driftZones(current.current, {
+                environmentId: env,
+                resourceId: id,
+                kind,
+                member,
+              }),
+            ),
           ],
         });
     }
     // Remove observations for confirmed removals or replaced baselines.
-    await sql`delete from resource_drift d where d.environment_id=${env}
-      and not exists (select from deployed_state s where s.environment_id=d.environment_id
-        and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline})`.execute(
+    await sql`delete from resource_drift d where d.environment_id=${env} and not ${driftCheckpointMatches}`.execute(
       trx,
     );
     const stable = isDeepStrictEqual(current.resources, resources);
@@ -427,8 +591,7 @@ async function checkEnvironment(
     });
 }
 
-const activeDrift = sql`exists(select from deployed_state s where s.environment_id=d.environment_id
-      and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline})
+const activeDrift = sql`${driftCheckpointMatches}
       and not exists(select from arm_resource_write w where w.environment_id=d.environment_id
         and lower(w.resource_id)=d.resource_id and w.status='inflight')`;
 
@@ -439,28 +602,76 @@ export async function driftAlertsFor(
 ) {
   if (!hasRole(grants, "approver")) return [];
   const rows = (
-    await sql<{ environmentId: string; resourceId: string }>`
-    select d.environment_id as "environmentId",d.resource_id as "resourceId" from resource_drift d
+    await sql<{
+      environmentId: string;
+      resourceId: string;
+      kind: string;
+      member: MemberFacts | null;
+    }>`
+    select d.environment_id as "environmentId",d.resource_id as "resourceId",d.kind,d.member from resource_drift d
     join environment e on e.id=d.environment_id where e.tenant_id=${tenant} and ${activeDrift}
     order by d.detected_at desc,d.environment_id,d.resource_id`.execute(db)
   ).rows;
   if (!rows.length) return [];
   const nodes = await scopeNodes(db, tenant);
-  const byResource = resourceZones(await zones(db, tenant));
-  return rows.filter(
-    (row) =>
-      hasRole(grants, "approver", [
-        "environment:" + row.environmentId,
-        "instance",
-      ]) ||
-      byResource
-        .get(row.resourceId)
-        ?.some(
-          (z) =>
-            z.environmentId === row.environmentId &&
-            hasRole(grants, "approver", committedZonePath(nodes, z)),
+  const current = await zones(db, tenant);
+  return rows
+    .filter(
+      (row) =>
+        hasRole(grants, "approver", [
+          "environment:" + row.environmentId,
+          "instance",
+        ]) ||
+        driftZones(current, row).some((z) =>
+          hasRole(grants, "approver", committedZonePath(nodes, z)),
         ),
+    )
+    .map(({ environmentId, resourceId }) => ({ environmentId, resourceId }));
+}
+
+/** The flows the Overwrite of a VNet's membership Drift opens or closes. */
+async function memberFlowText(
+  db: Db,
+  tenant: string,
+  env: string,
+  drifts: readonly MemberDrift[],
+) {
+  const {
+    rows: [job],
+  } = await sql<{
+    version: number;
+  }>`select version from arm_deployment where environment_id=${env} order by version desc limit 1`.execute(
+    db,
   );
+  if (!job) return;
+  try {
+    const changes = await memberOverwriteFlows(
+      db,
+      tenant,
+      env,
+      job.version,
+      drifts,
+    );
+    return changes?.map(({ opens, direction, witness: w }) => ({
+      opens,
+      source: w.source,
+      destination: w.destination,
+      flow:
+        direction +
+        " " +
+        w.protocol +
+        " " +
+        w.source +
+        ":" +
+        String(w.sourcePort) +
+        " → " +
+        w.destination +
+        ":" +
+        String(w.destinationPort),
+    }));
+  } catch {
+    return;
+  }
 }
 
 export async function driftReport(
@@ -495,33 +706,148 @@ export async function driftReport(
       visibleEnvironments.has(e.environmentId),
   );
   const rows = (
-    await sql<Omit<DriftReport["resources"][number], "zones">>`
+    await sql<
+      Omit<DriftReport["resources"][number], "zones"> & {
+        member: MemberFacts | null;
+        unmarked: boolean;
+      }
+    >`
     select e.id as "environmentId",e.name as "environmentName",d.resource_id as "resourceId",d.kind,
-      e.deployment_mode as "deploymentMode",to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences
+      e.deployment_mode as "deploymentMode",to_jsonb(d.detected_at)#>>'{}' as "detectedAt",to_jsonb(d.checked_at)#>>'{}' as "checkedAt",d.source,d.differences,d.member,
+      ${unmarkedAsgDrift} unmarked
     from resource_drift d join environment e on e.id=d.environment_id
     where e.tenant_id=${tenant} and ${activeDrift}
     order by d.detected_at desc,d.environment_id,d.resource_id
   `.execute(db)
   ).rows;
-  const resources = rows.flatMap((row) => {
-    const scoped = (byResource.get(row.resourceId) ?? []).filter(
-      (zone) =>
-        zone.environmentId === row.environmentId && visibleZones.has(zone.id),
+  const baselines = new Map(
+    (
+      await sql<{
+        id: string;
+        baseline: MemberDrift["baseline"];
+      }>`select d.environment_id||'|'||d.resource_id id,d.baseline from resource_drift d join environment e on e.id=d.environment_id
+        where e.tenant_id=${tenant} and d.kind='nic' and ${activeDrift}`.execute(
+        db,
+      )
+    ).rows.map((r) => [r.id, r.baseline]),
+  );
+  // A membership Overwrite restores every network interface with membership
+  // Drift in the VNet (ADR 0024), so it needs the editor Role in all their Zones.
+  const groups = new Map<string, MemberDrift[]>();
+  const groupOf = (row: (typeof rows)[number]) =>
+    row.kind === "nic" && row.member?.vnetId
+      ? row.environmentId + "|" + row.member.vnetId.toLowerCase()
+      : null;
+  for (const row of rows) {
+    const group = groupOf(row);
+    const baseline = baselines.get(row.environmentId + "|" + row.resourceId);
+    if (group && baseline)
+      groups.set(group, [...(groups.get(group) ?? []), { ...row, baseline }]);
+  }
+  const editor = (zones: readonly Zone[]) =>
+    zones.length > 0 &&
+    zones.every((z) => hasRole(grants, "editor", committedZonePath(nodes, z)));
+  const paired = rows.some((r) => memberKind(r.kind))
+    ? new Set((await ruleBaseAsgPairs(db)).map((p) => p.asgId))
+    : new Set<string>();
+  const resources = rows.flatMap(({ member, unmarked, ...row }) => {
+    const owners = driftZones(current, { ...row, member });
+    const scoped = owners.filter((zone) => visibleZones.has(zone.id));
+    const group = groupOf({ ...row, member, unmarked });
+    const restored = (group ? (groups.get(group) ?? []) : []).filter(
+      restorable,
     );
-    const owners = (byResource.get(row.resourceId) ?? []).filter(
-      (z) => z.environmentId === row.environmentId,
-    );
+    // A private endpoint member, a deleted network interface and a Managed
+    // ASG adopted in place without marker have no Overwrite (ADR 0006): the
+    // tool cannot write them.
+    const overwritable =
+      !memberKind(row.kind) ||
+      (!(member && "privateEndpoint" in member) &&
+        !(row.kind === "nic" && deletedNic(row)) &&
+        !unmarked);
+    // Someone else marked it before the tool did.
+    const handover =
+      unmarked &&
+      row.differences.some(
+        (d) =>
+          d.field === "tags/nsgfw-managed-by" &&
+          typeof JSON.parse(d.azure) === "string",
+      );
+    // An External ASG object references a Managed ASG the Overwrite writes.
+    const asgPair =
+      paired.size > 0 &&
+      memberKind(row.kind) &&
+      (touchesPairedAsg(row, paired) ||
+        restored.some((m) => touchesPairedAsg(m, paired)));
     const canResolve =
-      owners.length > 0 &&
-      owners.every((z) =>
-        hasRole(grants, "editor", committedZonePath(nodes, z)),
+      overwritable &&
+      !asgPair &&
+      editor(owners) &&
+      restored.every((m) =>
+        editor(memberZones(current, row.environmentId, m.member)),
       );
     return scoped.length || canReadEnvironment(row.environmentId)
-      ? [{ ...row, canResolve, zones: scoped.map((zone) => zone.name) }]
+      ? [
+          {
+            ...row,
+            canResolve,
+            zones: scoped.map((zone) => zone.name),
+            ...(row.kind === "nic" &&
+              deletedNic(row) && { deleted: true as const }),
+            ...(handover && { handover: true as const }),
+            ...(asgPair && { asgPair: true as const }),
+            ...(row.kind === "nic" &&
+              overwritable && {
+                overwrites: restored.map((m) => m.resourceId).sort(),
+              }),
+          },
+        ]
       : [];
   });
+  const flows = new Map<string, Awaited<ReturnType<typeof memberFlowText>>>();
   for (const item of resources) {
     if (
+      item.kind !== "nic" ||
+      !item.canResolve ||
+      !item.overwrites ||
+      unavailable.some((e) => e.environmentId === item.environmentId)
+    )
+      continue;
+    const row = rows.find(
+      (r) =>
+        r.environmentId === item.environmentId &&
+        r.resourceId === item.resourceId,
+    );
+    const group = row && groupOf(row);
+    if (!group) continue;
+    if (!flows.has(group))
+      flows.set(
+        group,
+        await memberFlowText(
+          db,
+          tenant,
+          item.environmentId,
+          groups.get(group) ?? [],
+        ),
+      );
+    const all = flows.get(group);
+    // Scope projection: a flow to a Zone outside the person's view hides the
+    // comparison rather than leaving out a flow.
+    const local = current.filter((z) => z.environmentId === item.environmentId);
+    const hidden = (ip: string) => {
+      const owners = addressZones(local, ip);
+      return owners.length > 0 && !owners.some((z) => visibleZones.has(z.id));
+    };
+    if (
+      all &&
+      (canReadEnvironment(item.environmentId) ||
+        !all.some((f) => hidden(f.source) || hidden(f.destination)))
+    )
+      item.flowPreview = all.map(({ opens, flow }) => ({ opens, flow }));
+  }
+  for (const item of resources) {
+    if (
+      memberKind(item.kind) ||
       !item.canResolve ||
       !canReadEnvironment(item.environmentId) ||
       unavailable.some((e) => e.environmentId === item.environmentId)

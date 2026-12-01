@@ -3,21 +3,29 @@ import {
   terraformMembership,
 } from "./terraform-membership.js";
 import { terraformOverwriteStep } from "./terraform-overwrite.js";
-import { armMatches, type deploymentArm } from "@nsgfw/azure";
+import { armDifferences, armMatches, type deploymentArm } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { renderDataContracts, type RootTarget } from "@nsgfw/contract";
 import { engineVersion, type ManagedNsg, type WriteState } from "@nsgfw/engine";
 import {
   UnverifiableRevision,
   type PullRequest,
+  type RepositoryReader,
   type RepositoryWriter,
 } from "@nsgfw/git";
 import {
   armWriteWaits,
+  auditRestoredHandEdits,
   deployedBaseline,
+  terraformAcceptedDrift,
+  terraformDriftCheckpoints,
+  terraformDriftHash,
   terraformPlanClosesOnly,
+  terraformUnconfirmedEdits,
   type openDatabase,
 } from "@nsgfw/db";
+import { adoptedOnly } from "./deployment-precheck.js";
+import { liveContractEdits } from "./terraform-drift.js";
 import {
   terraformRoot,
   type ArmTarget,
@@ -404,15 +412,71 @@ export async function stageBaselines(
   return baselines;
 }
 
+/** Drift that the Version's Change set adopted or its committer confirmed. */
+function acceptedDrift(
+  id: string,
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+  checkpoints: Awaited<ReturnType<typeof terraformDriftCheckpoints>>,
+  accepted: Awaited<ReturnType<typeof terraformAcceptedDrift>>,
+) {
+  const key = id.toLowerCase();
+  const checkpoint = checkpoints.get(key);
+  if (!checkpoint?.baseline) return false;
+  let differences;
+  try {
+    differences = armDifferences(live, checkpoint.baseline);
+  } catch {
+    return false;
+  }
+  const adopted = accepted.adopted.get(key);
+  if (adopted && adoptedOnly(differences, adopted)) return true;
+  const confirmed = accepted.confirmed.get(key);
+  return (
+    confirmed !== undefined &&
+    confirmed === terraformDriftHash(checkpoint.checkpoint, differences)
+  );
+}
+
 async function precheck(
   db: Db,
   tenant: string,
   env: string,
   settings: TerraformSettings,
+  git: RepositoryReader,
   stage: Stage,
   armReader: ArmReader,
 ) {
   const baselines = await stageBaselines(db, tenant, env, settings, stage);
+  // The base branch can change after the last Drift poll.
+  const edits = await liveContractEdits(
+    db,
+    tenant,
+    env,
+    git,
+    Object.keys(stage.files),
+  );
+  if (!edits)
+    throw new TerraformDrift(
+      "The last comparison of the Data contract files was unavailable. A hand edit cannot be ruled out.",
+    );
+  const unconfirmed = await terraformUnconfirmedEdits(
+    db,
+    env,
+    stage.version,
+    edits,
+  );
+  const [edited] = unconfirmed.automatic ? [] : unconfirmed.paths;
+  if (edited)
+    throw new TerraformDrift(
+      "The Data contract file " +
+        edited +
+        " holds a hand edit that the Commit did not confirm. A new Commit must confirm the hand edit.",
+    );
+  const accepted = await terraformAcceptedDrift(db, env, stage.version);
+  const checkpoints =
+    accepted.adopted.size || accepted.confirmed.size
+      ? await terraformDriftCheckpoints(db, env)
+      : undefined;
   for (const [id, baseline] of baselines) {
     const live = await armReader.get(id).catch(() => {
       throw new TerraformDrift(
@@ -426,8 +490,14 @@ async function precheck(
       throw new TerraformDrift(
         "Terraform Drift pre-check found incomplete provisioning for " + id,
       );
-    if (!armMatches(live, baseline)) throw new TerraformDrift("Drift: " + id);
+    if (
+      !armMatches(live, baseline) &&
+      !(checkpoints && acceptedDrift(id, live, checkpoints, accepted))
+    )
+      throw new TerraformDrift("Drift: " + id);
   }
+  // The hand edits an automatic Version restores without a confirmation.
+  return unconfirmed.automatic ? unconfirmed.paths : [];
 }
 
 async function foreignMerge(
@@ -636,8 +706,16 @@ export async function terraformStep(
       pull = await git.publish(settings, {
         branch,
         recoverOnly: superseded,
-        beforeCreate: () =>
-          precheck(trx, tenant, env, settings, stage, armReader),
+        // The merge gate reads the files again; the opening records the restore.
+        beforeCreate: async () => {
+          await auditRestoredHandEdits(
+            trx,
+            tenant,
+            env,
+            stage.version,
+            await precheck(trx, tenant, env, settings, git, stage, armReader),
+          );
+        },
         title:
           "nsgfw Version " +
           String(active.version) +
@@ -695,7 +773,9 @@ export async function terraformStep(
             settings,
             observed.number,
             expectedHead,
-            () => precheck(trx, tenant, env, settings, stage, armReader),
+            async () => {
+              await precheck(trx, tenant, env, settings, git, stage, armReader);
+            },
           );
       }
     } catch (error) {

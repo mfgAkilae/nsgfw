@@ -5962,15 +5962,28 @@ it.each([
         policy.properties.provisioningState = "Succeeded";
       }
     }
+    // The writes come with the status, so a timeout names what the Deployment waits for.
     await expect
       .poll(
         async () => {
           await run();
-          return (await jobFor(id)).status;
+          const job = await jobFor(id);
+          return {
+            status: job.status,
+            error: job.error,
+            writes: await deployments
+              .selectFrom("arm_resource_write")
+              .select(["id", "status", "error"])
+              .where("environment_id", "=", id)
+              .orderBy("id")
+              .execute(),
+          };
         },
         { timeout: 7000 },
       )
-      .toBe(issue.endsWith("recovery") ? "deployed" : "failed");
+      .toMatchObject({
+        status: issue.endsWith("recovery") ? "deployed" : "failed",
+      });
     if (issue === "final drift" || issue.endsWith("recovery")) {
       expect(fake.writes).toEqual([nsg, subnet]);
       if (issue === "final drift")
@@ -8893,9 +8906,11 @@ it("checks every pinned resource and regional usage through loopback before publ
       detail: "Drift: " + south.subnet,
     });
     expect(blocked.status).toBe(409);
-    const [first, retry] = reads;
+    // The pre-check reads run in parallel; the first request is throttled and
+    // its retry follows the other reads after Retry-After.
+    const [first] = reads;
+    const retry = reads.slice(1).find((read) => read.id === first?.id);
     if (!first || !retry) throw new Error("Missing throttled read or retry.");
-    expect(first.id).toBe(retry.id);
     expect(retry.time - first.time).toBeGreaterThanOrEqual(990);
     expect(new Set(reads.map((r) => r.id))).toEqual(
       new Set([

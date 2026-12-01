@@ -1471,3 +1471,116 @@ it("keeps a pre-migration Session usable and requires fresh sign-in for critical
     ).statusCode,
   ).toBe(428);
 });
+
+it("lets a Version publisher provisioned after migration 049 commit once the migration owner derives its grants", async () => {
+  await grantPublication();
+  // A custom publisher provisioned after the migration holds the Version
+  // grants, but none of the grants 049 derives from them.
+  await sql`revoke insert, delete on drift_adoption, terraform_commit_confirmation from ${identifiers.role}`.execute(
+    owner,
+  );
+  const cookies = await session(513);
+  const change = (url: string, method: "POST" | "PUT", payload: object) =>
+    app.inject({ cookies, url, method, payload, headers: { origin } });
+  const token = async () =>
+    (await app.inject({ url: "/api/change-sets", cookies })).json<{
+      token: string;
+    }>().token;
+  expect(
+    (await change("/api/change-sets", "POST", { token: await token() }))
+      .statusCode,
+  ).toBe(204);
+  const edited = await change("/api/objects/addresses/after-049", "PUT", {
+    token: await token(),
+    verb: "create",
+    object: {
+      id: "after-049",
+      name: "After 049",
+      kind: "cidr",
+      prefix: "198.51.100.0/24",
+    },
+  });
+  expect(edited.statusCode, edited.body).toBe(200);
+  const preview = async () =>
+    (
+      await app.inject({ url: "/api/change-sets/current/preview", cookies })
+    ).json<{
+      setId: string;
+      token: string;
+      revision: number;
+      summary: { status: string } | null;
+    }>();
+  await expect
+    .poll(async () => (await preview()).summary?.status, { timeout: 10000 })
+    .toBe("ready");
+  const { setId, revision, token: editToken } = await preview();
+  const commit = () =>
+    change("/api/versions", "POST", {
+      setId,
+      revision,
+      token: editToken,
+      description: "After 049",
+    });
+  expect((await commit()).statusCode).toBe(500);
+  await sql`select grant_terraform_drift_console_roles()`.execute(owner);
+  const committed = await commit();
+  expect(committed.statusCode, committed.body).toBe(201);
+}, 20000);
+
+it("derives the 049 grants from column grants and from the Overwrite grant of a role that writes ARM resources", async () => {
+  const name = "combined_" + suffix;
+  const combined = sql.id(name);
+  await sql`create role ${combined}`.execute(root);
+  try {
+    await sql`grant select(due_at), insert(due_at), update(due_at) on scheduled_commit to ${combined}`.execute(
+      owner,
+    );
+    await sql`grant select(reason), insert(reason) on scheduled_commit_notice to ${combined}`.execute(
+      owner,
+    );
+    await sql`grant select(resource_id), insert(resource_id) on recovery_difference_decision to ${combined}`.execute(
+      owner,
+    );
+    // 031 gave a role that writes ARM resources no recovery_adopted_field.
+    await sql`grant update on arm_resource_write to ${combined}`.execute(owner);
+    await sql`grant insert(environment_id) on drift_overwrite to ${combined}`.execute(
+      owner,
+    );
+    await sql`select grant_terraform_drift_console_roles()`.execute(owner);
+    const { rows } = await sql<{
+      tbl: string;
+      col: string | null;
+      priv: string;
+      held: boolean;
+    }>`select tbl,col,priv,case when col is null then has_table_privilege(${name},tbl,priv)
+        else has_column_privilege(${name},tbl,col,priv) end as held
+      from (values ('scheduled_commit','terraform_confirmations','SELECT'),
+        ('scheduled_commit','terraform_confirmations','INSERT'),
+        ('scheduled_commit','terraform_confirmations','UPDATE'),
+        ('scheduled_commit_notice','detail','SELECT'),
+        ('scheduled_commit_notice','detail','INSERT'),
+        ('scheduled_commit_notice','detail','UPDATE'),
+        ('recovery_difference_decision','confirmed','SELECT'),
+        ('recovery_difference_decision','confirmed','INSERT'),
+        ('recovery_difference_decision','confirmed','UPDATE'),
+        ('drift_adoption',null,'SELECT'),
+        ('drift_adoption',null,'INSERT'),
+        ('rule_operation',null,'SELECT'),
+        ('object_operation',null,'SELECT')) as needed(tbl,col,priv)`.execute(
+      owner,
+    );
+    expect(rows.filter((row) => !row.held)).toEqual([
+      expect.objectContaining({
+        tbl: "scheduled_commit_notice",
+        col: "detail",
+        priv: "UPDATE",
+      }),
+    ]);
+  } finally {
+    await sql`revoke all on scheduled_commit, scheduled_commit_notice, recovery_difference_decision,
+      arm_resource_write, drift_overwrite, drift_adoption, rule_operation, object_operation from ${combined}`.execute(
+      owner,
+    );
+    await sql`drop role ${combined}`.execute(root);
+  }
+});

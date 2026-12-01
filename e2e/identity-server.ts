@@ -212,6 +212,11 @@ if (versionFixture || policyFixture)
     .updateTable("instance_commit_policy")
     .set({ sharing_enabled: true })
     .execute();
+// Every browser fixture runs a single current replica.
+await db
+  .updateTable("instance_commit_policy")
+  .set({ asg_auto_adopt_enabled: true })
+  .execute();
 const certificateDir = health
   ? await mkdtemp(join(tmpdir(), "nsgfw-health-"))
   : undefined;

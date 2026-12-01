@@ -48,7 +48,7 @@ export async function withDriftRoles(
       );
       await sql`grant insert on audit_entry to ${role}`.execute(db);
       await sql`grant update(delivered) on audit_stdout to ${role}`.execute(db);
-      await sql`grant select(id,environment_id,resource_id,automatic,requested_at,actor_name,version,consumed,scopes),insert(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic,replaces) on drift_overwrite to ${role}`.execute(
+      await sql`grant select(id,environment_id,resource_id,automatic,requested_at,actor_name,version,consumed,scopes),insert(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic,replaces,members) on drift_overwrite to ${role}`.execute(
         db,
       );
     }
@@ -78,6 +78,11 @@ export async function withDriftRoles(
       await sql`grant select(environment_id,version,position,pull,status) on terraform_stage to ${api}`.execute(
         db,
       );
+      // The Deployment history lists Terraform Overwrites beside ARM ones.
+      await sql`grant select on terraform_overwrite to ${api}`.execute(db);
+      // ARM writes accept the exact difference their Version adopted, while
+      // the Version holds the adopted Rule. Migration 049 derives the reads.
+      await sql`select grant_terraform_drift_console_roles()`.execute(db);
     }
     await sql`grant select on nsgfw_instance to ${worker}`.execute(db);
     await sql`grant select,delete on arm_deployment_retry to ${worker}`.execute(

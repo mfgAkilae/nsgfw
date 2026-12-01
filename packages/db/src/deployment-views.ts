@@ -12,6 +12,7 @@ import { lockAccess, sessionGrants, type AccessActor } from "./access.js";
 import { coverageFromGrants } from "./coverage-access.js";
 import type { Database } from "./index.js";
 import { visibleMemberStepFlows } from "./preview-projection.js";
+import { terraformOverwriteSuperseded } from "./terraform-drift.js";
 
 type Db = Kysely<Database>;
 type Key = { environmentId: string; version: number };
@@ -166,6 +167,22 @@ export async function deploymentHistory(
       from drift_overwrite w join envs e on e.id=w.environment_id left join visible_writes step
         on step.environment_id=w.environment_id and step.version=w.version and step.id='overwrite/'||w.id
       where ${resourceVisible}
+      union all
+      -- Repository metadata and rejections stay with Environment readers.
+      select o.environment_id,e.name,o.version,
+        case when not o.consumed then 'queued' when s.status='observed' then 'deployed'
+          when s.status in ('publishing','open','merged') then 'running'
+          when o.error=${terraformOverwriteSuperseded} then 'superseded' else 'failed' end,
+        case when e.whole then o.error end,case when e.whole then o.actor_name else '' end,o.path,o.requested_at,
+        1,case when s.status='observed' then 1 else 0 end,'terraform/'||o.id
+      from terraform_overwrite o join envs e on e.id=o.environment_id left join terraform_stage s
+        on (s.environment_id,s.version,s.position)=(o.environment_id,o.version,o.position)
+      -- Like the Drift view: a Zone reader sees it only when every affected Zone is theirs.
+      where e.whole or (o.scopes @? '$[*] ? (@ starts with "zone:")' and not exists(
+        select from jsonb_array_elements_text(o.scopes) k(key) where k.key like 'zone:%'
+          and not k.key=any(e.scopes) and not exists(select from rule_base_value z
+            where z.kind='zone' and 'zone:'||z.id=k.key and z.value->>'environmentId'=o.environment_id::text
+              and e.scopes && array['vnet:'||lower(z.value->>'vnetId'),'subscription:'||lower(split_part(z.value->>'vnetId','/',3))])))
     ) history order by "committedAt" desc,version desc,"environmentName","environmentId","overwriteId"`.execute(
       db,
     )

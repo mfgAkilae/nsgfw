@@ -18,12 +18,17 @@ export interface RecoveryDifference {
     import("@nsgfw/model/deployments").DriftReport["resources"][number]["flowPreview"]
   >;
   environmentName: string;
+  deploymentMode: "ARM" | "Terraform";
   resourceId: string;
   group: "changed" | "unknown" | "missing";
   revision: string;
   database: ArmBaseline | null;
   azure: Record<string, unknown> | null;
   resolved: boolean;
+  /** Terraform: the admin confirmed that the next apply overwrites it. */
+  confirmed: boolean;
+  /** Every difference of it is in an Adopt Change set or an onboarding. */
+  adopted: boolean;
   present: boolean;
   handoverPending: boolean;
   preparedFields?: string[];
@@ -70,7 +75,8 @@ export async function recoveryDifferences(
       resource_id: string;
       baseline: Parameters<typeof deployedBaseline>[0];
       value: Parameters<typeof deployedBaseline>[1];
-    }>`select resource_id,arm_state baseline,value from deployed_state where environment_id=${e.id} and kind='nsg' and coalesce(value->>'managed','true')<>'false'`.execute(
+    }>`select resource_id,arm_state baseline,value from deployed_state where environment_id=${e.id} and kind='nsg' and coalesce(value->>'managed','true')<>'false'
+      union all select resource_id,arm_state,null from deployed_member where environment_id=${e.id} and kind='asg'`.execute(
       db,
     );
     const {
@@ -97,7 +103,8 @@ export async function recoveryDifferences(
     );
     const { rows: decisions } = await sql<{
       revision: string;
-    }>`select revision from recovery_difference_decision
+      confirmed: boolean;
+    }>`select revision,confirmed from recovery_difference_decision
       where environment_id=${e.id} and recovery_since=(select since from instance_recovery)`.execute(
       db,
     );
@@ -119,6 +126,9 @@ export async function recoveryDifferences(
       db,
     );
     const resolved = new Set(decisions.map((d) => d.revision));
+    const confirmed = new Set(
+      decisions.filter((d) => d.confirmed).map((d) => d.revision),
+    );
     for (const resourceId of new Set([...expected.keys(), ...live.keys()])) {
       const row = expected.get(resourceId);
       const database = row ? deployedBaseline(row.baseline, row.value) : null,
@@ -173,6 +183,17 @@ export async function recoveryDifferences(
             ),
           )
           .map((d) => d.field) ?? [];
+      const adopted =
+        (!!selection &&
+          preparedFields.length === selection.differences.length) ||
+        onboarding.rows.some(
+          (o) =>
+            o.resource === resourceId &&
+            ((group === "unknown" &&
+              o.verb === "onboard" &&
+              o.revision === revision) ||
+              (group === "missing" && o.verb === "remove")),
+        );
       differences.push({
         ...(selection &&
           item?.flowPreview && { flowPreview: item.flowPreview }),
@@ -185,23 +206,55 @@ export async function recoveryDifferences(
         zoneId: zones.rows.find((z) => z.resource === resourceId)?.id ?? null,
         environmentId: e.id,
         environmentName: e.name,
+        deploymentMode: e.deploymentMode,
         resourceId,
         group,
         revision,
         database,
         azure,
-        resolved:
-          resolved.has(revision) ||
-          (!!selection &&
-            preparedFields.length === selection.differences.length) ||
-          onboarding.rows.some(
-            (o) =>
-              o.resource === resourceId &&
-              ((group === "unknown" &&
-                o.verb === "onboard" &&
-                o.revision === revision) ||
-                (group === "missing" && o.verb === "remove")),
-          ),
+        resolved: resolved.has(revision) || adopted,
+        confirmed: confirmed.has(revision),
+        adopted,
+      });
+    }
+    // Membership is a write to a network interface; Recovery shows its Drift
+    // and offers the same member-step Overwrite (ADR 0024).
+    for (const entry of report.resources.filter(
+      (r) => r.environmentId === e.id && r.kind === "nic",
+    )) {
+      const revision = createHash("sha256")
+        .update(JSON.stringify([e.id, entry.resourceId, entry.differences]))
+        .digest("hex");
+      const asgs = (side: "deployed" | "azure") =>
+        entry.differences.flatMap((d) =>
+          d.field.startsWith("applicationSecurityGroups/") &&
+          JSON.parse(d[side]) !== false
+            ? [d.field.slice("applicationSecurityGroups/".length)]
+            : [],
+        );
+      differences.push({
+        environmentId: e.id,
+        environmentName: e.name,
+        // Membership Drift exists only in ARM Environments (ADR 0022).
+        deploymentMode: e.deploymentMode,
+        confirmed: confirmed.has(revision),
+        adopted: false,
+        resourceId: entry.resourceId,
+        revision,
+        group: "changed",
+        database: { kind: "nic", asgs: asgs("deployed"), managed: [] },
+        azure: { applicationSecurityGroups: asgs("azure") },
+        zoneId: null,
+        present: true,
+        handoverPending: !!handover,
+        lostRules: false,
+        lostRuleFields: [],
+        resolved: resolved.has(revision),
+        selection:
+          entry.canResolve &&
+          !report.unavailable.some((r) => r.environmentId === e.id)
+            ? { checkedAt: entry.checkedAt, differences: entry.differences }
+            : null,
       });
     }
     for (const entry of report.resources.filter(
@@ -225,6 +278,7 @@ export async function recoveryDifferences(
       differences.push({
         environmentId: e.id,
         environmentName: e.name,
+        deploymentMode: e.deploymentMode,
         resourceId,
         revision,
         group: "changed",
@@ -237,6 +291,8 @@ export async function recoveryDifferences(
         lostRules: false,
         lostRuleFields: [],
         resolved: resolved.has(revision),
+        confirmed: confirmed.has(revision),
+        adopted: false,
         selection:
           entry.canResolve &&
           !report.unavailable.some((r) => r.environmentId === e.id)

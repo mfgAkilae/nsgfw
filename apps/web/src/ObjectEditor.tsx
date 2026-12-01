@@ -5,6 +5,18 @@ import { useText } from "./Console.js";
 import { writeObject } from "./object-api.js";
 import type { LibraryObject, RuleWorkspace, FieldError } from "./rule-api.js";
 
+const asgErrors = new Set([
+  "asgPrivateEndpoint",
+  "asgIpv6Configuration",
+  "asgIpv6Unverified",
+  "asgTagged",
+  "asgMemberUnsupported",
+  "asgWithoutMembers",
+] as const);
+type AsgError = typeof asgErrors extends Set<infer T> ? T : never;
+const isAsgError = (code: string): code is AsgError =>
+  asgErrors.has(code as AsgError);
+
 const kinds = [
   "ip",
   "cidr",
@@ -94,22 +106,41 @@ export function ObjectEditor({
           usedBy?: { name: string; kind: string }[];
           errors?: FieldError[];
         };
+        const asg = body.errors?.map((e) => e.code).find(isAsgError);
+        const pair = body.errors?.find(
+          (e) => e.code === "asgExternalAndManaged",
+        ) as
+          | (FieldError & { params: { objects?: { name: string }[] } })
+          | undefined;
         setError(
-          body.usedBy?.length === 0
-            ? t("objectReferenced")
-            : body.usedBy
-              ? t("usedBy", {
-                  names: body.usedBy
-                    .map((o) => o.name + " (" + o.kind + ")")
-                    .join(", "),
-                })
-              : t("badField") +
-                " " +
-                (body.errors ?? [])
-                  .map((e) => e.params.path.join("."))
+          pair
+            ? t("asgExternalAndManaged", {
+                objects: (pair.params.objects ?? [])
+                  .map((o) => o.name)
                   .join(", "),
+              })
+            : asg
+              ? t(asg)
+              : body.usedBy?.length === 0
+                ? t("objectReferenced")
+                : body.usedBy
+                  ? t("usedBy", {
+                      names: body.usedBy
+                        .map((o) => o.name + " (" + o.kind + ")")
+                        .join(", "),
+                    })
+                  : t("badField") +
+                    " " +
+                    (body.errors ?? [])
+                      .map((e) => e.params.path.join("."))
+                      .join(", "),
         );
-      } else setError(t(res.status === 409 ? "stale" : "editFailure"));
+      } else if (res.status === 409) {
+        const body = (await res.json().catch(() => ({}))) as {
+          code?: string;
+        };
+        setError(t(body.code === "asgAutoAdoptDisabled" ? body.code : "stale"));
+      } else setError(t("editFailure"));
     } catch {
       setError(t("editFailure"));
     } finally {
@@ -255,6 +286,37 @@ export function ObjectEditor({
             data.externalAsgWarnings?.includes(value.id) && (
               <p role="status">{t("externalAsgIpv6Only")}</p>
             )}
+          {(value.kind === "managedAsg" || value.kind === "externalAsg") && (
+            <>
+              <label className="enabled-check">
+                <input
+                  type="checkbox"
+                  checked={!!value.adoptMemberChanges}
+                  disabled={
+                    data.asgAutoAdopt === false &&
+                    !("adoptMemberChanges" in draft.object)
+                  }
+                  aria-describedby="adopt-member-changes-hint"
+                  onChange={(e) => {
+                    const next = { ...value };
+                    if (e.target.checked) next.adoptMemberChanges = true;
+                    else delete next.adoptMemberChanges;
+                    set(next);
+                  }}
+                />
+                {t("adoptMemberChanges")}
+              </label>
+              <small id="adopt-member-changes-hint">
+                {t(
+                  data.asgAutoAdopt === false
+                    ? "asgAutoAdoptDisabled"
+                    : value.kind === "managedAsg"
+                      ? "adoptMemberChangesManagedHint"
+                      : "adoptMemberChangesHint",
+                )}
+              </small>
+            </>
+          )}
           {value.kind === "vnet" &&
             input("VNet ID", value.vnetId, (vnetId) => {
               set({ ...value, vnetId });

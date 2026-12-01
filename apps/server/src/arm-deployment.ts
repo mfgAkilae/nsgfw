@@ -30,7 +30,7 @@ import {
   type openDatabase,
 } from "@nsgfw/db";
 
-import { deploymentPrecheck } from "./deployment-precheck.js";
+import { adoptedOnly, deploymentPrecheck } from "./deployment-precheck.js";
 type Adapter = Omit<ReturnType<typeof deploymentArm>, "handover">;
 type Resource = Awaited<ReturnType<Adapter["get"]>>;
 function provisioning(live: Resource) {
@@ -182,7 +182,14 @@ async function deliver(
   succeeded: () => Promise<void>,
 ): Promise<WriteResult> {
   try {
-    if (step.overwrite && !isDeepStrictEqual(step.previous, step.target))
+    // A membership Overwrite writes member steps from the reviewed Azure
+    // state; each step expects its own baseline like a Deployment's.
+    const memberStep = step.kind === "updateNic";
+    if (
+      step.overwrite &&
+      !memberStep &&
+      !isDeepStrictEqual(step.previous, step.target)
+    )
       return { status: "superseded" };
     let operationReason: string | undefined;
     let operationFailed = false,
@@ -220,9 +227,14 @@ async function deliver(
     if (step.readOnlyProbe)
       return retry("Previous ARM operation remains unresolved.");
     const matchesReview =
-      step.overwrite && step.target
+      step.overwrite && step.target && !memberStep
         ? isDeepStrictEqual(armDifferences(live, step.target), step.overwrite)
-        : armMatches(live, step.previous);
+        : armMatches(live, step.previous) ||
+          Boolean(
+            step.adopted &&
+            step.previous &&
+            adoptedOnly(armDifferences(live, step.previous), step.adopted),
+          );
     if (!matchesReview)
       return {
         status: "failed",
@@ -545,9 +557,11 @@ export function armDeploymentJobs(
                     resourceId: step.resource_id,
                     environmentId: env,
                     region: step.region,
-                    kind: step.overwrite.some((d) => d.field === "resource")
-                      ? "createNsg"
-                      : step.kind,
+                    kind:
+                      step.kind === "updateNsg" &&
+                      step.overwrite.some((d) => d.field === "resource")
+                        ? "createNsg"
+                        : step.kind,
                     previous: step.previous,
                     target: step.target,
                     reviewedDrift: step.overwrite,

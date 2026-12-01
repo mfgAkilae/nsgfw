@@ -1,9 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { sql, type Kysely } from "kysely";
 import type { RuleBase, Workload, Zone } from "@nsgfw/model";
-import type { NetworkObservation } from "@nsgfw/model/inventory";
+import type {
+  NetworkObservation,
+  ObservedExternalAsg,
+} from "@nsgfw/model/inventory";
 import type { Database } from "./index.js";
 import type { CoverageAccess } from "./coverage-access.js";
+import { asgAutoAdoptEnabled } from "./member-adopt.js";
 
 type Base = Pick<RuleBase, "addresses" | "zones">;
 const key = (value: string) => value.toLowerCase();
@@ -29,20 +33,36 @@ export async function readManagedAsgWriterScopes(
   return rows.map((row) => row.id + "|" + row.scope.toLowerCase());
 }
 
-export function readableWorkload(
-  w: Workload,
-  zones: readonly Zone[],
-  access: CoverageAccess,
-) {
-  return (
-    access.instance ||
-    w.addresses.every((c) => {
-      const zone = zones.find((z) => key(z.subnetId) === key(c.subnetId));
-      return access.canReadZone(
-        zone ?? { id: "", environmentId: w.environmentId, vnetId: w.vnetId },
-      );
-    })
-  );
+/** Whether the access reads every address of a workload. Each call indexes
+ * the Zones as they are then. */
+export function workloadReader(zones: readonly Zone[], access: CoverageAccess) {
+  let bySubnet: Map<string, Zone> | undefined;
+  return (w: Workload) => {
+    if (access.instance) return true;
+    if (!bySubnet) {
+      bySubnet = new Map();
+      for (const z of zones)
+        if (!bySubnet.has(key(z.subnetId))) bySubnet.set(key(z.subnetId), z);
+    }
+    const index = bySubnet;
+    return w.addresses.every((c) =>
+      access.canReadZone(
+        index.get(key(c.subnetId)) ?? {
+          id: "",
+          environmentId: w.environmentId,
+          vnetId: w.vnetId,
+        },
+      ),
+    );
+  };
+}
+
+export interface CatalogEnvironment {
+  id: string;
+  asg_pattern: string;
+  resource_group_pattern: string;
+  snapshot: NetworkObservation;
+  subscriptions: string[];
 }
 
 export async function workloadCatalog(
@@ -50,13 +70,7 @@ export async function workloadCatalog(
   tenant: string,
   zones: readonly Zone[],
 ) {
-  const { rows } = await sql<{
-    id: string;
-    asg_pattern: string;
-    resource_group_pattern: string;
-    snapshot: NetworkObservation;
-    subscriptions: string[];
-  }>`
+  const { rows } = await sql<CatalogEnvironment>`
     select e.id,e.asg_pattern,e.resource_group_pattern,n.snapshot,
       array(select resource from environment_member where environment_id=e.id) as subscriptions
     from environment e join network_observation n on n.environment_id=e.id
@@ -65,16 +79,46 @@ export async function workloadCatalog(
       and n.snapshot->>'workloadCatalogComplete'='true' order by e.id`.execute(
     db,
   );
+  return catalogOf(rows, zones);
+}
+
+/** The workload catalog of the observed Environments, in Environment order. */
+export function catalogOf(
+  rows: readonly CatalogEnvironment[],
+  zones: readonly Zone[],
+) {
+  const zonesBySubnet = new Map<string, { index: number; name: string }[]>();
+  zones.forEach((z, index) => {
+    const zone = { index, name: z.name };
+    const matched = zonesBySubnet.get(key(z.subnetId));
+    if (matched) matched.push(zone);
+    else zonesBySubnet.set(key(z.subnetId), [zone]);
+  });
   const candidates = new Map<string, Candidate>();
   const occupied = new Set<string>();
+  // An observation made before the reader recorded dual-stack members
+  // cannot show that an ASG has none.
+  const asgs = new Map<
+    string,
+    ObservedExternalAsg & { dualStackMemberIds?: string[] }
+  >();
   for (const row of rows) {
     const network = row.snapshot;
-    for (const asg of network.externalAsgs ?? []) occupied.add(key(asg.id));
+    const subscriptions = new Set(row.subscriptions);
+    for (const asg of network.externalAsgs ?? []) {
+      occupied.add(key(asg.id));
+      if (subscriptions.has(scope(asg.id)))
+        asgs.set(key(asg.id), {
+          ...asg,
+          ...(network.dualStackAsgMembers && {
+            dualStackMemberIds: network.dualStackAsgMembers[asg.id] ?? [],
+          }),
+        });
+    }
     const memberCounts = new Map<string, number>();
     for (const group of network.externalAsgs ?? [])
       for (const m of group.members)
         memberCounts.set(key(m.id), (memberCounts.get(key(m.id)) ?? 0) + 1);
-    const subscriptions = new Set(row.subscriptions);
     const nics = new Map(network.networkInterfaces.map((n) => [key(n.id), n]));
     const endpointNics = new Set(
       network.privateEndpoints.flatMap((e) => e.networkInterfaceIds.map(key)),
@@ -140,8 +184,12 @@ export async function workloadCatalog(
         workload,
         namePattern: expand(row.asg_pattern),
         groupId: scope(vnet.id) + "/resourceGroups/" + group,
-        zones: zones
-          .filter((z) => addresses.some((c) => c.subnetId === key(z.subnetId)))
+        zones: [
+          ...new Set(
+            addresses.flatMap((c) => zonesBySubnet.get(c.subnetId) ?? []),
+          ),
+        ]
+          .sort((a, b) => a.index - b.index)
           .map((z) => z.name),
       });
     }
@@ -165,7 +213,7 @@ export async function workloadCatalog(
         );
     }
   }
-  return { candidates, occupied };
+  return { candidates, occupied, asgs };
 }
 
 // Resolve only identifiers from the request. Retained members keep their reviewed pins.
@@ -180,8 +228,17 @@ export async function bindWorkloads(
 ) {
   const old = base.addresses.find((o) => o.id === id);
   const previous = old?.kind === "managedAsg" ? old.workloads : [];
-  if (previous.some((w) => !readableWorkload(w, base.zones, access)))
+  if (!previous.every(workloadReader(base.zones, access)))
     return { status: 403 } as const;
+  const switching =
+    !!input &&
+    typeof input === "object" &&
+    (("adoptMemberChanges" in input &&
+      input.adoptMemberChanges !== undefined &&
+      !(old && "adoptMemberChanges" in old && old.adoptMemberChanges)) ||
+      ("adoptAsgId" in input && input.adoptAsgId !== undefined));
+  if (switching && !(await asgAutoAdoptEnabled(db)))
+    return { status: 409, body: { code: "asgAutoAdoptDisabled" } } as const;
   if (
     !input ||
     typeof input !== "object" ||
@@ -231,6 +288,13 @@ export async function bindWorkloads(
       w.managedAsgId ? [[key(w.vnetId), w.managedAsgId] as const] : [],
     ),
   );
+  // Only a reviewed pin marks an ASG as adopted in place. A member that
+  // joins it later carries the mark too.
+  const adoptedInPlace = new Set(
+    [...retained.values()].flatMap((w) =>
+      w.managedAsgId && w.adoptedInPlace ? [key(w.managedAsgId)] : [],
+    ),
+  );
   const used = new Set(
     base.addresses.flatMap((o) =>
       o.kind === "managedAsg" && o.id !== id
@@ -242,9 +306,54 @@ export async function bindWorkloads(
   );
   let catalog: Awaited<ReturnType<typeof workloadCatalog>> | undefined;
   const selected = new Map<string, Workload>();
+  const { adoptAsgId, ...value } = input as typeof input & {
+    adoptAsgId?: unknown;
+  };
+  if (adoptAsgId !== undefined) {
+    const refused = (code: string) =>
+      ({
+        status: 422,
+        body: { errors: [{ code, params: { path: ["adoptAsgId"] } }] },
+      }) as const;
+    if (typeof adoptAsgId !== "string") return refused("invalidField");
+    const asgId = key(adoptAsgId);
+    catalog ??= await workloadCatalog(db, tenant, base.zones);
+    const asg = catalog.asgs.get(asgId);
+    if (!asg) return refused("unknownReference");
+    // ADR 0006: the tool could never take a private endpoint or an IPv6 IP
+    // configuration out again. A tagged ASG needs a Handover first.
+    if (asg.owner !== undefined) return refused("asgTagged");
+    if (asg.members.some((m) => m.privateEndpoint))
+      return refused("asgPrivateEndpoint");
+    if (!asg.dualStackMemberIds) return refused("asgIpv6Unverified");
+    if (asg.ipv6OnlyMemberIds.length || asg.dualStackMemberIds.length)
+      return refused("asgIpv6Configuration");
+    if (!asg.members.length) return refused("asgWithoutMembers");
+    if (used.has(asgId)) return invalid;
+    for (const member of asg.members) {
+      const candidate = catalog.candidates.get(key(member.id));
+      if (candidate?.workload.kind !== "nic")
+        return refused("asgMemberUnsupported");
+      const { existingIpv4Asgs, ...w } = candidate.workload;
+      if (groups.has(w.vnetId) && groups.get(w.vnetId) !== asgId)
+        return invalid;
+      groups.set(w.vnetId, asgId);
+      // The ASG being adopted is one of the ASGs the interface already holds.
+      const others = (existingIpv4Asgs ?? 1) - 1;
+      selected.set(w.id, {
+        ...w,
+        ...(others > 0 && { existingIpv4Asgs: others }),
+        managedAsgId: asgId,
+        adoptedInPlace: true,
+      });
+    }
+    adoptedInPlace.add(asgId);
+  }
+  const adopted = new Set(selected.keys());
   for (const item of input.workloads) {
     const memberId =
       typeof item === "string" ? item : (item as { id?: unknown } | null)?.id;
+    if (typeof memberId === "string" && adopted.has(key(memberId))) continue;
     if (typeof memberId !== "string" || selected.has(key(memberId)))
       return invalid;
     const pinned = retained.get(key(memberId));
@@ -279,7 +388,19 @@ export async function bindWorkloads(
         return invalid;
       groups.set(w.vnetId, managedAsgId);
     }
-    selected.set(w.id, w.kind === "nic" ? { ...w, managedAsgId } : w);
+    selected.set(
+      w.id,
+      w.kind === "nic"
+        ? {
+            ...w,
+            managedAsgId,
+            ...(managedAsgId &&
+              adoptedInPlace.has(key(managedAsgId)) && {
+                adoptedInPlace: true as const,
+              }),
+          }
+        : w,
+    );
   }
   const groupOfVnet = new Map<string, string>();
   for (const w of selected.values()) {
@@ -292,7 +413,7 @@ export async function bindWorkloads(
   }
   return {
     value: {
-      ...input,
+      ...value,
       workloads: [...selected.values()].sort((a, b) =>
         a.id.localeCompare(b.id),
       ),

@@ -8,13 +8,15 @@ import {
   type InventoryVnet,
 } from "@nsgfw/engine";
 import type {
+  ArmMemberEvidence,
   NetworkObservation,
   ObservedExternalAsg,
 } from "@nsgfw/model/inventory";
-import type { Zone } from "@nsgfw/model";
+import type { Workload, Zone } from "@nsgfw/model";
 
 export const inventoryActor = "tool:inventory-adopt";
 
+type MemberAddresses = Workload["addresses"];
 export type Fact =
   | { kind: "externalAsg"; id: string; value: ObservedExternalAsg | null }
   | { kind: "vnet"; id: string; value: InventoryVnet | null }
@@ -24,9 +26,17 @@ export type Fact =
       value: InventorySubnet | null;
       gateway: boolean;
       endpoint: boolean;
+    }
+  /** An ASG object member as Azure holds it now; null when it was deleted. */
+  | {
+      kind: "member";
+      id: string;
+      value: { addresses: MemberAddresses } | null;
     };
 export type InventoryProposal = {
   closesOnly?: true;
+  /** Only automatic Adopt cases of ADR 0006, committed without Approval. */
+  automatic?: true;
   validationFindings?: readonly Finding[];
   environment: string;
   facts: Fact[];
@@ -35,6 +45,14 @@ export type InventoryProposal = {
 export type PollFacts = {
   networkInterfaces: NetworkObservation["networkInterfaces"];
   privateEndpoints: NetworkObservation["privateEndpoints"];
+  workloadCatalogComplete?: true;
+  /** Members ARM answered as not found. Only these count as deleted. */
+  deletedMembers?: string[];
+  /** ASGs ARM answered as not found. */
+  deletedAsgs?: string[];
+  /** By network interface ARM returned, the ASGs on its IPv4 IP
+   * configurations. */
+  memberAsgs?: Record<string, string[]>;
   asgCatalogComplete?: true;
   // Pre-catalog publishers consume Import prefix evidence from this array.
   externalAsgs: { id: string; addresses: string[] }[];
@@ -50,6 +68,7 @@ const subscription = (id: string) => key(id).split("/")[2] ?? "";
 export function pollFacts(
   network: NetworkObservation,
   members: readonly string[],
+  evidence: ArmMemberEvidence = { deleted: [], ipv4Asgs: {} },
 ): PollFacts {
   const endpoint = new Set(network.privateEndpointSubnetIds.map(key));
   const vnetBySubnet = new Map(
@@ -151,6 +170,19 @@ export function pollFacts(
     )
   )
     throw new Error("Network resource outside observed subscriptions");
+  const proven = sorted(
+    evidence.deleted
+      .map(key)
+      .filter((id) => allowed.includes(subscription(id))),
+  );
+  const isAsg = (id: string) =>
+    id.includes("/providers/microsoft.network/applicationsecuritygroups/");
+  const memberAsgs = Object.fromEntries(
+    Object.entries(evidence.ipv4Asgs)
+      .map(([id, asgs]) => [key(id), sorted(asgs.map(key))] as const)
+      .filter(([id]) => allowed.includes(subscription(id)))
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
   const importPrefixes = new Map<string, string[]>();
   for (const nsg of [
     ...(network.nsgs ?? []),
@@ -164,6 +196,12 @@ export function pollFacts(
   return {
     networkInterfaces: network.networkInterfaces,
     privateEndpoints: network.privateEndpoints,
+    ...(network.workloadCatalogComplete && { workloadCatalogComplete: true }),
+    ...(proven.some((id) => !isAsg(id)) && {
+      deletedMembers: proven.filter((id) => !isAsg(id)),
+    }),
+    ...(proven.some(isAsg) && { deletedAsgs: proven.filter(isAsg) }),
+    ...(Object.keys(memberAsgs).length && { memberAsgs }),
     externalAsgs: [...importPrefixes].map(([id, addresses]) => ({
       id,
       addresses,
@@ -181,8 +219,9 @@ export function pollFacts(
 export function applyFacts(
   inventory: PlacementInventory,
   zones: readonly Zone[],
-  facts: readonly Fact[],
+  all: readonly Fact[],
 ): PlacementInventory {
+  const facts = all.filter((f) => f.kind !== "member");
   if (!facts.length) return inventory;
   const subnets = new Map(
     (

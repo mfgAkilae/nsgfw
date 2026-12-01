@@ -19,6 +19,26 @@ function valueText(value: string) {
   return JSON.stringify(JSON.parse(value), null, 2);
 }
 
+const refusals = {
+  vnetNsgBusy: "driftOverwriteVnetNsgBusy",
+  vnetMemberBusy: "driftOverwriteVnetMemberBusy",
+  workerUpgrade: "driftOverwriteWorkerUpgrade",
+  asgObjectPair: "driftOverwriteAsgPair",
+} as const;
+
+async function overwriteFailure(response: Response) {
+  if (response.status === 409) {
+    try {
+      const { reason } = (await response.json()) as { reason?: unknown };
+      if (typeof reason === "string" && reason in refusals)
+        return refusals[reason as keyof typeof refusals];
+    } catch {
+      // A 409 without a reason keeps the general message.
+    }
+  }
+  return "driftOverwriteFailure" as const;
+}
+
 export function Drift({
   overwriteOnly = false,
   report,
@@ -34,7 +54,13 @@ export function Drift({
   const [selected, select] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<
-    "driftAdoptFailure" | "driftOverwriteFailure" | null
+    | "driftAdoptFailure"
+    | "driftOverwriteFailure"
+    | "driftOverwriteVnetNsgBusy"
+    | "driftOverwriteVnetMemberBusy"
+    | "driftOverwriteWorkerUpgrade"
+    | "driftOverwriteAsgPair"
+    | null
   >(null);
   const [queued, setQueued] = useState("");
   const [terraformDialog, setTerraformDialog] = useState<string | null>(null);
@@ -51,8 +77,19 @@ export function Drift({
           { resource: item.resourceId },
         ) +
           "\n" +
+          (item.overwrites && item.overwrites.length > 1
+            ? t("driftOverwriteMembers") +
+              "\n" +
+              item.overwrites.join("\n") +
+              "\n"
+            : "") +
           driftFlowText(item.flowPreview, t) +
           "\n" +
+          (item.differences.some((d) =>
+            d.field.startsWith("ipv6ApplicationSecurityGroups/"),
+          )
+            ? t("driftIpv6Leave") + "\n"
+            : "") +
           item.differences
             .map((d) => d.field + ": " + d.azure + " → " + d.deployed)
             .join("\n"),
@@ -74,7 +111,7 @@ export function Drift({
         }),
       });
       if (response.ok) setQueued(confirmationKey(item));
-      else setError("driftOverwriteFailure");
+      else setError(await overwriteFailure(response));
     } catch {
       setError("driftOverwriteFailure");
     } finally {
@@ -114,7 +151,7 @@ export function Drift({
     filtered?.find((row) => resourceKey(row) === selected) ?? filtered?.[0];
   const roots = openTerraformRoots(report, environment);
   const activeRoot = active && terraformRootOf(report, active);
-  // Terraform Drift resolves through the root module, which a Zone reader may not see.
+  // Terraform Overwrite goes through the root module, which a Zone reader may not see.
   const terraform = active?.deploymentMode === "Terraform";
 
   return (
@@ -204,6 +241,11 @@ export function Drift({
             {queued === confirmationKey(active) && (
               <p role="status">{t("driftQueued")}</p>
             )}
+            {active.deleted && <p role="status">{t("driftNicDeleted")}</p>}
+            {active.handover && <p role="status">{t("driftAsgHandover")}</p>}
+            {active.asgPair && (
+              <p role="status">{t("driftOverwriteAsgPair")}</p>
+            )}
             {error && <p role="alert">{t(error)}</p>}
             <div className="version-table">
               <table>
@@ -225,7 +267,6 @@ export function Drift({
                         <pre>{valueText(change.azure)}</pre>
                         {!overwriteOnly &&
                           active.canResolve &&
-                          !terraform &&
                           change.field.startsWith("securityRules/") && (
                             <button
                               type="button"
