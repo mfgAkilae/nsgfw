@@ -249,7 +249,7 @@ it("stores an address list that rows of several NSGs repeat once, matches the un
     ) as unknown,
   );
 
-  // A Zone editor of x alone sees the list of x and none of crew's IPs.
+  // A Zone editor of x alone sees fleet's IPs and none of crew's.
   const group = randomUUID();
   await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by)
     values(${tenantId},${"zone:x"},'group',${group},'editor','test')`.execute(
@@ -259,8 +259,13 @@ it("stores an address list that rows of several NSGs repeat once, matches the un
     where tenant_id=${tenantId} and object_id=${ownerId}`.execute(db);
   const limited = await ready(owner, draft);
   expect(sources(limited)).toEqual({ x: [fleet] });
-  // Neither crew's list nor an empty place for it.
-  expect(limited.preview.addressLists).toEqual([fleet]);
+  // x names fleet once, so fleet stays in its row: whether y shares the list
+  // stays hidden, and there is no place for crew's list either.
+  expect(limited.preview).not.toHaveProperty("addressLists");
+  for (const n of limited.preview.nsgs)
+    for (const c of n.rules)
+      if ("after" in c && c.after.direction === "inbound")
+        expect(c.after.rule.source).toEqual(fleet);
   expect(JSON.stringify(limited)).not.toContain('"' + crewIp(0) + '"');
 }, 60000);
 

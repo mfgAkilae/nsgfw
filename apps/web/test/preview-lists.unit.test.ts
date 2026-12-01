@@ -11,3 +11,8 @@ it("shows a Preview row's addresses from its row or from the list the Preview st
   // A Preview stored before issue 238 has no lists.
   expect(previewAddresses(["10.0.0.4"], undefined)).toEqual(["10.0.0.4"]);
 });
+
+it("reports a row that names a list the Preview does not hold instead of showing no addresses", () => {
+  expect(previewAddresses({ list: 2 }, [[], ["10.0.0.10"]])).toBeUndefined();
+  expect(previewAddresses({ list: 0 }, undefined)).toBeUndefined();
+});

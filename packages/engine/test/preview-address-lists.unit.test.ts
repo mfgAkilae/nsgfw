@@ -249,7 +249,92 @@ it("keeps only the address lists that visible NSG rows reference and numbers the
     addressLists: [blueBefore(40)],
   });
   expect(visibleAddressLists(lists, [])).toEqual({ nsgs: [] });
-  expect(visibleAddressLists(undefined, nsgs)).toEqual({ nsgs });
+  expect(() => visibleAddressLists(undefined, nsgs)).toThrow(
+    "Missing Preview address list 1",
+  );
+  expect(() => visibleAddressLists([["a"]], nsgs)).toThrow(
+    "Missing Preview address list 1",
+  );
+});
+
+it("puts a list that the visible rows name once back into its row, whatever hidden NSGs hold", () => {
+  const { preview } = moveScenario(40, 3);
+  const artifact = ready(preview);
+  const other = Array.from({ length: 40 }, (_, i) => "10.9.0." + String(i));
+  const lists = [blueBefore(40), other];
+  const [x, y, z] = artifact.preview.nsgs.map((n, i) => ({
+    ...n,
+    rules: n.rules.map((c) =>
+      c.kind === "changed"
+        ? {
+            ...c,
+            before: {
+              ...c.before,
+              rule: { ...c.before.rule, source: { list: i === 2 ? 1 : 0 } },
+            },
+            after:
+              i === 1
+                ? c.after
+                : {
+                    ...c.after,
+                    rule: { ...c.after.rule, source: { list: 1 } },
+                  },
+          }
+        : c,
+    ),
+  }));
+  if (!x || !y || !z) throw Error("Missing NSG");
+  // List 0 is in x and y, list 1 in x and z; x alone names each once.
+  const inline = x.rules.map((c) =>
+    c.kind === "changed"
+      ? {
+          ...c,
+          before: {
+            ...c.before,
+            rule: { ...c.before.rule, source: blueBefore(40) },
+          },
+          after: { ...c.after, rule: { ...c.after.rule, source: other } },
+        }
+      : c,
+  );
+  expect(visibleAddressLists(lists, [x])).toEqual({
+    nsgs: [{ ...x, rules: inline }],
+  });
+  expect(visibleAddressLists(lists, [x, y, z])).toEqual({
+    nsgs: [x, y, z],
+    addressLists: lists,
+  });
+});
+
+it("refuses a stored Preview whose rows name a list it does not hold", () => {
+  const { preview } = moveScenario(40, 3);
+  const artifact = ready(preview);
+  const { addressLists, ...rest } = artifact.preview;
+  expect(addressLists).toHaveLength(1);
+  expect(() => storedPreview(rest)).toThrow("Missing Preview address list 0");
+  const [first, ...others] = artifact.preview.nsgs;
+  if (!first) throw Error("Missing NSG");
+  const orphan = {
+    ...artifact.preview,
+    nsgs: [
+      {
+        ...first,
+        rules: first.rules.map((c) =>
+          c.kind === "changed"
+            ? {
+                ...c,
+                before: {
+                  ...c.before,
+                  rule: { ...c.before.rule, source: { list: 1 } },
+                },
+              }
+            : c,
+        ),
+      },
+      ...others,
+    ],
+  };
+  expect(() => storedPreview(orphan)).toThrow("Missing Preview address list 1");
 });
 
 it("turns a stored Preview from before issue 238 into the stored form and keeps the stored form", () => {

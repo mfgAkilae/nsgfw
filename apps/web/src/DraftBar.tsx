@@ -102,16 +102,22 @@ function Blocker({
     </div>
   );
 }
-function ruleLine(
-  rule: PreviewRow,
-  lists: readonly (readonly string[])[] | undefined,
-) {
+function RuleLine({
+  rule,
+  lists,
+}: {
+  rule: PreviewRow;
+  lists: readonly (readonly string[])[] | undefined;
+}) {
+  const t = useText();
+  const source = previewAddresses(rule.source, lists),
+    destination = previewAddresses(rule.destination, lists);
+  if (!source || !destination)
+    return <span role="alert">{t("previewListMissing")}</span>;
   return [
     rule.priority,
     rule.access,
-    previewAddresses(rule.source, lists).join(", ") +
-      " → " +
-      previewAddresses(rule.destination, lists).join(", "),
+    source.join(", ") + " → " + destination.join(", "),
     rule.protocol,
     formatPorts(rule.destinationPorts),
   ].join(" · ");
@@ -559,19 +565,19 @@ export function Review({
                           {"before" in change && (
                             <div>
                               {t("previewBefore")} ·{" "}
-                              {ruleLine(
-                                change.before.rule,
-                                artifact.preview.addressLists,
-                              )}
+                              <RuleLine
+                                rule={change.before.rule}
+                                lists={artifact.preview.addressLists}
+                              />
                             </div>
                           )}
                           {"after" in change && (
                             <div>
                               {t("previewAfter")} ·{" "}
-                              {ruleLine(
-                                change.after.rule,
-                                artifact.preview.addressLists,
-                              )}
+                              <RuleLine
+                                rule={change.after.rule}
+                                lists={artifact.preview.addressLists}
+                              />
                             </div>
                           )}
                         </li>

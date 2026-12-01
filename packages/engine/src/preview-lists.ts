@@ -42,6 +42,15 @@ export type StoredPreview<P extends TranslatedPreview> = Omit<P, "nsgs"> & {
 // Below this length a list costs about as much as its reference.
 const sharedMinimum = 32;
 
+function ruleRows(nsgs: readonly NsgChange<RuleChange | PreviewRuleChange>[]) {
+  return nsgs.flatMap((n) =>
+    n.rules.flatMap((c) => [
+      ...("before" in c ? [c.before.rule] : []),
+      ...("after" in c ? [c.after.rule] : []),
+    ]),
+  );
+}
+
 function mapRows<A, B>(
   change: { kind: string; before?: A; after?: A },
   f: (side: A) => B,
@@ -61,14 +70,8 @@ function mapRows<A, B>(
 export function storedPreview<P extends TranslatedPreview>(
   preview: P,
 ): StoredPreview<P> {
-  const rows = preview.nsgs.flatMap((n) =>
-    n.rules.flatMap((c) => [
-      ...("before" in c ? [c.before.rule] : []),
-      ...("after" in c ? [c.after.rule] : []),
-    ]),
-  );
   const counts = new Map<string, number>();
-  for (const row of rows)
+  for (const row of ruleRows(preview.nsgs))
     for (const list of [row.source, row.destination])
       if (!("list" in list) && list.length >= sharedMinimum) {
         const key = JSON.stringify(list);
@@ -77,7 +80,10 @@ export function storedPreview<P extends TranslatedPreview>(
   const lists = (preview.addressLists ?? []).map((list) => [...list]);
   const indices = new Map(lists.map((list, i) => [JSON.stringify(list), i]));
   const share = (list: AddressList): AddressList => {
-    if ("list" in list) return list;
+    if ("list" in list) {
+      addressList(list, preview.addressLists);
+      return list;
+    }
     const key = JSON.stringify(list);
     if ((counts.get(key) ?? 0) < 2) return list;
     let index = indices.get(key);
@@ -155,18 +161,24 @@ export function expandPreviewNsgs(preview: {
   }));
 }
 
-/** The visible NSG rows with the stored lists they reference, numbered in
- * the order the rows use them. A projected Preview shows neither the IPs
- * of NSGs its reader cannot see nor how many lists those NSGs hold. */
+/** The visible NSG rows with the stored lists they reference at least
+ * twice, numbered in the order the rows use them; a list they reference once
+ * goes back into its row. A projected Preview shows neither the IPs of NSGs
+ * its reader cannot see, nor how many lists those NSGs hold, nor whether
+ * they share a list with a visible row. */
 export function visibleAddressLists(
   lists: readonly (readonly string[])[] | undefined,
   nsgs: readonly NsgChange<PreviewRuleChange>[],
 ): { nsgs: NsgChange<PreviewRuleChange>[]; addressLists?: string[][] } {
-  if (!lists) return { nsgs: [...nsgs] };
+  const uses = new Map<number, number>();
+  for (const row of ruleRows(nsgs))
+    for (const list of [row.source, row.destination])
+      if ("list" in list) uses.set(list.list, (uses.get(list.list) ?? 0) + 1);
   const kept: string[][] = [];
   const numbers = new Map<number, number>();
   const renumber = (list: AddressList): AddressList => {
     if (!("list" in list)) return list;
+    if ((uses.get(list.list) ?? 0) < 2) return addressList(list, lists);
     let index = numbers.get(list.list);
     if (index === undefined) {
       index = kept.push([...addressList(list, lists)]) - 1;
