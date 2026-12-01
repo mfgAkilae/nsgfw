@@ -809,6 +809,81 @@ function unheldRemoteChange(
   };
 }
 
+it("keeps the local writes of a Deployment that plans again under a newer Version free of cycles", async () => {
+  const fake = await estate();
+  const remote = await remoteEstate(fake);
+  const jobs = worker(fake);
+  await publish(1, remote.spanning(v1, 8080));
+  await deploy(jobs, 1);
+  await remote.deploy(jobs, 1);
+  // Version 2 moves the interfaces and changes the local NSGs: leaves,
+  // NSG writes and joins, ordered through barriers.
+  await publish(2, remote.spanning(v2, 8443));
+  await planHeldJoins();
+  const before = await rows(2);
+  // Version 3 changes only the remote NSGs, so the Deployment of Version 2
+  // plans again: it keeps its local edges and barriers and adds those of the
+  // new plan.
+  await publish(3, remote.spanning(v2, 9443));
+  await replan();
+  expect(await job()).toMatchObject({ version: 2, status: "running" });
+  const after = await rows(2);
+  const added = after.filter(
+    (w) => w.kind === "memberBarrier" && !before.some((old) => old.id === w.id),
+  );
+  expect(added.length).toBeGreaterThan(0);
+  const ids = new Set(after.map((w) => w.id));
+  const local = after.flatMap((w) =>
+    w.dependencies
+      .filter(
+        (d) =>
+          ids.has(d.id) && !("peerEnvironment" in d) && (d.version ?? 2) === 2,
+      )
+      .map((d) => [d.id, w.id] as const),
+  );
+  // Every plan orders the first member step before the NSG and subnet
+  // writes and those before the last member step, through edges and
+  // barriers alike, and a created ASG before and a deleted one after its
+  // users. Only edges between NSG and subnet writes keep one rank, and a
+  // new plan adds none of them, so the union has no cycle.
+  const kinds = new Map(after.map((w) => [w.id, w.kind]));
+  const rank = (id: string): number => {
+    if (kinds.get(id) === "createAsg") return 0;
+    if (kinds.get(id) === "deleteAsg") return 8;
+    if (id.startsWith("nic1:")) return 2;
+    if (id.startsWith("nsg:") || id.startsWith("subnet:")) return 4;
+    if (id.startsWith("nic2:")) return 6;
+    // A barrier sits between the writes before it and those after it.
+    const befores = local.filter(([, a]) => a === id).map(([b]) => rank(b));
+    const afters = local.filter(([b]) => b === id).map(([, a]) => rank(a));
+    const at = Math.max(0, ...befores) + 1;
+    return at < Math.min(8, ...afters) ? at : Number.NaN;
+  };
+  expect(local.filter(([b, a]) => !(rank(b) <= rank(a)))).toEqual([]);
+  const original = new Set(
+    before.flatMap((w) => w.dependencies.map((d) => d.id + " " + w.id)),
+  );
+  expect(
+    local.filter(([b, a]) => rank(b) === rank(a) && !original.has(b + " " + a)),
+  ).toEqual([]);
+  // And directly: no write of the Version reaches itself.
+  const next = new Map<string, string[]>();
+  for (const [b, a] of local) next.set(b, [...(next.get(b) ?? []), a]);
+  const cyclic = [...ids].filter((start) => {
+    const seen = new Set<string>();
+    const stack = [...(next.get(start) ?? [])];
+    while (stack.length) {
+      const id = stack.pop() ?? "";
+      if (id === start) return true;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      stack.push(...(next.get(id) ?? []));
+    }
+    return false;
+  });
+  expect(cyclic).toEqual([]);
+}, 90000);
+
 it("plans another barrier before the joins when a newer Version changes the NSG writes before a confirmed one in another Environment", async () => {
   const { fake, jobs, remote, local2, joins, barrier } =
     await remoteJoinsBarrier();
@@ -857,10 +932,17 @@ it("holds the joins after a confirmed barrier while an NSG before it in another 
       .map((w) => [w.writeId, w.dependencyId])
       .sort();
   expect(await held()).toEqual(joins.map((id) => [id, barrier.id]).sort());
+  // The first NSG before it that lacks its target holds it.
+  const [first] = barrier.dependencies as {
+    id: string;
+    peerResource?: string;
+  }[];
   expect(await heldMemberBarriers(db, tenantId, envId)).toContainEqual({
     version: 2,
     id: barrier.id,
     peerEnvironment: remote.peer,
+    peerResource: first?.peerResource,
+    peerWrite: first?.id,
     provenAt: expect.any(String) as string,
   });
   // The plan for Version 3 releases them.

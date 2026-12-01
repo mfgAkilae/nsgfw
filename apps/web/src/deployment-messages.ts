@@ -117,6 +117,12 @@ export const deploymentMessages = {
     depUnseen: "Prerequisite outside this view",
     depWait: "Settle time: {seconds} s",
     depWaitingWrite: "Waiting write: {resource}",
+    depHeldHandover: "held until the Handover of this Environment is confirmed",
+    depHeldWrite:
+      "held while a write to this resource is in flight or its outcome uncertain",
+    depHeldDrift: "held by Drift on this resource",
+    depHeldTarget:
+      "held until this resource is confirmed with the content the boundary waits for",
     depWaitingFor: "Waiting for {resource}",
     depReadbackWait: "Waiting for confirmed readback",
     depTargetMoved:
@@ -311,6 +317,13 @@ export const deploymentMessages = {
     depUnseen: "Vorausgesetzter Schreibvorgang außerhalb dieser Ansicht",
     depWait: "Wartezeit: {seconds} s",
     depWaitingWrite: "Wartender Schreibvorgang: {resource}",
+    depHeldHandover:
+      "gehalten, bis der Handover dieses Environments bestätigt ist",
+    depHeldWrite:
+      "gehalten, solange ein Schreibvorgang auf diese Ressource läuft oder sein Ergebnis ungewiss ist",
+    depHeldDrift: "gehalten durch Drift an dieser Ressource",
+    depHeldTarget:
+      "gehalten, bis diese Ressource mit dem Inhalt bestätigt ist, auf den die Grenze wartet",
     depWaitingFor: "Wartet auf {resource}",
     depReadbackWait: "Wartet auf bestätigten Readback",
     depTargetMoved:

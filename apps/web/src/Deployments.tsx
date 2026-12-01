@@ -43,6 +43,12 @@ const operations = {
 // A newer API replica can name a kind this console does not know yet.
 const operation = (kind: string): MessageId =>
   (operations as Partial<Record<string, MessageId>>)[kind] ?? "depUnknownWrite";
+const holds: Partial<Record<string, MessageId>> = {
+  handover: "depHeldHandover",
+  write: "depHeldWrite",
+  drift: "depHeldDrift",
+  target: "depHeldTarget",
+};
 
 export function VersionDeploymentBadges({
   version,
@@ -248,23 +254,29 @@ export function WritePlan({ job }: { job: DeploymentDetail }) {
               {write.waits?.map((wait, index) => (
                 <WaitReason key={index} wait={wait} />
               ))}
-              {write.waitingWrites?.map((peer) => (
-                <p
-                  key={
-                    peer.environmentId + peer.resourceId + String(peer.version)
-                  }
-                >
-                  <a href={deploymentLink(peer.environmentId, peer.version)}>
-                    {t("depWaitingWrite", {
-                      resource: `V${String(peer.version)} · ${
-                        peer.kind === "memberBarrier"
-                          ? t("depMemberBarrier")
-                          : peer.resourceId
-                      }`,
-                    })}
-                  </a>
-                </p>
-              ))}
+              {write.waitingWrites?.map((peer) => {
+                const held = peer.reason && holds[peer.reason];
+                return (
+                  <p
+                    key={
+                      peer.environmentId +
+                      peer.resourceId +
+                      String(peer.version)
+                    }
+                  >
+                    <a href={deploymentLink(peer.environmentId, peer.version)}>
+                      {t("depWaitingWrite", {
+                        resource: `V${String(peer.version)} · ${
+                          peer.kind === "memberBarrier"
+                            ? t("depMemberBarrier")
+                            : peer.resourceId
+                        }`,
+                      })}
+                    </a>
+                    {held && <> · {t(held)}</>}
+                  </p>
+                );
+              })}
               {write.error && <p className="dep-error">{write.error}</p>}
               {write.lastError && write.lastError !== write.error && (
                 <p>

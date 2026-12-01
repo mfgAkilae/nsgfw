@@ -1,4 +1,5 @@
 import {
+  barrierHolds,
   memberBarrier,
   peerNicWritten,
   writeWaitQuery,
@@ -331,6 +332,7 @@ export async function deploymentDetail(
   );
   // A member-step barrier in another Environment waits for many writes of
   // this Deployment. Its waits are read once, not once per write (issue 221).
+  // So are the confirmed barriers that a write of it holds again (issue 235).
   const { rows } = await sql<
     Omit<DeploymentDetail, "retryQueued" | "canRetry"> & { retry: RetryState }
   >`with ${visible}, active_waits as materialized (${waits}), boundary_waits as materialized (
@@ -339,6 +341,10 @@ export async function deploymentDetail(
       where consumer.kind=${memberBarrier} and consumer.status='pending' and consumer.environment_id<>${key.environmentId}
         and consumer.dependencies @> jsonb_build_array(jsonb_build_object('peerEnvironment',${key.environmentId}::text))
         and a."peerEnvironment"=${key.environmentId}::uuid
+    ), held_boundaries as materialized (
+      select b.resource_id,b.environment_id,b.version,b.id,b.kind,h."peerWrite",h.reason,
+        (select max(p.version) from arm_resource_write p where p.environment_id=${key.environmentId} and p.id=h."peerWrite") as "peerVersion"
+      from (${barrierHolds(tenant, key.environmentId)}) h join visible_writes b on (b.version,b.id)=(h.version,h.id)
     ), visible_zones as (
       select z.id,z.first_version,z.end_version,e.id environment_id,z.value from rule_base_value z join envs e on e.id::text=z.value->>'environmentId'
       where z.kind='zone' and (e.whole or e.scopes && array['zone:'||z.id,'vnet:'||lower(z.value->>'vnetId'),
@@ -371,13 +377,14 @@ export async function deploymentDetail(
               else (select max(p.version) from arm_resource_write p where p.environment_id=dep."peerEnvironment" and p.id=dep.id) end,dep.id)
           ),'[]'::jsonb) as dependencies,
           coalesce((select jsonb_agg(jsonb_build_object(
-            'resourceId',coalesce(peer.resource_id,known.resource),'version',peer.version,'environmentId',coalesce(peer.environment_id,known.environment_id),'kind',a.wait,'seconds',a.seconds,
+            'resourceId',coalesce(peer.resource_id,holder.resource_id,known.resource),'version',coalesce(peer.version,holder.version),
+            'environmentId',coalesce(peer.environment_id,holder.environment_id,known.environment_id),'kind',a.wait,'seconds',a.seconds,
             'readyAt',a."readyAt",'error',peer.error,'crossings',coalesce((
               select jsonb_agg(jsonb_build_object('sourceZone',c->>'sourceZone','destinationZone',c->>'destinationZone',
                 'source',c#>>'{witness,source}','destination',c#>>'{witness,destination}',
                 'protocol',c#>>'{witness,protocol}','destinationPort',c#>'{witness,destinationPort}'))
               from jsonb_array_elements(a.crossings) c
-              where (peer.id is not null or known.resource is not null) and exists(select from visible_zones z where z.id=c->>'sourceZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
+              where (peer.id is not null or holder.version is not null or known.resource is not null) and exists(select from visible_zones z where z.id=c->>'sourceZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
                 and exists(select from visible_zones z where z.id=c->>'destinationZone' and z.first_version<=coalesce(a."dependencyVersion",w.version) and (z.end_version is null or z.end_version>coalesce(a."dependencyVersion",w.version)))
             ),'[]'::jsonb)) ||
             -- The other Environment confirmed this network interface with
@@ -388,22 +395,29 @@ export async function deploymentDetail(
               where proof.environment_id=a."peerEnvironment" and proof.resource=a."peerResource")
               and ${peerNicWritten(sql`a."peerEnvironment"`, sql`a."peerResource"`, sql`coalesce(j.plan_version,j.version)`)}
             then jsonb_build_object('reason','target') else '{}'::jsonb end order by a."dependencyVersion",a."dependencyId")
-            from active_waits a left join visible_writes peer on (peer.version,peer.id)=(a."dependencyVersion",a."dependencyId")
+            from active_waits a left join visible_writes peer on a."peerWrite" is null and (peer.version,peer.id)=(a."dependencyVersion",a."dependencyId")
+            -- A confirmed barrier held again names the write before it that
+            -- holds it, as that write's edge would.
+            left join lateral (select v.environment_id,v.version,v.resource_id from visible_writes v
+              where (v.environment_id,v.id)=(a."peerEnvironment",a."peerWrite") order by v.version desc limit 1) holder on true
             left join lateral (select a."peerResource" as resource,e.id as environment_id from envs e
-              where e.id=a."peerEnvironment" and a."dependencyVersion" is null and (e.whole or exists(
+              where e.id=a."peerEnvironment" and (a."dependencyVersion" is null or (a."peerWrite" is not null and holder.version is null)) and (e.whole or exists(
                 select from visible_zones z where z.environment_id=e.id and z.end_version is null
                   and a."peerResource" in (lower(z.value->>'managedNsgId'),lower(z.value->>'subnetId'))))) known on true
             where a."writeId"=w.id
           ),'[]'::jsonb) as waits,
           coalesce((select jsonb_agg(jsonb_build_object('resourceId',c.resource_id,'environmentId',c.environment_id,
             'version',c.version) || case when c.kind=${memberBarrier} then jsonb_build_object('kind',c.kind) else '{}'::jsonb end
+            || case when c.reason is not null then jsonb_build_object('reason',c.reason) else '{}'::jsonb end
             order by c.version,c.id) from (
-              select consumer.resource_id,consumer.environment_id,consumer.version,consumer.id,consumer.kind from visible_writes consumer
+              select consumer.resource_id,consumer.environment_id,consumer.version,consumer.id,consumer.kind,null as reason from visible_writes consumer
               where consumer.environment_id<>w.environment_id and consumer.status='pending' and consumer.kind<>${memberBarrier}
               and consumer.dependencies @> jsonb_build_array(jsonb_build_object('id',w.id))
               and exists(select from (${consumerWaits}) barrier where barrier."dependencyId"=w.id and barrier."dependencyVersion"=w.version)
-              union all select b.resource_id,b.environment_id,b.version,b.id,b.kind from boundary_waits b
-              where b."dependencyId"=w.id and b."dependencyVersion"=w.version) c
+              union all select b.resource_id,b.environment_id,b.version,b.id,b.kind,null from boundary_waits b
+              where b."dependencyId"=w.id and b."dependencyVersion"=w.version
+              union all select b.resource_id,b.environment_id,b.version,b.id,b.kind,b.reason from held_boundaries b
+              where b."peerWrite"=w.id and b."peerVersion"=w.version) c
           ),'[]'::jsonb) as "waitingWrites"
         from visible_writes w where (w.environment_id,w.version)=(j.environment_id,j.version)
       ) item
