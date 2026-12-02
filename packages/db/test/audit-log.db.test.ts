@@ -23,6 +23,7 @@ import {
   replaceSession,
   requireAuditRuntime,
   flushAuditStdout,
+  verifyAuditIfDue,
   type AuditEntry,
 } from "@nsgfw/db";
 
@@ -783,6 +784,29 @@ it("upgrades schema-019 Crossing deadlines and redacts legacy cycle errors", asy
   }
 }, 15000);
 
+async function expectIntactAudit(
+  cookies: Record<string, string>,
+  through: string,
+) {
+  const request = await app.inject({
+    method: "POST",
+    url: "/api/audit-log/verify",
+    headers: { origin },
+    cookies,
+  });
+  expect(request.statusCode).toBe(202);
+  await verifyAuditIfDue(owner);
+  const health = await app.inject({ url: "/api/health/audit-chain", cookies });
+  expect(health.statusCode).toBe(200);
+  expect(health.json()).toMatchObject({
+    status: "intact",
+    pending: false,
+    through,
+    checked: through,
+    brokenId: null,
+  });
+}
+
 it("publishes concurrent REST mutations in chain order, with matching JSON lines and filters", async () => {
   const stdout = vi.spyOn(process.stdout, "write");
   try {
@@ -870,6 +894,7 @@ it("publishes concurrent REST mutations in chain order, with matching JSON lines
     expect(
       (await history(admin)).json<{ entries: AuditEntry[] }>().entries,
     ).toHaveLength(18);
+    await expectIntactAudit(admin, "18");
   } finally {
     stdout.mockRestore();
   }
@@ -977,6 +1002,9 @@ it("rejects runtime edits, owner credentials and unauditable domain writes", asy
       result: "success",
     });
   }
+  const latest = events[0];
+  if (!latest) throw new Error("Missing Audit Entry for Role removal.");
+  await expectIntactAudit(admin, latest.id);
 });
 
 it("recovers committed stdout entries when the delivery checkpoint was unavailable", async () => {
