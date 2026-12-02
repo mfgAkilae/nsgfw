@@ -121,6 +121,92 @@ function intraZoneWinner(rules: NsgRule[]) {
 }
 
 describe("Zone placement", () => {
+  it.each([1, 23, 137, 1021])(
+    "preserves the first matching Rule across dual-stack retranslations (seed %i)",
+    (seed) => {
+      let state = seed;
+      const pick = (size: number) => {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return Math.floor((state / 2 ** 32) * size);
+      };
+      const web = { id: "web", ipv4: "10.1.1.4", ipv6: "fd00:1::4" };
+      const db = { id: "db", ipv4: "10.1.3.4", ipv6: "fd00:3::4" };
+      const zones = [
+        {
+          ...zone("web", "10.1.1.0/24", "strict"),
+          prefixes: ["10.1.1.0/24", "fd00:1::/64"],
+        },
+        {
+          ...zone("db", "10.1.3.0/24", "strict"),
+          prefixes: ["10.1.3.0/24", "fd00:3::/64"],
+        },
+      ];
+      const rules = Array.from({ length: 24 }, (_, index) => {
+        const source = pick(2) === 0 ? "web" : "db";
+        const destination = source === "web" ? "db" : "web";
+        return rule(String(index + 1), {
+          source: [source],
+          destination: [destination],
+          service: [pick(2) === 0 ? "mssql" : anyService.id],
+          action: pick(2) === 0 ? "allow" : "deny",
+          enabled: pick(4) !== 0,
+        });
+      });
+      const original = translate(estate(rules, zones), inventory);
+      const reordered = estate(rules.toReversed(), zones);
+      const translated = translate(reordered, inventory, original);
+      expect(translate(reordered, inventory, translated)).toEqual(translated);
+      for (const nsg of translated) {
+        const previous = target(original, nsg.zoneId);
+        expect(nsg.inbound.length + nsg.outbound.length).toBeLessThanOrEqual(
+          1994,
+        );
+        for (const direction of ["inbound", "outbound"] as const) {
+          const rows = nsg[direction];
+          const priorities = rows.map(({ priority }) => priority);
+          expect(new Set(priorities).size).toBe(priorities.length);
+          expect(priorities.every((p) => p >= 100 && p <= 4096)).toBe(true);
+          const names = (entries: NsgRule[]) =>
+            entries.map(({ name }) => name).sort();
+          expect(names(rows)).toEqual(names(previous[direction]));
+        }
+      }
+      for (const [source, destination] of [
+        [web, db],
+        [db, web],
+      ] as const) {
+        for (const family of ["ipv4", "ipv6"] as const) {
+          for (const port of [1432, 1433, 1434]) {
+            const expected = reordered.rules.find(
+              (candidate) =>
+                candidate.enabled &&
+                candidate.source.includes(source.id) &&
+                candidate.destination.includes(destination.id) &&
+                (candidate.service.includes(anyService.id) || port === 1433),
+            );
+            const packet = {
+              source: source[family],
+              destination: destination[family],
+              port,
+            };
+            for (const rows of [
+              target(translated, source.id).outbound,
+              target(translated, destination.id).inbound,
+            ]) {
+              const winner = firstMatch(rows, packet);
+              expect(winner?.access).toBe(expected?.action ?? "deny");
+              expect(winner?.origin).toEqual(
+                expected
+                  ? { kind: "rule", ruleId: expected.id }
+                  : { kind: "system", element: "denyAll" },
+              );
+            }
+          }
+        }
+      }
+    },
+  );
+
   it("matches the strict-source web â†’ db mssql row of worked example 5, including both directions and ports", () => {
     const result = translate(estate([rule("1")]), inventory);
     expect(placementSummary(result)).toEqual([

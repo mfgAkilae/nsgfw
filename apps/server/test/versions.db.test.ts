@@ -9670,6 +9670,57 @@ it("defers an eleventh regional write until an accepted operation clears", async
   ).toBe("confirmed");
 }, 60000);
 
+it("rechecks the NSG after an ARM operation completes during takeover", async () => {
+  const owner = await armSession();
+  const { id, worker, fake, nsg, request, access } = await onboard(
+    owner,
+    "Operation completes during takeover",
+  );
+  expect((await post(app, owner, request)).statusCode).toBe(201);
+  fake.control.completed = false;
+  await worker.deploy(tenantId, id);
+  expect(fake.writes).toEqual([nsg]);
+  const applied = fake.resources.get(nsg);
+  if (!applied) throw new Error("Missing fixture NSG after PUT.");
+  fake.resources.delete(nsg);
+  const send = fake.transport.sendRequest.bind(fake.transport);
+  fake.transport.sendRequest = (req) => {
+    if (new URL(req.url).pathname === "/operations/fixture") {
+      fake.resources.set(nsg, applied);
+      fake.control.completed = true;
+    }
+    return send(req);
+  };
+  // Model a crashed lease owner rather than a worker that released the lease.
+  await sql`update arm_environment_lease set owner=gen_random_uuid(),expires_at=clock_timestamp()-interval '1 minute'
+    where environment_id=${id}`.execute(db);
+  const readFrom = fake.history.length;
+  const takeover = armDeploymentJobs(
+    db,
+    tenantId,
+    access,
+    deploymentArm(fakeCredential, sharedReadBudget(db), fake.transport),
+  );
+  await takeover.deploy(tenantId, id);
+  expect(
+    fake.history
+      .slice(readFrom)
+      .filter(({ id }) => id === nsg || id === "/operations/fixture"),
+  ).toEqual([
+    { method: "GET", id: nsg },
+    { method: "GET", id: "/operations/fixture" },
+    { method: "GET", id: nsg },
+  ]);
+  expect(
+    await deployments
+      .selectFrom("arm_resource_write")
+      .select(["status", "attempts"])
+      .where("environment_id", "=", id)
+      .where("resource_id", "=", nsg)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ status: "confirmed", attempts: 1 });
+}, 20000);
+
 it("charges an ambiguous HTTP 500 and reconciles the applied PUT before another attempt", async () => {
   const owner = await armSession();
   const { id, worker, fake, nsg, request } = await onboard(owner, "Ambiguous");
