@@ -1337,6 +1337,81 @@ it("restores a hand edit nobody confirmed with an automatic Version and records 
   expect(await audit("restoreUnconfirmedHandEdit")).toHaveLength(1);
 }, 60_000);
 
+// The real GitHub and Azure DevOps writers call
+// beforeCreate before the branch write and again before the pull request
+// (terraform-azure-devops.unit.test.ts expects two calls). The fixture calls it once.
+it("records one restore entry per hand edit when the provider checks before the branch and before the pull request", async () => {
+  const scenario = await deployed();
+  const { git, pulls, terraform, drift, owner } = scenario;
+  const fixturePublish = git.publish.getMockImplementation();
+  if (!fixturePublish) throw new Error("Missing fixture publish");
+  git.publish.mockImplementation((repo, change) =>
+    fixturePublish(repo, {
+      ...change,
+      ...(change.beforeCreate && {
+        beforeCreate: async () => {
+          await change.beforeCreate?.(); // before git/refs (GitHub) or pushes (Azure DevOps)
+          await change.beforeCreate?.(); // before pulls / pullrequests
+        },
+      }),
+    }),
+  );
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-automatic-2", "Automatic", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await automatic(2);
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(await audit("restoreUnconfirmedHandEdit")).toEqual([
+    { subject: "V2 · " + path, result: "restored", actorId: "nsgfw" },
+  ]);
+}, 60_000);
+
+// The audit append lock (advisory 1314080582/65) is held
+// to commit. It must not be held while the worker waits for GitHub or Azure DevOps,
+// or every sign-in and mutation of the Instance waits for that request.
+it("does not hold the global audit append lock across the provider's pull request request", async () => {
+  const scenario = await deployed();
+  const { git, pulls, terraform, drift, owner } = scenario;
+  const fixturePublish = git.publish.getMockImplementation();
+  if (!fixturePublish) throw new Error("Missing fixture publish");
+  const heldDuringRequest: boolean[] = [];
+  git.publish.mockImplementation((repo, change) =>
+    fixturePublish(repo, {
+      ...change,
+      ...(change.beforeCreate && {
+        beforeCreate: async () => {
+          await change.beforeCreate?.();
+          // The provider now sends its HTTP request. Look from another session.
+          const { rows } = await sql<{ held: boolean }>`select exists(
+            select from pg_locks where locktype='advisory' and classid=1314080582
+            and objid=65 and granted) as held`.execute(db);
+          heldDuringRequest.push(rows[0]?.held ?? false);
+        },
+      }),
+    }),
+  );
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-automatic-3", "Automatic", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await automatic(2);
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(heldDuringRequest).toEqual([false]);
+}, 60_000);
+
 it("shows a Zone reader only that a root module has findings outside their Zones, in the Commit dialog and the Deployment history", async () => {
   const { fake, drift, owner } = await deployed();
   await drift.observe(tenantId, envId);
