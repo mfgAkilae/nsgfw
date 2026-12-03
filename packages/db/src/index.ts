@@ -332,6 +332,18 @@ export function openDatabase(
   // query fails instead, and the pool drops it on release.
   pool.on("connect", (client) => {
     client.on("error", () => undefined);
+    // After query_timeout pg still waits for the lost reply and queues every
+    // later query behind it. End the client so the pool drops it on release.
+    const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+    client.query = ((...args: unknown[]) => {
+      const result = query(...args);
+      if (result instanceof Promise)
+        result.catch((error: unknown) => {
+          if (error instanceof Error && error.message === "Query read timeout")
+            void client.end().catch(() => undefined);
+        });
+      return result;
+    }) as typeof client.query;
   });
   const db = new Kysely<Database>({
     dialect: new PostgresDialect({
