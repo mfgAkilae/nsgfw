@@ -364,6 +364,14 @@ export function openDatabase(
         await connection.executeQuery(
           CompiledQuery.raw("set nsgfw.preview_list_reader = '056'"),
         );
+        // A session whose client vanished without a reset keeps its row
+        // locks until TCP gives up (about two hours by default). Probe it so
+        // a dead Deployment lease holder's locks go before its 45 s lease ends.
+        await connection.executeQuery(
+          CompiledQuery.raw(
+            "select set_config('tcp_keepalives_idle','15',false), set_config('tcp_keepalives_interval','5',false), set_config('tcp_keepalives_count','3',false)",
+          ),
+        );
         if (previewDebounceMs !== undefined)
           await connection.executeQuery(
             CompiledQuery.raw(
