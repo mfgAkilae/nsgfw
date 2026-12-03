@@ -749,6 +749,8 @@ export async function claimExpiryProposal(
   if (dismissal !== undefined && !dismissal.trim()) return 422;
   const user = actor.id;
   return auditTransaction(db, async (trx, record) => {
+    // A tool proposal needs a human editor, as for Inventory Adopts.
+    if ("kind" in actor && actor.kind === "servicePrincipal") return 403;
     if ((await recoveryStatus(trx, "share")).mode !== "normal") return 409;
     await lockAccess(trx);
     const grants = await sessionGrants(trx, tenant, actor, true);
