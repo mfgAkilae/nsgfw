@@ -75,3 +75,16 @@ it("refuses a lone surrogate in free text with 400 and keeps the draft", async (
   expect(after.changeSet?.revision).toBe(draft.revision);
   expect(after.rules.map((r) => r.id)).toEqual(["r1"]);
 });
+
+// ajv-formats accepts a leap second (23:59:60Z) as date-time, JavaScript's
+// Date does not: new Date() gives Invalid Date and the query fails.
+it("answers a leap-second audit filter without a 500", async () => {
+  const admin = await session(randomUUID());
+  for (const name of ["from", "to"]) {
+    const response = await app.inject({
+      url: "/api/audit-log?" + name + "=2026-12-31T23%3A59%3A60Z",
+      cookies: admin,
+    });
+    expect(response.statusCode, name).toBeLessThan(500);
+  }
+});
