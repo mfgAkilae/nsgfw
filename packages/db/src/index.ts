@@ -327,6 +327,12 @@ export function openDatabase(
   pool.on("error", () => {
     console.error("PostgreSQL closed an idle connection.");
   });
+  // A checked-out client has no pool listener, so an error between its
+  // queries (failover, terminated session) would end the process. Its next
+  // query fails instead, and the pool drops it on release.
+  pool.on("connect", (client) => {
+    client.on("error", () => undefined);
+  });
   const db = new Kysely<Database>({
     dialect: new PostgresDialect({
       pool,
