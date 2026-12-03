@@ -257,11 +257,6 @@ export async function sessionRoutes(
       (await options?.verifyBearer?.(match[1]).catch(() => undefined));
     if (!options || !actor || actor.tenantId !== options.tenantId)
       return reply.header("WWW-Authenticate", "Bearer").code(401).send();
-    if (
-      !actor.instanceAdmin &&
-      (await recoveryStatus(options.db)).mode !== "normal"
-    )
-      return reply.code(403).send();
     const { grants, retryAfter } = await resolveBearer(
       options.db,
       actor,
@@ -278,6 +273,13 @@ export async function sessionRoutes(
       admin: hasRole(grants, "admin", ["instance"]),
     });
     bearerPrincipals.set(req, { actor, grants });
+    // Recovery mode refuses bearer tokens except InstanceAdmin. The refusal
+    // comes after the actor is known, so it is audited like any denial.
+    if (
+      !actor.instanceAdmin &&
+      (await recoveryStatus(options.db)).mode !== "normal"
+    )
+      return reply.code(403).send();
     if (browserOnly(req.routeOptions.url ?? "", req.method))
       return reply.code(403).send();
   });
