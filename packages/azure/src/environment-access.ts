@@ -173,7 +173,11 @@ export async function checkScope<R extends AzureRole>(
   propagateDeferral = false,
 ): Promise<(Omit<RoleCheck, "role"> & { role: R })[]> {
   const grants = await azure?.permissions(scope).catch((error: unknown) => {
-    if (propagateDeferral && error instanceof AzureReadDeferred) throw error;
+    // A failed read proves no missing right: a caller that can wait retries it.
+    if (propagateDeferral)
+      throw error instanceof AzureReadDeferred
+        ? error
+        : new AzureReadDeferred("Permission read unavailable.", 1000);
     return undefined;
   });
   return roles.map((role) => {

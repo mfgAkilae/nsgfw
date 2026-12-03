@@ -4,7 +4,10 @@ import {
   createPipelineRequest,
 } from "@azure/core-rest-pipeline";
 import type { TokenCredential } from "@azure/identity";
-import type { AzureReadBudget } from "@nsgfw/model/inventory";
+import {
+  AzureReadDeferred,
+  type AzureReadBudget,
+} from "@nsgfw/model/inventory";
 import { arm, armPipeline, azureRead, record, retryDelay } from "./read.js";
 import { isDeepStrictEqual } from "node:util";
 
@@ -426,6 +429,8 @@ export class ArmFailure extends Error {
     readonly retryMs?: number,
     readonly writeRejected = false,
     readonly writeCooldownMs?: number,
+    /** A write refused with 403 AuthorizationFailed: run the permission check again. */
+    readonly authorizationFailed = false,
   ) {
     super(message);
   }
@@ -515,10 +520,18 @@ export function deploymentArm(
       };
     }
     const sendWithBudget = () =>
-      budget.run(
-        "arm:" + (url.pathname.split("/")[2]?.toLowerCase() ?? "management"),
-        send,
-      );
+      budget
+        .run(
+          "arm:" + (url.pathname.split("/")[2]?.toLowerCase() ?? "management"),
+          send,
+        )
+        .catch((error: unknown) => {
+          // A read that loses its connection or times out is transient, like a
+          // 5xx answer: callers retry it instead of failing the Deployment.
+          if (error instanceof ArmFailure || error instanceof AzureReadDeferred)
+            throw error;
+          throw new ArmFailure("ARM read unavailable.", 1000);
+        });
     let { response, delay } =
       method === "GET" ? await sendWithBudget() : (await send()).value;
     // Writes return to the durable worker for a fresh GET and another permit.
@@ -552,6 +565,9 @@ export function deploymentArm(
           response.status < 500 &&
           response.status !== 408,
         method !== "GET" && response.status === 429 ? delay : undefined,
+        method !== "GET" &&
+          response.status === 403 &&
+          code.split(" · ")[0] === "AuthorizationFailed",
       );
     }
     return { response, delay };

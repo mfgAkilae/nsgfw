@@ -1098,3 +1098,60 @@ it("reuses only a verified existing far-side External ASG Address in Import", ()
     );
   }
 });
+
+it("warns about a flow that a cycle break closes on the other onboarded Zone", () => {
+  // web and billing are onboarded together. Their legacy NSGs both allow
+  // billing -> web on tcp/443: billing's outbound allow-vnet matches first,
+  // and web's inbound allow-all matches first.
+  const input = estate();
+  input.rules = [];
+  const billingRows = [
+    legacy("allow-vnet", "outbound", 100, "allow", "*", "10.1.0.0/16"),
+    legacy("deny-web-https", "outbound", 110, "deny", "*", "10.1.1.0/24", 443),
+  ];
+  const webRows = [
+    legacy("allow-all", "inbound", 100, "allow", "*", "10.1.1.0/24"),
+    {
+      ...legacy("deny-billing", "inbound", 110, "deny", "10.1.4.0/25", "*"),
+      protocol: "Tcp" as const,
+      destinationPorts: { from: 400, to: 500 },
+    },
+  ];
+  const result = importNsgs(
+    input,
+    inventory,
+    [
+      { zoneId: "billing", nsg: { id: "old-billing", rules: billingRows } },
+      { zoneId: "web", nsg: { id: "old-web", rules: webRows } },
+    ],
+    opts,
+  );
+  const base = ruleBaseSchema.parse(result.ruleBase);
+  const nsgs = translate(base, inventory);
+  const verdict = (zoneId: string, direction: LegacyRule["direction"]) => {
+    const nsg = nsgs.find((n) => n.zoneId === zoneId);
+    if (!nsg) throw new Error("Missing NSG " + zoneId);
+    return firstMatch(
+      nsg[direction].toSorted((a, b) => a.priority - b.priority),
+      { source: "10.1.4.200", destination: "10.1.1.5", port: 443 },
+    )?.access;
+  };
+  // The constraints form a cycle; the break moves billing's deny above its
+  // own allow-vnet, and the deny lands on web's inbound NSG.
+  expect(base.rules.map((r) => r.name)).toEqual([
+    "deny-web-https",
+    "allow-all",
+    "deny-billing",
+    "allow-vnet",
+  ]);
+  // Both legacy NSGs allowed billing -> web:443; web now denies it.
+  expect([verdict("billing", "outbound"), verdict("web", "inbound")]).toEqual([
+    "allow",
+    "deny",
+  ]);
+  // ADR 0011: a cycle break only closes flows, and a warning Import note
+  // lists the closed flows.
+  expect(result.notes).toContainEqual(
+    expect.objectContaining({ severity: "warning", code: "cycleClosure" }),
+  );
+});

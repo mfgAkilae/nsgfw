@@ -15,6 +15,7 @@ import { beforeAll, afterAll, it, expect, vi } from "vitest";
 import { sql } from "kysely";
 import { buildAppServer } from "../../../apps/server/src/http.js";
 import {
+  auditHash,
   armWriteWaits,
   hasRequiredSchema,
   auditTransaction,
@@ -1584,3 +1585,110 @@ it("derives the 049 grants from column grants and from the Overwrite grant of a 
     await sql`drop role ${combined}`.execute(root);
   }
 });
+
+// The writer hashes the JS value, the verifier the value
+// PostgreSQL returns. A submit through the REST API must store an entry whose
+// hash the verifier recomputes from the stored row.
+async function submitDraft(
+  n: number,
+  setIdCase: (id: string) => string,
+  comment?: string,
+  expected = 204,
+) {
+  await grantPublication();
+  const user = await session(n);
+  const list = async () =>
+    (await app.inject({ url: "/api/change-sets", cookies: user })).json<{
+      token: string;
+      sets: { id: string }[];
+    }>();
+  const change = (url: string, method: "POST" | "PUT", payload: object) =>
+    app.inject({ cookies: user, url, method, payload, headers: { origin } });
+  expect(
+    (await change("/api/change-sets", "POST", { token: (await list()).token }))
+      .statusCode,
+  ).toBe(204);
+  const setId = (await list()).sets[0]?.id;
+  if (!setId) throw Error("Missing draft");
+  const object = "case" + String(n);
+  const edited = await change("/api/objects/addresses/" + object, "PUT", {
+    token: (await list()).token,
+    verb: "create",
+    object: { id: object, name: object, kind: "cidr", prefix: "192.0.2.0/24" },
+  });
+  expect(edited.statusCode, edited.body).toBe(200);
+  const preview = async () =>
+    (
+      await app.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: user,
+      })
+    ).json<{ revision: number; summary: { status: string } | null }>();
+  await expect
+    .poll(async () => (await preview()).summary?.status, { timeout: 10000 })
+    .toBe("ready");
+  expect(
+    (
+      await change("/api/change-sets/" + setId + "/details", "PUT", {
+        token: (await list()).token,
+        description: "Audit hash round trip",
+        ticket: "",
+      })
+    ).statusCode,
+  ).toBe(204);
+  const { revision } = await preview();
+  const submitted = await change(
+    "/api/change-sets/" + setId + "/decision",
+    "POST",
+    { decision: "submit", revision, ...(comment && { comment }) },
+  );
+  expect(submitted.statusCode, submitted.body).toBe(expected);
+  if (expected !== 204) return undefined;
+  let action = "submit";
+  if (setIdCase(setId) !== setId) {
+    // An approver rejects through the same route with the ID in upper case.
+    await owner
+      .updateTable("instance_commit_policy")
+      .set({ approval_level: "approver" })
+      .execute();
+    const rejected = await change(
+      "/api/change-sets/" + setIdCase(setId) + "/decision",
+      "POST",
+      { decision: "reject", revision, comment: "not now" },
+    );
+    expect(rejected.statusCode, rejected.body).toBe(204);
+    action = "reject";
+  }
+  return owner
+    .selectFrom("audit_entry")
+    .selectAll()
+    .where("action", "=", action)
+    .where("actorId", "=", "principal-" + String(n))
+    .executeTakeFirstOrThrow();
+}
+
+it("stores a verifiable entry when the Change set ID in the URL is upper case", async () => {
+  const row = await submitDraft(931, (id) => id.toUpperCase());
+  if (!row) throw Error("Missing audit entry");
+  expect(row.setId).toBe(row.subject.toLowerCase());
+  expect(row.hash).toBe(
+    auditHash({ ...row, timestamp: row.timestamp.toISOString() }),
+  );
+}, 30000);
+
+it("refuses a review comment with a lone surrogate before it reaches the audit log", async () => {
+  // JSON "\ud800" in the request body parses to a lone UTF-16 surrogate.
+  // The API refuses it (400); audit-hash-roundtrip.db.test.ts covers the
+  // writer for such text from other callers.
+  expect(
+    await submitDraft(932, (id) => id, "looks fine " + "\uD800", 400),
+  ).toBeUndefined();
+  expect(
+    await owner
+      .selectFrom("audit_entry")
+      .select("id")
+      .where("action", "=", "submit")
+      .where("actorId", "=", "principal-932")
+      .execute(),
+  ).toEqual([]);
+}, 30000);

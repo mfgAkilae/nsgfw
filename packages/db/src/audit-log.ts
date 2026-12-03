@@ -39,6 +39,16 @@ export function auditHash(e: Omit<AuditEntry, "hash">) {
     .digest("hex");
 }
 
+// Hash exactly what PostgreSQL stores and returns to the verifier: a uuid
+// column returns lower case, and text cannot keep a lone UTF-16 surrogate
+// (the driver sends U+FFFD in its place).
+function stored(value: string) {
+  return value.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    "�",
+  );
+}
+
 async function append(trx: Db, events: AuditEvent[]) {
   // Take this last, after domain locks. Read the committed tail in a new
   // READ COMMITTED statement after the lock, including for the genesis entry.
@@ -57,10 +67,20 @@ async function append(trx: Db, events: AuditEvent[]) {
       ...event,
       id: String(++id),
       timestamp: timestamp.toISOString(),
-      setId: event.setId ?? null,
-      ticket: event.ticket || null,
+      tenantId: stored(event.tenantId),
+      actorId: stored(event.actorId),
+      actor: stored(event.actor),
+      kind: stored(event.kind),
+      action: stored(event.action),
+      subject: stored(event.subject),
+      reason: stored(event.reason),
+      result: stored(event.result),
+      setId: event.setId?.toLowerCase() ?? null,
+      ticket: event.ticket ? stored(event.ticket) : null,
       scopes: [
-        ...new Set(event.scopes.length ? event.scopes : ["instance"]),
+        ...new Set(
+          (event.scopes.length ? event.scopes : ["instance"]).map(stored),
+        ),
       ].sort(),
       previousHash,
     };
@@ -273,6 +293,37 @@ function readableWaiverResult(result: string) {
     return "";
   }
 }
+// The Scopes whose entries a reader sees; undefined for a reader in the instance Scope.
+async function readableScopes(db: Db, tenant: string, grants: AccessGrant[]) {
+  if (hasRole(grants, "viewer", ["instance"])) return undefined;
+  const tree = await scopeNodes(db, tenant);
+  const scopes = [...tree.keys()].filter((key) =>
+    hasRole(grants, "viewer", scopePath(tree, key)),
+  );
+  if (hasRole(grants, "admin")) scopes.push("instance");
+  return scopes;
+}
+// The Change sets whose Commit entry the reader sees in the audit log, so the
+// Versions page shows the same Commits (ADR 0012); undefined for an instance reader.
+export async function readableCommitSets(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+) {
+  const scopes = await readableScopes(db, tenant, grants);
+  if (!scopes) return undefined;
+  const rows = await db
+    .selectFrom("audit_entry")
+    .select("setId")
+    .distinct()
+    .where("tenantId", "=", tenant)
+    .where("kind", "in", ["commits", "emergencyCommits"])
+    .where("action", "in", ["commit", "emergencyCommit"])
+    .where("result", "=", "success")
+    .where(sql<boolean>`scopes && ${scopes}::text[]`)
+    .execute();
+  return new Set(rows.flatMap((r) => (r.setId ? [r.setId] : [])));
+}
 export async function auditHistory(
   db: Db,
   tenant: string,
@@ -280,15 +331,9 @@ export async function auditHistory(
   grants: AccessGrant[],
 ) {
   let query = db.selectFrom("audit_entry").where("tenantId", "=", tenant);
-  const instance = hasRole(grants, "viewer", ["instance"]);
-  if (!instance) {
-    const tree = await scopeNodes(db, tenant);
-    const scopes = [...tree.keys()].filter((key) =>
-      hasRole(grants, "viewer", scopePath(tree, key)),
-    );
-    if (hasRole(grants, "admin")) scopes.push("instance");
-    query = query.where(sql<boolean>`scopes && ${scopes}::text[]`);
-  }
+  const scopes = await readableScopes(db, tenant, grants);
+  const instance = !scopes;
+  if (scopes) query = query.where(sql<boolean>`scopes && ${scopes}::text[]`);
   if (filter.q) {
     const needle = filter.q.toLowerCase();
     const result = instance

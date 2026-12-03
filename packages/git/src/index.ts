@@ -374,17 +374,22 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
         ref: revision ?? repository.baseBranch,
       });
       try {
-        const file = await call<{
-          encoding: string;
-          content: string;
-          size: number;
-        }>(
+        type Content = { encoding: string; content: string; size: number };
+        let file = await call<Content & { sha?: unknown }>(
           repository,
           "contents/" +
             path.split("/").map(encode).join("/") +
             "?" +
             query.toString(),
         );
+        // Above 1 MB the contents API leaves out the bytes (encoding "none");
+        // the blobs API returns them up to 100 MB.
+        if (
+          file.encoding === "none" &&
+          typeof file.sha === "string" &&
+          /^[a-f0-9]{40}$/.test(file.sha)
+        )
+          file = await call<Content>(repository, "git/blobs/" + file.sha);
         if (file.encoding !== "base64")
           throw new Error("Expected a repository file");
         const bytes = Buffer.from(file.content, "base64");

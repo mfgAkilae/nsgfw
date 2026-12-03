@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { githubApp } from "@nsgfw/git";
 import { keyVaultSecrets } from "../src/terraform-github.js";
@@ -373,4 +373,56 @@ it("reads the newest commit of a Data contract file at the pinned base revision"
   await expect(
     git.lastCommit?.(repo, "envs/a/nsgfw.contract.json", "main"),
   ).rejects.toThrow("Invalid repository revision");
+});
+
+// GitHub returns a file of 1-100 MB from the contents API without its bytes
+// (encoding "none", content ""); the Git blobs API returns them. A Data
+// contract takes about 730 bytes per NSG rule, so a root module with about
+// 1,400 rules passes 1 MB.
+it("reads a Data contract file larger than 1 MB at a revision", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const repo = { owner: "test", name: "terraform", baseBranch: "main" };
+  const origin = "/repos/test/terraform/";
+  const revision = "a".repeat(40);
+  const path = "lz/nsgfw.contract.json";
+  const bytes =
+    JSON.stringify({ nsgs: { pad: "x".repeat(1_500_000) } }, null, 2) + "\n";
+  const size = Buffer.byteLength(bytes);
+  const blob = createHash("sha1")
+    .update("blob " + String(size) + "\0" + bytes)
+    .digest("hex");
+  const git = githubApp({
+    appId: "613",
+    privateKeySecret: "fake",
+    readSecret: () =>
+      Promise.resolve(
+        privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      ),
+    now: () => Date.parse("2030-01-01"),
+    fetch: (input) => {
+      const url = new URL(href(input));
+      if (url.pathname === origin + "installation") return json({ id: 1 });
+      if (url.pathname.endsWith("/access_tokens"))
+        return json({ token: "t", expires_at: "2034-01-01T00:00:00Z" });
+      if (url.pathname === origin + "contents/" + path) {
+        expect(url.searchParams.get("ref")).toBe(revision);
+        return json({
+          type: "file",
+          encoding: "none",
+          content: "",
+          size,
+          sha: blob,
+        });
+      }
+      if (url.pathname === origin + "git/blobs/" + blob)
+        return json({
+          sha: blob,
+          size,
+          encoding: "base64",
+          content: Buffer.from(bytes).toString("base64"),
+        });
+      throw new Error("Unexpected GitHub request " + url.pathname);
+    },
+  });
+  await expect(git.readFile(repo, path, revision)).resolves.toBe(bytes);
 });

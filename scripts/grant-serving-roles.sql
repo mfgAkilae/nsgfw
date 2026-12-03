@@ -42,6 +42,8 @@ grant select, insert, update(language, theme, setup_hidden) on user_preferences 
 grant select, insert, delete on auth_session, login_attempt to :"worker_role", :"api_role";
 grant update(idle_until,group_ids,group_checked_at) on auth_session to :"worker_role", :"api_role";
 grant select on service_tag_catalog to :"worker_role", :"api_role";
+-- The worker replaces each regional service tag snapshot (operations-reference.md).
+grant insert, update, delete on service_tag_catalog to :"worker_role";
 grant insert on change_set, current_change_set to :"worker_role", :"api_role";
 grant select on change_set_coeditor to :"worker_role",:"api_role";
 grant insert,delete on change_set_coeditor to :"api_role";

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
 import {
+  deliverDueAlerts,
   publishApprovedExpiries,
   saveNetworkRead,
   sharedReadBudget,
@@ -1458,6 +1459,23 @@ it("counts an automatic Adopt as stalled from the first one that newer observati
   expect(await alerts()).toEqual([{ subject: automatic.id }]);
   await saveNetworkRead(db, envId, 1, scaled);
   expect(await alerts()).toEqual([{ subject: automatic.id }]);
+  // operations-reference: "An automatic Adopt that has hung for an hour
+  // alerts once as a waiting Change set." The queued alert must reach the
+  // channel while that Adopt still hangs, not be cancelled as obsolete.
+  const sent: string[] = [];
+  await deliverDueAlerts(db, tenantId, (_channel, message) => {
+    sent.push(message.subject);
+    return Promise.resolve();
+  });
+  const [delivery] = (
+    await sql<{
+      status: string;
+    }>`select status from alert_delivery where kind='waitingChangeSet' and subject=${automatic.id}`.execute(
+      db,
+    )
+  ).rows;
+  expect(delivery?.status).toBe("sent");
+  expect(sent).toContain(automatic.id);
 }, 90000);
 
 it("holds back only the member change that closes a Tool path", async () => {
