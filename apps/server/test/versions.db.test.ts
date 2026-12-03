@@ -11490,3 +11490,38 @@ it.each([false, true])(
   },
   20_000,
 );
+
+// Transient Azure read errors at Stage 2 or in the
+// permission check must retry (architecture.md "Retry unit"), not fail the
+// Deployment for good.
+it("retries Stage 2 after a dropped connection on the Drift GET instead of failing the Deployment", async () => {
+  const owner = await armSession(),
+    a = await onboard(owner, "Stage 2 dropped GET");
+  expect((await post(app, owner, a.request)).statusCode).toBe(201);
+  const original = a.fake.transport.sendRequest.bind(a.fake.transport);
+  let dropped = 0;
+  a.fake.transport.sendRequest = async (req) => {
+    if (
+      req.method === "GET" &&
+      new URL(req.url).pathname === a.nsg &&
+      dropped === 0
+    ) {
+      dropped++;
+      throw new Error("socket hang up");
+    }
+    return original(req);
+  };
+  await a.worker.deploy(tenantId, a.id);
+  expect(dropped).toBe(1);
+  await expect
+    .poll(
+      async () => {
+        await a.worker.deploy(tenantId, a.id);
+        const job = await jobFor(a.id);
+        return { status: job.status, error: job.error };
+      },
+      { timeout: 7000 },
+    )
+    .toEqual({ status: "deployed", error: null });
+  expect(a.fake.writes).toEqual([a.nsg, a.subnet]);
+}, 20000);
