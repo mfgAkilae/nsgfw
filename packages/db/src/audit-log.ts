@@ -293,6 +293,37 @@ function readableWaiverResult(result: string) {
     return "";
   }
 }
+// The Scopes whose entries a reader sees; undefined for a reader in the instance Scope.
+async function readableScopes(db: Db, tenant: string, grants: AccessGrant[]) {
+  if (hasRole(grants, "viewer", ["instance"])) return undefined;
+  const tree = await scopeNodes(db, tenant);
+  const scopes = [...tree.keys()].filter((key) =>
+    hasRole(grants, "viewer", scopePath(tree, key)),
+  );
+  if (hasRole(grants, "admin")) scopes.push("instance");
+  return scopes;
+}
+// The Change sets whose Commit entry the reader sees in the audit log, so the
+// Versions page shows the same Commits (ADR 0012); undefined for an instance reader.
+export async function readableCommitSets(
+  db: Db,
+  tenant: string,
+  grants: AccessGrant[],
+) {
+  const scopes = await readableScopes(db, tenant, grants);
+  if (!scopes) return undefined;
+  const rows = await db
+    .selectFrom("audit_entry")
+    .select("setId")
+    .distinct()
+    .where("tenantId", "=", tenant)
+    .where("kind", "in", ["commits", "emergencyCommits"])
+    .where("action", "in", ["commit", "emergencyCommit"])
+    .where("result", "=", "success")
+    .where(sql<boolean>`scopes && ${scopes}::text[]`)
+    .execute();
+  return new Set(rows.flatMap((r) => (r.setId ? [r.setId] : [])));
+}
 export async function auditHistory(
   db: Db,
   tenant: string,
@@ -300,15 +331,9 @@ export async function auditHistory(
   grants: AccessGrant[],
 ) {
   let query = db.selectFrom("audit_entry").where("tenantId", "=", tenant);
-  const instance = hasRole(grants, "viewer", ["instance"]);
-  if (!instance) {
-    const tree = await scopeNodes(db, tenant);
-    const scopes = [...tree.keys()].filter((key) =>
-      hasRole(grants, "viewer", scopePath(tree, key)),
-    );
-    if (hasRole(grants, "admin")) scopes.push("instance");
-    query = query.where(sql<boolean>`scopes && ${scopes}::text[]`);
-  }
+  const scopes = await readableScopes(db, tenant, grants);
+  const instance = !scopes;
+  if (scopes) query = query.where(sql<boolean>`scopes && ${scopes}::text[]`);
   if (filter.q) {
     const needle = filter.q.toLowerCase();
     const result = instance
