@@ -1,5 +1,8 @@
 do $$ begin
   if has_table_privilege('nsgfw_api','resource_drift','INSERT,UPDATE,DELETE')
+    or not has_table_privilege('nsgfw_runtime','service_tag_catalog','INSERT')
+    or not has_table_privilege('nsgfw_runtime','service_tag_catalog','UPDATE')
+    or not has_table_privilege('nsgfw_runtime','service_tag_catalog','DELETE')
     or not has_column_privilege('nsgfw_api','alert_delivery','channel','INSERT')
     or has_any_column_privilege('nsgfw_runtime','alert_delivery','INSERT')
     or has_any_column_privilege('nsgfw_api','alert_delivery','UPDATE')
