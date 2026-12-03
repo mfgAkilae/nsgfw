@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { anyAddress, anyService } from "@nsgfw/model";
 import {
+  allowCommit,
   app,
   edit,
   origin,
@@ -87,4 +88,20 @@ it("answers a leap-second audit filter without a 500", async () => {
     });
     expect(response.statusCode, name).toBeLessThan(500);
   }
+});
+
+// The date-time format admits year 0000, which PostgreSQL timestamptz
+// refuses (22008).
+it("answers a schedule time outside the database's date range without a 500", async () => {
+  const admin = await session(randomUUID());
+  await allowCommit(admin);
+  const draft = await edit(admin, "ranged", "Ranged", "create");
+  const response = await app.inject({
+    url: "/api/versions/schedule",
+    method: "POST",
+    cookies: admin,
+    headers: { origin },
+    payload: { ...draft, schedule: { at: "0000-01-01T00:00:00Z" } },
+  });
+  expect(response.statusCode, response.body).toBeLessThan(500);
 });

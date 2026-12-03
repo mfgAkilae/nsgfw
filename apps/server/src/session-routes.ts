@@ -153,10 +153,12 @@ export async function sessionRoutes(
     if (!wellFormed(request.body)) return reply.code(400).send();
   });
   app.setErrorHandler<FastifyError>((error, _request, reply) => {
-    // PostgreSQL text and jsonb refuse U+0000 (22021, 22P05): the request
+    // PostgreSQL text and jsonb refuse U+0000 (22021, 22P05), timestamptz a
+    // date-time outside its range such as year 0000 (22008): the request
     // carried it, so it is a bad request, not a server fault.
     const code = (error as { code?: unknown }).code;
-    if (code === "22021" || code === "22P05") return reply.code(400).send();
+    if (code === "22021" || code === "22P05" || code === "22008")
+      return reply.code(400).send();
     const status = error.statusCode ?? 500;
     return reply.code(status >= 400 && status < 500 ? status : 500).send();
   });
