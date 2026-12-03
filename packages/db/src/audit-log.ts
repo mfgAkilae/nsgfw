@@ -39,6 +39,16 @@ export function auditHash(e: Omit<AuditEntry, "hash">) {
     .digest("hex");
 }
 
+// Hash exactly what PostgreSQL stores and returns to the verifier: a uuid
+// column returns lower case, and text cannot keep a lone UTF-16 surrogate
+// (the driver sends U+FFFD in its place).
+function stored(value: string) {
+  return value.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    "�",
+  );
+}
+
 async function append(trx: Db, events: AuditEvent[]) {
   // Take this last, after domain locks. Read the committed tail in a new
   // READ COMMITTED statement after the lock, including for the genesis entry.
@@ -57,10 +67,20 @@ async function append(trx: Db, events: AuditEvent[]) {
       ...event,
       id: String(++id),
       timestamp: timestamp.toISOString(),
-      setId: event.setId ?? null,
-      ticket: event.ticket || null,
+      tenantId: stored(event.tenantId),
+      actorId: stored(event.actorId),
+      actor: stored(event.actor),
+      kind: stored(event.kind),
+      action: stored(event.action),
+      subject: stored(event.subject),
+      reason: stored(event.reason),
+      result: stored(event.result),
+      setId: event.setId?.toLowerCase() ?? null,
+      ticket: event.ticket ? stored(event.ticket) : null,
       scopes: [
-        ...new Set(event.scopes.length ? event.scopes : ["instance"]),
+        ...new Set(
+          (event.scopes.length ? event.scopes : ["instance"]).map(stored),
+        ),
       ].sort(),
       previousHash,
     };
