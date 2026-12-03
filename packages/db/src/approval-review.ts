@@ -1087,13 +1087,15 @@ export async function reviewFolderEdit(
       and summary->>'status'='ready'`.execute(db)
   ).rows[0];
   const computed = computeDraftPreview(before, original);
+  // A rebased revision may not have its stored Preview yet. The Approval
+  // artifacts below are still checked against this fresh translation.
   if (
-    !stored ||
     computed.status !== "ready" ||
-    !isDeepStrictEqual(
-      storedPreview(stored.preview),
-      JSON.parse(JSON.stringify(computed.preview)) as unknown,
-    )
+    (stored &&
+      !isDeepStrictEqual(
+        storedPreview(stored.preview),
+        JSON.parse(JSON.stringify(computed.preview)) as unknown,
+      ))
   )
     return layoutOnly;
   const requirements = await approvalRequirements(db, tenant, before, original);
