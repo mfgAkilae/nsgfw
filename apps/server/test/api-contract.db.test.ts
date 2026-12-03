@@ -1,0 +1,77 @@
+import { randomUUID } from "node:crypto";
+import { expect, it } from "vitest";
+import { anyAddress, anyService } from "@nsgfw/model";
+import {
+  app,
+  edit,
+  origin,
+  session,
+  workspace,
+  zone,
+} from "./publication-fixture.js";
+
+// A lone UTF-16 surrogate is valid JSON (RFC 8259 permits the \ud800 escape)
+// and passes every Fastify body schema. PostgreSQL's jsonb input rejects it
+// with SQLSTATE 22P02, which the error handler turns into a 500.
+it("refuses a lone surrogate in free text with 400 and keeps the draft", async () => {
+  const admin = await session(randomUUID());
+  const draft = await edit(admin, "r1", "One", "create");
+  const before = await workspace(admin);
+  const rule = {
+    id: "r2",
+    name: "Two",
+    action: "deny",
+    source: [zone.id],
+    destination: [anyAddress.id],
+    service: [anyService.id],
+    owner: { kind: "group", id: "net" },
+    enabled: true,
+    ticketReference: "",
+    comment: "",
+  };
+  const statuses: Record<string, number> = {};
+  for (const [field, value] of [
+    ["name", "Two \ud800"],
+    ["comment", "\udfff"],
+    ["ticketReference", "NET-\ud800"],
+  ] as const) {
+    const response = await app.inject({
+      method: "PUT",
+      url: "/api/rules/r2",
+      cookies: admin,
+      headers: { origin },
+      payload: {
+        token: before.token,
+        verb: "create",
+        rule: { ...rule, [field]: value },
+      },
+    });
+    statuses["rule " + field] = response.statusCode;
+  }
+  const folder = await app.inject({
+    method: "POST",
+    url: "/api/folders/actions",
+    cookies: admin,
+    headers: { origin },
+    payload: { token: before.token, action: "create", name: "Folder \ud800" },
+  });
+  statuses.folder = folder.statusCode;
+  const settings = await app.inject({
+    method: "PATCH",
+    url: "/api/instance/settings",
+    cookies: admin,
+    headers: { origin },
+    payload: { accessContact: "\ud800" },
+  });
+  statuses.settings = settings.statusCode;
+  expect(statuses).toEqual({
+    "rule name": 400,
+    "rule comment": 400,
+    "rule ticketReference": 400,
+    folder: 400,
+    settings: 400,
+  });
+  const after = await workspace(admin);
+  expect(after.changeSet?.revision).toBe(draft.revision);
+  expect(after.rules.map((r) => r.id)).toEqual(["r1"]);
+});

@@ -1593,6 +1593,7 @@ async function submitDraft(
   n: number,
   setIdCase: (id: string) => string,
   comment?: string,
+  expected = 204,
 ) {
   await grantPublication();
   const user = await session(n);
@@ -1641,7 +1642,8 @@ async function submitDraft(
     "POST",
     { decision: "submit", revision, ...(comment && { comment }) },
   );
-  expect(submitted.statusCode, submitted.body).toBe(204);
+  expect(submitted.statusCode, submitted.body).toBe(expected);
+  if (expected !== 204) return undefined;
   let action = "submit";
   if (setIdCase(setId) !== setId) {
     // An approver rejects through the same route with the ID in upper case.
@@ -1667,16 +1669,26 @@ async function submitDraft(
 
 it("stores a verifiable entry when the Change set ID in the URL is upper case", async () => {
   const row = await submitDraft(931, (id) => id.toUpperCase());
+  if (!row) throw Error("Missing audit entry");
   expect(row.setId).toBe(row.subject.toLowerCase());
   expect(row.hash).toBe(
     auditHash({ ...row, timestamp: row.timestamp.toISOString() }),
   );
 }, 30000);
 
-it("stores a verifiable entry when the review comment holds a lone surrogate", async () => {
+it("refuses a review comment with a lone surrogate before it reaches the audit log", async () => {
   // JSON "\ud800" in the request body parses to a lone UTF-16 surrogate.
-  const row = await submitDraft(932, (id) => id, "looks fine " + "\uD800");
-  expect(row.hash).toBe(
-    auditHash({ ...row, timestamp: row.timestamp.toISOString() }),
-  );
+  // The API refuses it (400); audit-hash-roundtrip.db.test.ts covers the
+  // writer for such text from other callers.
+  expect(
+    await submitDraft(932, (id) => id, "looks fine " + "\uD800", 400),
+  ).toBeUndefined();
+  expect(
+    await owner
+      .selectFrom("audit_entry")
+      .select("id")
+      .where("action", "=", "submit")
+      .where("actorId", "=", "principal-932")
+      .execute(),
+  ).toEqual([]);
 }, 30000);
