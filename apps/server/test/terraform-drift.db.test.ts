@@ -2936,3 +2936,99 @@ it("withdraws auto-merge in each Terraform Environment from its own run", async 
     { subject: other.url, result: "withdrawn", actorId: "nsgfw" },
   ]);
 }, 90_000);
+
+it("reports Azure Drift on an NSG whose Terraform pull request waits for a person to merge", async () => {
+  const { pulls, fake, terraform, drift } = await terraformEnvironment();
+  // "Merge pull requests automatically" is off: the pull request waits for a person (ADR 0010).
+  await sql`update environment set terraform_settings=terraform_settings||'{"autoMerge":false}'::jsonb where id=${envId}`.execute(
+    db,
+  );
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const draft = await edit(owner, "tf-wait", "Terraform waits", "create");
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect([...pulls.values()].map((p) => p.state)).toEqual(["open"]);
+
+  // While the pull request waits, someone adds a rule in the portal.
+  const resource = live(fake, nsg);
+  resource.properties.securityRules = [
+    {
+      name: "portal-rdp",
+      properties: {
+        priority: 3000,
+        direction: "Inbound",
+        access: "Allow",
+        protocol: "Tcp",
+        sourcePortRange: "*",
+        sourceAddressPrefix: "*",
+        destinationAddressPrefix: zone.prefixes[0],
+        destinationPortRange: "3389",
+      },
+    },
+    ...(resource.properties.securityRules as unknown[]),
+  ];
+  fake.changes(nsg);
+  await drift.observe(tenantId, envId);
+  // The merge's apply would revert it; a person must see it first (ADR 0026).
+  expect(
+    (await report(owner)).resources.map((r) => [r.resourceId, r.kind]),
+  ).toContainEqual([nsg, "nsg"]);
+}, 60_000);
+
+it("reports Azure Drift while armed auto-merge waits, and skips the NSG once the pull request merged", async () => {
+  const { git, pulls, fake, terraform, drift } = await terraformEnvironment();
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const draft = await edit(owner, "tf-armed", "Terraform armed", "create");
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(git.mergeWhenAllowed).toHaveBeenCalledOnce();
+  // GitHub holds the armed auto-merge for a review and asks for nothing more.
+  git.mergeWhenAllowed.mockImplementation(() => Promise.resolve());
+  const [pull] = [...pulls.values()];
+  if (!pull) throw new Error("Missing pull request");
+  expect(pull.state).toBe("open");
+
+  // The step's own pending change is no Drift.
+  fake.changes(nsg);
+  await drift.observe(tenantId, envId);
+  expect((await report(owner)).resources).toEqual([]);
+
+  const resource = live(fake, nsg);
+  resource.properties.securityRules = [
+    {
+      name: "portal-rdp",
+      properties: {
+        priority: 3000,
+        direction: "Inbound",
+        access: "Allow",
+        protocol: "Tcp",
+        sourcePortRange: "*",
+        sourceAddressPrefix: "*",
+        destinationAddressPrefix: zone.prefixes[0],
+        destinationPortRange: "3389",
+      },
+    },
+    ...(resource.properties.securityRules as unknown[]),
+  ];
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect(
+    (await report(owner)).resources.map((r) => [r.resourceId, r.kind]),
+  ).toContainEqual([nsg, "nsg"]);
+
+  // GitHub merges; the apply may now change Azure at any time.
+  pull.state = "merged";
+  await terraform.deploy(tenantId, envId);
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect(
+    (await report(owner)).resources.map((r) => r.resourceId),
+  ).not.toContain(nsg);
+}, 60_000);

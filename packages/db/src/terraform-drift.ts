@@ -25,6 +25,7 @@ import { publicationLock } from "./deployment-plan.js";
 import {
   armBaseline,
   deployedArmCheckpoint,
+  writeInflight,
   type DeployedArmCheckpoint,
 } from "./deployed-arm-checkpoint.js";
 import { recoveryStatus } from "./instance-recovery.js";
@@ -416,7 +417,7 @@ export async function terraformRootFindings(
           and (${inManagedAsg} or exists(select from jsonb_array_elements(d.differences) x
             where x->>'field' like 'applicationSecurityGroups/%' and x->>'deployed'='false'))))
       and not exists(select from arm_resource_write w where w.environment_id=d.environment_id
-        and lower(w.resource_id)=d.resource_id and w.status='inflight')
+        and lower(w.resource_id)=d.resource_id and ${writeInflight("w")})
       order by d.resource_id`.execute(db)
   ).rows;
   const files = (
