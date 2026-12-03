@@ -94,64 +94,67 @@ Korrektur im Script: e2e mit `--workers=2` (entspricht ubuntu-latest), test-imag
 
 ## Hypothesen
 
-| #   | System                       | Verdacht                                                                                                                                                                                                                                                  | Methode                                                                                                                                                                         | Status                                                                                                      |
-| --- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| H1  | Deployments (ARM)            | Verbindungsabbruch/Timeout beim ARM-GET in Stage 2 (Drift-Pre-check) und im Overwrite-Pre-check beendet das Deployment endgültig („Live deployment pre-check unavailable.“), statt wie ein 5xx zu retryen (architecture.md „Retry unit“)                  | Write-Plan-Simulation mit Fake-Transport (Agent Deployment)                                                                                                                     | bestätigt → B1                                                                                              |
-| H2  | Deployments (ARM)            | HTTP 500/Netzfehler beim Permission-Read lässt alle Writes der Subscription mit „Deployment permissions unavailable.“ scheitern                                                                                                                           | Write-Plan-Simulation                                                                                                                                                           | bestätigt → B2                                                                                              |
-| H3  | Deployments (ARM)            | 403 AuthorizationFailed auf einen Write ist sofort permanent; die laut architecture.md vorgeschriebene erneute Permission-Prüfung fehlt                                                                                                                   | Write-Plan-Simulation                                                                                                                                                           | bestätigt (Test), Fix offen                                                                                 |
-| H4  | Audit Log                    | Writer hasht JS-Werte, PostgreSQL speichert anders (Großschreib-UUID in `setId`, Lone Surrogate in Freitext) → Hash-Chain dauerhaft „broken“, durch jeden Editor/Approver auslösbar                                                                       | Roundtrip-Test append → verify                                                                                                                                                  | bestätigt → B3                                                                                              |
-| H5  | Audit Log / Terraform        | Restore eines Hand-Edits wird doppelt auditiert (Provider ruft `beforeCreate` zweimal) und hält den globalen Audit-Lock während der GitHub/Azure-DevOps-Requests                                                                                          | Fake-Provider mit zwei Hook-Aufrufen, `pg_locks`                                                                                                                                | bestätigt → B4                                                                                              |
-| H6  | Import                       | Cycle break schließt beim gemeinsamen Onboarding zweier Zones einen Flow auf der NSG der anderen Zone ohne `cycleClosure`-Warning (ADR 0011)                                                                                                              | Property-Test mit zufälligen Legacy-NSGs (Seeds 13, 410, 953) + minimaler Test                                                                                                  | bestätigt → B5                                                                                              |
-| H7  | Autorisierung                | Editor einer Zone sieht nach einem nie eingereichten Draft any→any die ganze Rule base                                                                                                                                                                    | Authz-Matrix, db-Test                                                                                                                                                           | bestätigt, aber Code folgt ADR 0012 wörtlich → Beobachtung/Manuell prüfen                                   |
-| H8  | Import                       | Einseitige `VirtualNetwork`-Allows schließen Flows ohne flow-genaue Note                                                                                                                                                                                  | Property-Test Seed 39                                                                                                                                                           | unbestätigt (ADR 0011 nennt VirtualNetwork-Verdikte approximativ)                                           |
-| H9  | Deployments                  | Write, der nie gesendet wurde, wird nach `outsideEnvironment` beim zweiten `sendBarrier` als `uncertain` markiert                                                                                                                                         | Code-Review                                                                                                                                                                     | unbestätigt                                                                                                 |
-| H10 | Audit                        | NUL (`�`) in einem Kommentar → INSERT scheitert, 500 statt 400                                                                                                                                                                                            | Code-Review                                                                                                                                                                     | bestätigt → B8 (500 statt 400, PostgreSQL 22021/22P05)                                                      |
-| H11 | Autorisierung                | `claimExpiryProposal` ohne Service-Principal-Guard; `zoneScopes()` schreibt `vnetId` gemischt groß/klein (fail closed)                                                                                                                                    | Code-Review                                                                                                                                                                     | bestätigt (Guard-Teil) → B16; `vnetId`-Teil fail closed                                                     |
-| H12 | Runtime                      | `/readyz` bei verlorener DB-Verbindung                                                                                                                                                                                                                    | lokaler Start, PostgreSQL gestoppt/gestartet                                                                                                                                    | widerlegt: 503 sofort, 200 eine Sekunde nach Neustart                                                       |
-| H13 | API                          | Routen fehlen in `/api/openapi.json`                                                                                                                                                                                                                      | Abgleich Routen vs. OpenAPI                                                                                                                                                     | widerlegt: nur im Recovery mode ausgeblendete Routen                                                        |
-| H14 | Translation Engine           | Inkrementelle Translation verpasst die Änderung eines source-seitigen Deny, wenn in der Ziel-Zone ein Private Endpoint erscheint/verschwindet (Zone wechselt zwischen ASG-Referenz und IP-Fallback); Version ≠ volle Translation                          | Differential inkrementell vs. voll, 3000 Seeds (Fehler nur bei Endpoint-Edits, Seeds 259, 544, 621, 889, 1749)                                                                  | bestätigt → B6                                                                                              |
-| H15 | Translation Engine           | Step 5 behandelt ASG-Referenzen nie als bekanntes Ziel (Beispiel 16 aus translation-engine.md scheitert)                                                                                                                                                  | Table-driven Test                                                                                                                                                               | bestätigt, Fix ändert NSG-Ausgabe → Manuell prüfen                                                          |
-| H16 | Rule warnings                | Warning „not enforced for Zone X (Application Gateway v2)“ fehlt                                                                                                                                                                                          | Table-driven Test                                                                                                                                                               | bestätigt, Feature-Lücke → Manuell prüfen                                                                   |
-| H17 | Translation Engine           | Step 5 lässt Source-Deny weg, obwohl sich Source-Adressen mit anderer Zone überlappen (z. B. gleiche AKS-Extra-Prefixes) → Flow-Verdikt ändert sich                                                                                                       | Property-Test Overlap-Differential                                                                                                                                              | ADR-Zweifel → Beobachtung                                                                                   |
-| H18 | Rebase / Folders             | Rule-Move (POST /api/rules/actions) in einen Folder überschreibt bei Rebase eine parallele Platzierung derselben Rule in einen anderen Folder ohne Folder-Konflikt (ADR 0021)                                                                             | Race-Tests zwischen zwei Change sets (Agent Rebase/Concurrency)                                                                                                                 | bestätigt → B9                                                                                              |
-| H19 | Drift / Terraform            | Drift auf einer NSG mit offenem Terraform-PR (wartet auf Merge durch Person) wird nie gemeldet, weil Writes ab PR-Publish `inflight` sind; der Apply nach dem Merge setzt sie still zurück (ADR 0010, 0026)                                               | Fake-Git + Mock-ARM, Portal-Änderung während PR offen                                                                                                                           | bestätigt → B10                                                                                             |
-| H20 | Drift / Adopt                | Zwei Rule-Drifts auf einer NSG: jede Adopt erzeugt einen eigenen Change set, keiner kann deployen (exakte Adopt-Regel), nur Overwrite bleibt                                                                                                              | db-Test mit zwei Portal-Rules                                                                                                                                                   | bestätigt, Fix verlangt Designentscheidung → Manuell prüfen                                                 |
-| H21 | Rebase                       | Draft löscht Rule R, Head hat R verschoben → kein Konflikt                                                                                                                                                                                                | Code-Review                                                                                                                                                                     | unbestätigt (ADR 0007 mehrdeutig)                                                                           |
-| H22 | Drift / Terraform            | Auto-Merge armed, GitHub merged Stunden später: dazwischen entstandene Drift ungeprüft                                                                                                                                                                    | Code-Review                                                                                                                                                                     | unbestätigt; Fix für B10 deckt es voraussichtlich mit ab                                                    |
-| H23 | Drift / Overwrite            | `requestOverwrite` übergibt `automatic=false` auch für automatische Requests (`drift-overwrite.ts:126`)                                                                                                                                                   | Code-Review                                                                                                                                                                     | unbestätigt, Wirkung nur auf Audit-Scope                                                                    |
-| H24 | Grants / Compose             | Getrennter Worker-Login hat nur SELECT auf `service_tag_catalog`; der tägliche Service-Tag-Refresh scheitert still, Service-Tag-Objects lassen sich nie anlegen (operations-reference.md: Worker braucht DML)                                             | db-Test mit den echten Split-Grants wie `infra/compose/grants.sh`                                                                                                               | bestätigt → B11                                                                                             |
-| H25 | Grants / Upgrade             | `grants.sh` ist nicht idempotent: ab dem zweiten Lauf (und nach Upgrade über 049) erhält der Worker INSERT auf `drift_adoption`                                                                                                                           | Privilegien-Matrix vor/nach erneutem Lauf, Upgrade von Release #187/#216                                                                                                        | bestätigt, aber Migration 049 gewährt das laut Kommentar absichtlich jeder Overwrite-Rolle → Manuell prüfen |
-| H26 | Daten / Upgrade              | Befülltes Upgrade 046 → aktuell verliert Daten oder bricht die Audit-Chain                                                                                                                                                                                | Seed + Migration + `verifyAuditIfDue`                                                                                                                                           | widerlegt                                                                                                   |
-| H27 | Console                      | Rail-Dot der Deployments zeigt einen `waiting` Deployment nicht als aktiv (console.md)                                                                                                                                                                    | Table-Test mit `renderToStaticMarkup`                                                                                                                                           | bestätigt → B12                                                                                             |
-| H28 | Console                      | Stage-1-Pre-check scheitert beim Commit (409 `precheckFailed` mit `detail`): CommitDialog zeigt „Reload and review“ statt Drift/Policy-Grund (`apps/web/src/Versions.tsx:148-163, 321-326, 608`)                                                          | Code-Review; Beweis braucht jsdom oder e2e                                                                                                                                      | unbestätigt (Kandidat für Linux-e2e-Runde)                                                                  |
-| H29 | Console                      | Review-Dialog rendert „0“, wenn `managedAsgs` für einen Scoped Reader leer ist (`DraftBar.tsx:462`)                                                                                                                                                       | Code-Review                                                                                                                                                                     | unbestätigt                                                                                                 |
-| H30 | Autorisierung                | `GET /api/versions` zeigt Description, Ticket, Committer und Change-set-ID aller Versions jedem Scoped Reader (ADR 0012: „Every API that lists … Versions … must apply the same filter“)                                                                  | Contract-Fuzzing + Scoped Viewer                                                                                                                                                | bestätigt → B13                                                                                             |
-| H31 | API-Validierung              | Einzelnes UTF-16-Surrogate in Freitext (gültiges JSON) → jsonb 22P02 → 500 auf Rules, Folders, Instance Settings                                                                                                                                          | Schema-getriebenes Fuzzing (~680 Requests)                                                                                                                                      | bestätigt → B8                                                                                              |
-| H32 | API-Validierung              | `from`/`to` = `…T23:59:60Z` im Audit-Filter: ajv akzeptiert, `new Date()` ungültig → 500                                                                                                                                                                  | Fuzzing                                                                                                                                                                         | bestätigt → B14                                                                                             |
-| H33 | API                          | Deployment-Responses mit `schema.response` verlieren Felder (fast-json-stringify)                                                                                                                                                                         | Vergleich HTTP vs. DB-Ergebnis                                                                                                                                                  | unbestätigt (nur leeres Deployment geprüft)                                                                 |
-| H34 | API                          | DELETE Schedule auf unbekannten Change set → 403 statt dokumentiert 204                                                                                                                                                                                   | Fuzzing                                                                                                                                                                         | unbestätigt                                                                                                 |
-| H35 | Plattform                    | Zeitzonen- oder Locale-Abhängigkeit (Datumsgrenzen, Sortierung, Groß/Klein) in Engine, Model, DB-Helpern, Console-Helpern                                                                                                                                 | Linux-Container node:24-bookworm, `pnpm test:unit` auf `b5f18d41` unter TZ=Pacific/Chatham, America/St_Johns, Asia/Kathmandu, UTC und LANG de_DE, tr_TR, C sowie ohne ICU-Daten | widerlegt: 4× 80 Files / 562 Tests grün                                                                     |
-| H36 | Translation Engine           | Metamorphe Relationen (Umbenennen, Umordnen, CIDR-Split, disabled/shadowed Rule, Swap disjunkter Rules, Expandieren, Stabilität von Namen/Priorities, Azure-Constraints, Affected Zones ⊇ geänderte Flows)                                                | Metamorphes Testen, mehrere Tausend Seeds je Relation, ~43 000 inkrementelle Edits                                                                                              | widerlegt (nur dokumentiertes Verhalten oder bekannte H15/H16)                                              |
-| H37 | Deployments                  | Crash/Restart an jeder Step-Boundary verletzt Write Order, Settle Time, Barriers, Idempotenz oder Audit                                                                                                                                                   | Fault Injection: Kill nach jedem ARM-Request (sync k=1..41, async k=5..49) und PostgreSQL-Verbindungsabbruch nach 121 Mutations-Statements, Lease-Ablauf, frischer Worker       | widerlegt für Write Order; Nebenbefund → B15                                                                |
-| H38 | Deployments                  | Worker mit abgelaufenem Lease sendet nach dem letzten Permit-Check noch einen PUT parallel zum neuen Lease-Holder (`arm-deployments.ts:598`, `withRecoveryWrite` prüft den Lease nicht); ETag `If-Match` sollte einen der beiden mit 412 scheitern lassen | Code-Review                                                                                                                                                                     | unbestätigt                                                                                                 |
-| H39 | Approvals                    | Approval eines Gruppen-Approvers zählt beim späteren Commit nicht mehr, wenn die Person seit 15 min keinen eigenen Request hatte (`bearer_membership.checked_at` veraltet)                                                                                | Missbrauchs-/Timing-Tests Emergency, Schedule, Expiry (Runde 5)                                                                                                                 | bestätigt, fail closed → Manuell prüfen                                                                     |
-| H40 | Scheduled Commits            | Geplanter Commit eines Gruppen-Editors oder InstanceAdmins scheitert zur geplanten Zeit aus demselben Grund                                                                                                                                               | wie H39                                                                                                                                                                         | bestätigt, fail closed → Manuell prüfen                                                                     |
-| H41 | Emergency Commit             | Rejection eines Emergency Commits wird verweigert, wenn sich der Revert nicht vorbereiten lässt                                                                                                                                                           | wie H39                                                                                                                                                                         | unbestätigt                                                                                                 |
-| H42 | Migrationen                  | Upgrade-Pfade (006, 015c, 019, 036, 046, 049 → HEAD) ergeben ein anderes Schema/andere Rechte als eine frische Installation                                                                                                                               | Schema-Diff `pg_dump --schema-only` + Katalog-Queries + Grants mit Split-Rollen (Runde 5)                                                                                       | widerlegt (nur bekannte H25 und redundante Column-Grants)                                                   |
-| H43 | Git (GitHub)                 | `readFile` liest Data contract files über 1 MB nicht (Contents-API liefert `encoding: "none"`)                                                                                                                                                            | Protokoll-Konformität gegen Fake-Transport nach GitHub-Doku (Runde 6a)                                                                                                          | bestätigt → B17                                                                                             |
-| H44 | Git (Azure DevOps)           | `changedFiles` meldet eine ungültige Tree-Antwort nicht als `UnverifiableRevision`, der Step pollt statt zu scheitern                                                                                                                                     | wie H43                                                                                                                                                                         | nur mit einer Antwort reproduzierbar, die Azure DevOps nicht liefert → Beobachtung                          |
-| H45 | Alerts / Inventory Adopt     | Alert eines hängenden automatischen Adopts wird vom Worker verworfen statt gesendet (Schlüssel `automatic_since` ≠ Submission `submitted_at`, `policy_pending`)                                                                                           | Spec-Traceability: jede normative Aussage zu Alerts gegen Code und Test (Runde 6c)                                                                                              | bestätigt → B18                                                                                             |
-| H46 | Audit / Alerts               | Gebrochene Hash-Chain erreicht den Alert-Channel nicht (architecture.md:101), nur Health-View und stdout                                                                                                                                                  | wie H45                                                                                                                                                                         | bestätigt → Manuell prüfen (neue Alert-Art + Migration, Runbook widerspricht)                               |
-| H47 | Alerts / Rule expiry         | `alert_expiry_once` ohne Zeitdimension: ein Hold-Grund A → B → A oder ein verschobenes und zurückgelegtes Expiry-Datum wird nicht erneut gemeldet                                                                                                         | wie H45                                                                                                                                                                         | unbestätigt                                                                                                 |
-| H48 | Runtime / Container          | Lifecycle des Production-Images: parallele Migrationen, SIGTERM in jeder Phase, PostgreSQL-Neustart, Fehlkonfiguration, Read-only/fremde UID                                                                                                              | Linux+Docker-Szenarien gegen das gebaute Image (Runde 6b, Thread „nsgfw Bughunt Runde 6b Container-Lifecycle (Linux+Docker)“)                                                   | bestätigt (SIGTERM beim Start und im migrate ignoriert) → B19; Rest korrekt                                 |
-| H49 | Alerts (Teams)               | Rule ID mit Markdown-Link erscheint als klickbarer Link in der Teams Adaptive Card                                                                                                                                                                        | Taint-Analyse Quellen → Senken (Runde 7a)                                                                                                                                       | bestätigt → B20                                                                                             |
-| H50 | Rule expiry                  | Validierung lässt `expiryDate = heute` zu, der Worker behandelt heute als abgelaufen (Öffnen und sofortiges Schließen per Tool-Commit)                                                                                                                    | Grenzwertanalyse Zeit (Runde 7b)                                                                                                                                                | bestätigt, beide Semantiken durch Tests fixiert → Manuell prüfen                                            |
-| H51 | Scheduled Commits / API      | Schedule-Zeitpunkt im Jahr 0000 → 500 (PostgreSQL 22008)                                                                                                                                                                                                  | wie H50                                                                                                                                                                         | bestätigt → B21                                                                                             |
-| H52 | Sessions / Step-up           | Keine Clock-Skew-Toleranz für `auth_time`; App-, DB- und Entra-Uhr gemischt (Step-up 428-Schleife, Recovery-Start)                                                                                                                                        | wie H50                                                                                                                                                                         | unbestätigt                                                                                                 |
-| H53 | Sessions                     | 60-min-Idle-Timeout greift nie, solange ein Console-Tab pollt (5-s-/30-s-Intervalle zählen als Aktivität)                                                                                                                                                 | wie H50                                                                                                                                                                         | unbestätigt (Designfrage)                                                                                   |
-| H54 | Deployments ARM vs Terraform | ARM-Write-Pfad und Data contract führen für dieselbe Version zu unterschiedlichen NSGs (Rules, Tags, Associations, ASG-Mitgliedschaften, Reihenfolge)                                                                                                     | Differentielles Testen der zwei Backends, Property-Test über zufällige Rule bases (Runde 8a)                                                                                    | widerlegt (gleich per Konstruktion)                                                                         |
-| H55 | Terraform                    | NSG ohne `region` im gepinnten Inventory (Pre-Import-Adopt) bricht den Terraform-Stage mit „Incomplete Terraform NSG target“ ab, ARM fällt auf die Live-Location zurück (`deployment-plan.ts:928-930`, `terraform-stages.ts:224-225`)                     | wie H54                                                                                                                                                                         | unbestätigt                                                                                                 |
-| H56 | Terraform                    | Ein applyTimeout-Stage, dessen Apply später doch lief, hinterlässt State, den `deployed_state` nicht kennt; die nächste Version ohne Write dafür zerstört die Ressource                                                                                   | wie H54                                                                                                                                                                         | unbestätigt                                                                                                 |
+| #   | System                              | Verdacht                                                                                                                                                                                                                                                  | Methode                                                                                                                                                                         | Status                                                                                                      |
+| --- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| H1  | Deployments (ARM)                   | Verbindungsabbruch/Timeout beim ARM-GET in Stage 2 (Drift-Pre-check) und im Overwrite-Pre-check beendet das Deployment endgültig („Live deployment pre-check unavailable.“), statt wie ein 5xx zu retryen (architecture.md „Retry unit“)                  | Write-Plan-Simulation mit Fake-Transport (Agent Deployment)                                                                                                                     | bestätigt → B1                                                                                              |
+| H2  | Deployments (ARM)                   | HTTP 500/Netzfehler beim Permission-Read lässt alle Writes der Subscription mit „Deployment permissions unavailable.“ scheitern                                                                                                                           | Write-Plan-Simulation                                                                                                                                                           | bestätigt → B2                                                                                              |
+| H3  | Deployments (ARM)                   | 403 AuthorizationFailed auf einen Write ist sofort permanent; die laut architecture.md vorgeschriebene erneute Permission-Prüfung fehlt                                                                                                                   | Write-Plan-Simulation                                                                                                                                                           | bestätigt (Test), Fix offen                                                                                 |
+| H4  | Audit Log                           | Writer hasht JS-Werte, PostgreSQL speichert anders (Großschreib-UUID in `setId`, Lone Surrogate in Freitext) → Hash-Chain dauerhaft „broken“, durch jeden Editor/Approver auslösbar                                                                       | Roundtrip-Test append → verify                                                                                                                                                  | bestätigt → B3                                                                                              |
+| H5  | Audit Log / Terraform               | Restore eines Hand-Edits wird doppelt auditiert (Provider ruft `beforeCreate` zweimal) und hält den globalen Audit-Lock während der GitHub/Azure-DevOps-Requests                                                                                          | Fake-Provider mit zwei Hook-Aufrufen, `pg_locks`                                                                                                                                | bestätigt → B4                                                                                              |
+| H6  | Import                              | Cycle break schließt beim gemeinsamen Onboarding zweier Zones einen Flow auf der NSG der anderen Zone ohne `cycleClosure`-Warning (ADR 0011)                                                                                                              | Property-Test mit zufälligen Legacy-NSGs (Seeds 13, 410, 953) + minimaler Test                                                                                                  | bestätigt → B5                                                                                              |
+| H7  | Autorisierung                       | Editor einer Zone sieht nach einem nie eingereichten Draft any→any die ganze Rule base                                                                                                                                                                    | Authz-Matrix, db-Test                                                                                                                                                           | bestätigt, aber Code folgt ADR 0012 wörtlich → Beobachtung/Manuell prüfen                                   |
+| H8  | Import                              | Einseitige `VirtualNetwork`-Allows schließen Flows ohne flow-genaue Note                                                                                                                                                                                  | Property-Test Seed 39                                                                                                                                                           | unbestätigt (ADR 0011 nennt VirtualNetwork-Verdikte approximativ)                                           |
+| H9  | Deployments                         | Write, der nie gesendet wurde, wird nach `outsideEnvironment` beim zweiten `sendBarrier` als `uncertain` markiert                                                                                                                                         | Code-Review                                                                                                                                                                     | unbestätigt                                                                                                 |
+| H10 | Audit                               | NUL (`�`) in einem Kommentar → INSERT scheitert, 500 statt 400                                                                                                                                                                                            | Code-Review                                                                                                                                                                     | bestätigt → B8 (500 statt 400, PostgreSQL 22021/22P05)                                                      |
+| H11 | Autorisierung                       | `claimExpiryProposal` ohne Service-Principal-Guard; `zoneScopes()` schreibt `vnetId` gemischt groß/klein (fail closed)                                                                                                                                    | Code-Review                                                                                                                                                                     | bestätigt (Guard-Teil) → B16; `vnetId`-Teil fail closed                                                     |
+| H12 | Runtime                             | `/readyz` bei verlorener DB-Verbindung                                                                                                                                                                                                                    | lokaler Start, PostgreSQL gestoppt/gestartet                                                                                                                                    | widerlegt: 503 sofort, 200 eine Sekunde nach Neustart                                                       |
+| H13 | API                                 | Routen fehlen in `/api/openapi.json`                                                                                                                                                                                                                      | Abgleich Routen vs. OpenAPI                                                                                                                                                     | widerlegt: nur im Recovery mode ausgeblendete Routen                                                        |
+| H14 | Translation Engine                  | Inkrementelle Translation verpasst die Änderung eines source-seitigen Deny, wenn in der Ziel-Zone ein Private Endpoint erscheint/verschwindet (Zone wechselt zwischen ASG-Referenz und IP-Fallback); Version ≠ volle Translation                          | Differential inkrementell vs. voll, 3000 Seeds (Fehler nur bei Endpoint-Edits, Seeds 259, 544, 621, 889, 1749)                                                                  | bestätigt → B6                                                                                              |
+| H15 | Translation Engine                  | Step 5 behandelt ASG-Referenzen nie als bekanntes Ziel (Beispiel 16 aus translation-engine.md scheitert)                                                                                                                                                  | Table-driven Test                                                                                                                                                               | bestätigt, Fix ändert NSG-Ausgabe → Manuell prüfen                                                          |
+| H16 | Rule warnings                       | Warning „not enforced for Zone X (Application Gateway v2)“ fehlt                                                                                                                                                                                          | Table-driven Test                                                                                                                                                               | bestätigt, Feature-Lücke → Manuell prüfen                                                                   |
+| H17 | Translation Engine                  | Step 5 lässt Source-Deny weg, obwohl sich Source-Adressen mit anderer Zone überlappen (z. B. gleiche AKS-Extra-Prefixes) → Flow-Verdikt ändert sich                                                                                                       | Property-Test Overlap-Differential                                                                                                                                              | ADR-Zweifel → Beobachtung                                                                                   |
+| H18 | Rebase / Folders                    | Rule-Move (POST /api/rules/actions) in einen Folder überschreibt bei Rebase eine parallele Platzierung derselben Rule in einen anderen Folder ohne Folder-Konflikt (ADR 0021)                                                                             | Race-Tests zwischen zwei Change sets (Agent Rebase/Concurrency)                                                                                                                 | bestätigt → B9                                                                                              |
+| H19 | Drift / Terraform                   | Drift auf einer NSG mit offenem Terraform-PR (wartet auf Merge durch Person) wird nie gemeldet, weil Writes ab PR-Publish `inflight` sind; der Apply nach dem Merge setzt sie still zurück (ADR 0010, 0026)                                               | Fake-Git + Mock-ARM, Portal-Änderung während PR offen                                                                                                                           | bestätigt → B10                                                                                             |
+| H20 | Drift / Adopt                       | Zwei Rule-Drifts auf einer NSG: jede Adopt erzeugt einen eigenen Change set, keiner kann deployen (exakte Adopt-Regel), nur Overwrite bleibt                                                                                                              | db-Test mit zwei Portal-Rules                                                                                                                                                   | bestätigt, Fix verlangt Designentscheidung → Manuell prüfen                                                 |
+| H21 | Rebase                              | Draft löscht Rule R, Head hat R verschoben → kein Konflikt                                                                                                                                                                                                | Code-Review                                                                                                                                                                     | unbestätigt (ADR 0007 mehrdeutig)                                                                           |
+| H22 | Drift / Terraform                   | Auto-Merge armed, GitHub merged Stunden später: dazwischen entstandene Drift ungeprüft                                                                                                                                                                    | Code-Review                                                                                                                                                                     | unbestätigt; Fix für B10 deckt es voraussichtlich mit ab                                                    |
+| H23 | Drift / Overwrite                   | `requestOverwrite` übergibt `automatic=false` auch für automatische Requests (`drift-overwrite.ts:126`)                                                                                                                                                   | Code-Review                                                                                                                                                                     | unbestätigt, Wirkung nur auf Audit-Scope                                                                    |
+| H24 | Grants / Compose                    | Getrennter Worker-Login hat nur SELECT auf `service_tag_catalog`; der tägliche Service-Tag-Refresh scheitert still, Service-Tag-Objects lassen sich nie anlegen (operations-reference.md: Worker braucht DML)                                             | db-Test mit den echten Split-Grants wie `infra/compose/grants.sh`                                                                                                               | bestätigt → B11                                                                                             |
+| H25 | Grants / Upgrade                    | `grants.sh` ist nicht idempotent: ab dem zweiten Lauf (und nach Upgrade über 049) erhält der Worker INSERT auf `drift_adoption`                                                                                                                           | Privilegien-Matrix vor/nach erneutem Lauf, Upgrade von Release #187/#216                                                                                                        | bestätigt, aber Migration 049 gewährt das laut Kommentar absichtlich jeder Overwrite-Rolle → Manuell prüfen |
+| H26 | Daten / Upgrade                     | Befülltes Upgrade 046 → aktuell verliert Daten oder bricht die Audit-Chain                                                                                                                                                                                | Seed + Migration + `verifyAuditIfDue`                                                                                                                                           | widerlegt                                                                                                   |
+| H27 | Console                             | Rail-Dot der Deployments zeigt einen `waiting` Deployment nicht als aktiv (console.md)                                                                                                                                                                    | Table-Test mit `renderToStaticMarkup`                                                                                                                                           | bestätigt → B12                                                                                             |
+| H28 | Console                             | Stage-1-Pre-check scheitert beim Commit (409 `precheckFailed` mit `detail`): CommitDialog zeigt „Reload and review“ statt Drift/Policy-Grund (`apps/web/src/Versions.tsx:148-163, 321-326, 608`)                                                          | Code-Review; Beweis braucht jsdom oder e2e                                                                                                                                      | unbestätigt (Kandidat für Linux-e2e-Runde)                                                                  |
+| H29 | Console                             | Review-Dialog rendert „0“, wenn `managedAsgs` für einen Scoped Reader leer ist (`DraftBar.tsx:462`)                                                                                                                                                       | Code-Review                                                                                                                                                                     | unbestätigt                                                                                                 |
+| H30 | Autorisierung                       | `GET /api/versions` zeigt Description, Ticket, Committer und Change-set-ID aller Versions jedem Scoped Reader (ADR 0012: „Every API that lists … Versions … must apply the same filter“)                                                                  | Contract-Fuzzing + Scoped Viewer                                                                                                                                                | bestätigt → B13                                                                                             |
+| H31 | API-Validierung                     | Einzelnes UTF-16-Surrogate in Freitext (gültiges JSON) → jsonb 22P02 → 500 auf Rules, Folders, Instance Settings                                                                                                                                          | Schema-getriebenes Fuzzing (~680 Requests)                                                                                                                                      | bestätigt → B8                                                                                              |
+| H32 | API-Validierung                     | `from`/`to` = `…T23:59:60Z` im Audit-Filter: ajv akzeptiert, `new Date()` ungültig → 500                                                                                                                                                                  | Fuzzing                                                                                                                                                                         | bestätigt → B14                                                                                             |
+| H33 | API                                 | Deployment-Responses mit `schema.response` verlieren Felder (fast-json-stringify)                                                                                                                                                                         | Vergleich HTTP vs. DB-Ergebnis                                                                                                                                                  | unbestätigt (nur leeres Deployment geprüft)                                                                 |
+| H34 | API                                 | DELETE Schedule auf unbekannten Change set → 403 statt dokumentiert 204                                                                                                                                                                                   | Fuzzing                                                                                                                                                                         | unbestätigt                                                                                                 |
+| H35 | Plattform                           | Zeitzonen- oder Locale-Abhängigkeit (Datumsgrenzen, Sortierung, Groß/Klein) in Engine, Model, DB-Helpern, Console-Helpern                                                                                                                                 | Linux-Container node:24-bookworm, `pnpm test:unit` auf `b5f18d41` unter TZ=Pacific/Chatham, America/St_Johns, Asia/Kathmandu, UTC und LANG de_DE, tr_TR, C sowie ohne ICU-Daten | widerlegt: 4× 80 Files / 562 Tests grün                                                                     |
+| H36 | Translation Engine                  | Metamorphe Relationen (Umbenennen, Umordnen, CIDR-Split, disabled/shadowed Rule, Swap disjunkter Rules, Expandieren, Stabilität von Namen/Priorities, Azure-Constraints, Affected Zones ⊇ geänderte Flows)                                                | Metamorphes Testen, mehrere Tausend Seeds je Relation, ~43 000 inkrementelle Edits                                                                                              | widerlegt (nur dokumentiertes Verhalten oder bekannte H15/H16)                                              |
+| H37 | Deployments                         | Crash/Restart an jeder Step-Boundary verletzt Write Order, Settle Time, Barriers, Idempotenz oder Audit                                                                                                                                                   | Fault Injection: Kill nach jedem ARM-Request (sync k=1..41, async k=5..49) und PostgreSQL-Verbindungsabbruch nach 121 Mutations-Statements, Lease-Ablauf, frischer Worker       | widerlegt für Write Order; Nebenbefund → B15                                                                |
+| H38 | Deployments                         | Worker mit abgelaufenem Lease sendet nach dem letzten Permit-Check noch einen PUT parallel zum neuen Lease-Holder (`arm-deployments.ts:598`, `withRecoveryWrite` prüft den Lease nicht); ETag `If-Match` sollte einen der beiden mit 412 scheitern lassen | Code-Review                                                                                                                                                                     | unbestätigt                                                                                                 |
+| H39 | Approvals                           | Approval eines Gruppen-Approvers zählt beim späteren Commit nicht mehr, wenn die Person seit 15 min keinen eigenen Request hatte (`bearer_membership.checked_at` veraltet)                                                                                | Missbrauchs-/Timing-Tests Emergency, Schedule, Expiry (Runde 5)                                                                                                                 | bestätigt, fail closed → Manuell prüfen                                                                     |
+| H40 | Scheduled Commits                   | Geplanter Commit eines Gruppen-Editors oder InstanceAdmins scheitert zur geplanten Zeit aus demselben Grund                                                                                                                                               | wie H39                                                                                                                                                                         | bestätigt, fail closed → Manuell prüfen                                                                     |
+| H41 | Emergency Commit                    | Rejection eines Emergency Commits wird verweigert, wenn sich der Revert nicht vorbereiten lässt                                                                                                                                                           | wie H39                                                                                                                                                                         | unbestätigt                                                                                                 |
+| H42 | Migrationen                         | Upgrade-Pfade (006, 015c, 019, 036, 046, 049 → HEAD) ergeben ein anderes Schema/andere Rechte als eine frische Installation                                                                                                                               | Schema-Diff `pg_dump --schema-only` + Katalog-Queries + Grants mit Split-Rollen (Runde 5)                                                                                       | widerlegt (nur bekannte H25 und redundante Column-Grants)                                                   |
+| H43 | Git (GitHub)                        | `readFile` liest Data contract files über 1 MB nicht (Contents-API liefert `encoding: "none"`)                                                                                                                                                            | Protokoll-Konformität gegen Fake-Transport nach GitHub-Doku (Runde 6a)                                                                                                          | bestätigt → B17                                                                                             |
+| H44 | Git (Azure DevOps)                  | `changedFiles` meldet eine ungültige Tree-Antwort nicht als `UnverifiableRevision`, der Step pollt statt zu scheitern                                                                                                                                     | wie H43                                                                                                                                                                         | nur mit einer Antwort reproduzierbar, die Azure DevOps nicht liefert → Beobachtung                          |
+| H45 | Alerts / Inventory Adopt            | Alert eines hängenden automatischen Adopts wird vom Worker verworfen statt gesendet (Schlüssel `automatic_since` ≠ Submission `submitted_at`, `policy_pending`)                                                                                           | Spec-Traceability: jede normative Aussage zu Alerts gegen Code und Test (Runde 6c)                                                                                              | bestätigt → B18                                                                                             |
+| H46 | Audit / Alerts                      | Gebrochene Hash-Chain erreicht den Alert-Channel nicht (architecture.md:101), nur Health-View und stdout                                                                                                                                                  | wie H45                                                                                                                                                                         | bestätigt → Manuell prüfen (neue Alert-Art + Migration, Runbook widerspricht)                               |
+| H47 | Alerts / Rule expiry                | `alert_expiry_once` ohne Zeitdimension: ein Hold-Grund A → B → A oder ein verschobenes und zurückgelegtes Expiry-Datum wird nicht erneut gemeldet                                                                                                         | wie H45                                                                                                                                                                         | unbestätigt                                                                                                 |
+| H48 | Runtime / Container                 | Lifecycle des Production-Images: parallele Migrationen, SIGTERM in jeder Phase, PostgreSQL-Neustart, Fehlkonfiguration, Read-only/fremde UID                                                                                                              | Linux+Docker-Szenarien gegen das gebaute Image (Runde 6b, Thread „nsgfw Bughunt Runde 6b Container-Lifecycle (Linux+Docker)“)                                                   | bestätigt (SIGTERM beim Start und im migrate ignoriert) → B19; Rest korrekt                                 |
+| H49 | Alerts (Teams)                      | Rule ID mit Markdown-Link erscheint als klickbarer Link in der Teams Adaptive Card                                                                                                                                                                        | Taint-Analyse Quellen → Senken (Runde 7a)                                                                                                                                       | bestätigt → B20                                                                                             |
+| H50 | Rule expiry                         | Validierung lässt `expiryDate = heute` zu, der Worker behandelt heute als abgelaufen (Öffnen und sofortiges Schließen per Tool-Commit)                                                                                                                    | Grenzwertanalyse Zeit (Runde 7b)                                                                                                                                                | bestätigt, beide Semantiken durch Tests fixiert → Manuell prüfen                                            |
+| H51 | Scheduled Commits / API             | Schedule-Zeitpunkt im Jahr 0000 → 500 (PostgreSQL 22008)                                                                                                                                                                                                  | wie H50                                                                                                                                                                         | bestätigt → B21                                                                                             |
+| H52 | Sessions / Step-up                  | Keine Clock-Skew-Toleranz für `auth_time`; App-, DB- und Entra-Uhr gemischt (Step-up 428-Schleife, Recovery-Start)                                                                                                                                        | wie H50                                                                                                                                                                         | unbestätigt                                                                                                 |
+| H53 | Sessions                            | 60-min-Idle-Timeout greift nie, solange ein Console-Tab pollt (5-s-/30-s-Intervalle zählen als Aktivität)                                                                                                                                                 | wie H50                                                                                                                                                                         | unbestätigt (Designfrage)                                                                                   |
+| H54 | Deployments ARM vs Terraform        | ARM-Write-Pfad und Data contract führen für dieselbe Version zu unterschiedlichen NSGs (Rules, Tags, Associations, ASG-Mitgliedschaften, Reihenfolge)                                                                                                     | Differentielles Testen der zwei Backends, Property-Test über zufällige Rule bases (Runde 8a)                                                                                    | widerlegt (gleich per Konstruktion)                                                                         |
+| H55 | Terraform                           | NSG ohne `region` im gepinnten Inventory (Pre-Import-Adopt) bricht den Terraform-Stage mit „Incomplete Terraform NSG target“ ab, ARM fällt auf die Live-Location zurück (`deployment-plan.ts:928-930`, `terraform-stages.ts:224-225`)                     | wie H54                                                                                                                                                                         | unbestätigt                                                                                                 |
+| H56 | Terraform                           | Ein applyTimeout-Stage, dessen Apply später doch lief, hinterlässt State, den `deployed_state` nicht kennt; die nächste Version ohne Write dafür zerstört die Ressource                                                                                   | wie H54                                                                                                                                                                         | unbestätigt                                                                                                 |
+| H57 | Translation Engine (Crossing flows) | `policyDeltas` paart jede alte mit jeder neuen First-match-Entscheidung (~n⁴): ein Ein-Rule-Edit auf einer NSG mit 500 Rows dauert 12,5 s, hochgerechnet ~50 min bei 1 994 Rows; Preview, Commit und Deployment-Planer hängen                             | Adversarial-Complexity-Test, Wachstumskurven (Runde 9a)                                                                                                                         | bestätigt (hoch) → Manuell prüfen (Algorithmus-Umbau)                                                       |
+| H58 | Translation Engine (Limits)         | Das NSG-Rule-Limit wird erst geprüft, nachdem alle Zones fertig gepackt sind (`targets.ts:45-58` vor `measureNsg`); 10 000 Objects × 80 Zones = 1,5 GB Heap                                                                                               | wie H57                                                                                                                                                                         | bestätigt (mittel) → Manuell prüfen                                                                         |
+| H59 | Preview-Pool                        | Ein abstürzender Preview-Worker (OOM) wird jede Sekunde neu gestartet; Previews haben kein Zeitbudget, vier pathologische Previews belegen alle Slots                                                                                                     | wie H57                                                                                                                                                                         | unbestätigt                                                                                                 |
 
 ## Bugs
 
@@ -226,6 +229,9 @@ Korrektur im Script: e2e mit `--workers=2` (entspricht ubuntu-latest), test-imag
 
 - **Groß-/Kleinschreibung der Managed-NSG-ID im Data contract (Runde 8a).** `packages/contract/src/index.ts:69` nimmt `name` und `parent_id` aus der ungekürzten `managedNsgId`; ändert sich deren Schreibweise zwischen Versionen, könnte azapi die NSG ersetzen (destroy/create), ARM vergleicht case-insensitiv. Nur mit Terraform gegen echtes Azure prüfbar (docs/runbooks/nightly-azure.md). Ebenso offen: ob die azurerm-ASG-Association bei kleingeschriebenen ASG-/NIC-IDs dauerhafte Diffs zeigt.
 
+- **Laufzeit der Crossing-flow-Deltas (H57, hoch).** `packages/engine/src/flow-space.ts:370-378` schneidet jede alte mit jeder neuen Entscheidung; translation-engine.md („grows with the size of the change“) und architecture.md (Preview p95 2 s) werden verfehlt: 53 Rows 17 ms, 203 Rows 348 ms, 403 Rows 5,2 s, 503 Rows 12,5 s. Gleiches Muster in `sideOpenings` (`:430`) und `openedFlow` (`:460`). Ein Fix ist ein Algorithmus-Umbau (ein First-match-Durchlauf über beide Policies oder Achsen-Index, plus Box-Cap wie `hasPolicyOverlap`), der die Engine-Ausgabe bit-genau erhalten muss; ein Cap mit konservativem Ergebnis ändert die Ausgabe (ADR 0028). Nicht im Rahmen eines minimalen Fixes umgesetzt. Test im Anhang.
+- **Limit-Prüfung nach dem Packen (H58, mittel).** `packages/engine/src/targets.ts:45-58` packt alle Kandidaten aller Zones, `measureNsg` (`translation-result.ts:85`) prüft danach; Speicher wächst linear mit Zones, beim Ziel von 20 000 Zones läuft der Worker vor der Ablehnung aus dem Speicher. Fix: laufender Row-Zähler pro Zone, Abbruch bei `rulesPerNsg` mit `topRules`. Berührt die Fehlermeldung der Engine (Step 9). Test im Anhang.
+
 ## Beobachtungen
 
 - ADR 0012 widerspricht sich selbst (siehe Manuell prüfen, any→any-Draft).
@@ -250,6 +256,7 @@ Korrektur im Script: e2e mit `--workers=2` (entspricht ubuntu-latest), test-imag
 - Alerts (Runde 6c): `dropDeletedAdoptedAsgs` (`deployment-members.ts:345`) verengt die `differences` einer NIC-Drift und löst so einen weiteren „New Drift“-Alert aus (laut Runbook zählen geänderte Differences als neue Erkennung). `deliverDueAlerts` sendet höchstens 25 Zeilen pro Minuten-Tick; ein Rückstau von Hunderten braucht viele Minuten.
 - Runtime (Runde 6b): `/readyz` bleibt 200, bis der Listener schließt; Fehlermeldungen sind grob („Check the database connection, permissions and listener configuration“ auch für eine gescheiterte Migration); `scripts/test-recovery-probe.ts` ruft `main` ohne catch (Stack-Trace nur in der Test-Fixture); ein migrate, das beim Warten auf den Kysely-Lock gestoppt wird, hinterlässt das pg-boss-Schema ohne App-Schema (zweite Transaktion, ein weiteres migrate läuft sauber durch); der `pg_hba` von `postgres:17-alpine` vertraut 127.0.0.1, falsche Passwörter fallen in `test-image.sh` nicht auf.
 - Taint/Zeit (Runde 7): Rule IDs sind beliebige Labels und werden nur geprüft, wenn die Rule NSG-Rules erzeugt (ADR 0005 nimmt NSG-taugliche IDs an; eine solche Rule kann später nie in einer Zone wirken); Rule expiry ist nur UTC (console.md:462 nennt Instanz-Zeitzone als offen); ein Schedule in der Vergangenheit antwortet 409 `scheduleChanged` (irreführender Grund); `certificate-health.ts:16` meldet „expired“ schon bei `now == notAfter` (X.509 inklusiv, < 1 s). SQL, SMTP, Graph, JSON-Webhook, Logs, Exporte und Console-Rendering ohne unsichere Flüsse.
+- Complexity (Runde 9a): Rule-, REST- und Gruppen-Listen haben kein `maxItems`, nur das Fastify-Body-Limit von 1 MiB greift; die Audit-Suche läuft linear über alle Einträge eines Tenants. Regex-Schemas ohne ReDoS, `planRuleOperations`, `rankRules`, `prefixList`, `addressUnion`, `flatten` ohne superlineare Pfade.
 
 ## Aufräumen offen
 
@@ -324,4 +331,395 @@ it("does not reveal the whole Rule base to a one-Zone editor who drafts any to a
   );
   expect(ids).not.toContain("prod-dns");
 }, 60000);
+```
+
+`apps/server/test/approval-abuse.db.test.ts`, Tests 1 und 2 (H39/H40, Gruppen-Membership veraltet; scheitern auf main und auf dem Branch):
+
+```ts
+import { randomUUID } from "node:crypto";
+import { expect, it } from "vitest";
+import { sql } from "kysely";
+import {
+  claimExpiryProposal,
+  claimInventoryProposal,
+  publishScheduledCommits,
+  runRuleExpiry,
+} from "@nsgfw/db";
+import {
+  app,
+  approvalKey,
+  db,
+  edit,
+  options,
+  origin,
+  post,
+  session,
+  tenantId,
+  type Cookies,
+} from "./publication-fixture.js";
+
+const call = (
+  who: Cookies,
+  url: string,
+  payload?: object,
+  method: "GET" | "POST" | "PUT" | "DELETE" = payload ? "POST" : "GET",
+) =>
+  app.inject({
+    cookies: who,
+    url,
+    method,
+    headers: { origin },
+    ...(payload && { payload }),
+  });
+async function assign(
+  admin: Cookies,
+  kind: "user" | "group" | "servicePrincipal",
+  principalId: string,
+  role: string,
+) {
+  const response = await call(
+    admin,
+    "/api/access/assignments",
+    { scope: "instance", kind, principalId, role },
+    "PUT",
+  );
+  expect(response.statusCode, response.body).toBe(204);
+}
+async function describe(owner: Cookies, setId: string) {
+  const { token } = (await call(owner, "/api/change-sets")).json<{
+    token: string;
+  }>();
+  const details = await call(
+    owner,
+    "/api/change-sets/" + setId + "/details",
+    { token, description: "Reviewed change", ticket: "" },
+    "PUT",
+  );
+  expect(details.statusCode, details.body).toBe(204);
+}
+// The person stays in the group. Only the tool's last directory check ages,
+// as it does when the person closes the browser.
+async function goIdle(id: string) {
+  await sql`update auth_session set group_checked_at=clock_timestamp()-interval '20 minutes',
+    idle_until=clock_timestamp()-interval '1 minute' where object_id=${id}`.execute(
+    db,
+  );
+  await sql`update bearer_membership set checked_at=clock_timestamp()-interval '20 minutes'
+    where object_id=${id}::uuid`.execute(db);
+}
+
+it("counts a group approver's Approval at a later Commit while the approver is still in the group", async () => {
+  const owner = await session(randomUUID());
+  const group = randomUUID(),
+    reviewerId = randomUUID();
+  await assign(owner, "group", group, "approver");
+  const reviewer = await session(reviewerId, false, [group]);
+  const draft = await edit(owner, "idle-approver", "Idle approver", "create");
+  const path = "/api/change-sets/" + draft.setId;
+  await describe(owner, draft.setId);
+  const submitted = await call(owner, path + "/decision", {
+    decision: "submit",
+    revision: draft.revision,
+  });
+  expect(submitted.statusCode, submitted.body).toBe(204);
+  const approved = await call(reviewer, path + "/decision", {
+    decision: "approve",
+    revision: draft.revision,
+    approvalKey: await approvalKey(reviewer, path, draft.revision),
+  });
+  expect(approved.statusCode, approved.body).toBe(204);
+  await goIdle(reviewerId);
+  const { token } = (
+    await call(owner, "/api/change-sets/current/preview")
+  ).json<{ token: string }>();
+  const published = await post(app, owner, { ...draft, token });
+  expect(published.statusCode, published.body).toBe(201);
+}, 30000);
+
+it("runs a scheduled Commit of a group editor who is still in the group", async () => {
+  const admin = await session(randomUUID());
+  const put = await call(
+    admin,
+    "/api/instance/approval",
+    { level: "none" },
+    "PUT",
+  );
+  expect(put.statusCode, put.body).toBe(204);
+  const group = randomUUID(),
+    schedulerId = randomUUID();
+  await assign(admin, "group", group, "editor");
+  const scheduler = await session(schedulerId, false, [group]);
+  const draft = await edit(scheduler, "night", "Maintenance window", "create");
+  await describe(scheduler, draft.setId);
+  const { token } = (
+    await call(scheduler, "/api/change-sets/current/preview")
+  ).json<{ token: string }>();
+  const scheduled = await call(scheduler, "/api/versions/schedule", {
+    ...draft,
+    token,
+    schedule: { at: new Date(Date.now() + 3600000).toISOString() },
+  });
+  expect(scheduled.statusCode, scheduled.body).toBe(202);
+  // The maintenance window arrives; the scheduler has long closed the console.
+  await goIdle(schedulerId);
+  await sql`update scheduled_commit set due_at=clock_timestamp() where set_id=${draft.setId}`.execute(
+    db,
+  );
+  await publishScheduledCommits(
+    db,
+    { tenantId, paths: options.paths },
+    options.commitPrecheck,
+  );
+  const notices = await sql<{
+    reason: string;
+  }>`select reason from scheduled_commit_notice where set_id=${draft.setId}`.execute(
+    db,
+  );
+  expect(notices.rows).toEqual([]);
+  const committed = await sql<{
+    actor_id: string;
+  }>`select actor_id from version_commit where set_id=${draft.setId}`.execute(
+    db,
+  );
+  expect(committed.rows).toEqual([{ actor_id: schedulerId }]);
+}, 30000);
+```
+
+Ergänzung in `packages/db/test/audit-verification.db.test.ts` (H46, Hash-Chain-Alert; Import `sql` aus kysely und die Helfer `fixture`, `health`, `owner` der Datei):
+
+```ts
+it("reports a broken hash chain to the configured alert channel", async () => {
+  // architecture.md, Audit chain verify: "reports a broken hash chain to the
+  // alert channel and the health view".
+  await sql`insert into instance_settings(tenant_id,overrides)
+    values(${tenantId},${JSON.stringify({ alertChannel: { kind: "email", address: "ops@example.test" } })}::jsonb)
+    on conflict(tenant_id) do update set overrides=excluded.overrides`.execute(
+    owner,
+  );
+  const first = fixture("1", null);
+  const tampered = { ...fixture("3", first.hash), reason: "edited later" };
+  await owner.insertInto("audit_entry").values([first, tampered]).execute();
+  await verifyAuditIfDue(owner);
+  expect(await health()).toMatchObject({ status: "broken" });
+  const queued = (
+    await sql<{
+      tenant_id: string;
+    }>`select tenant_id from alert_delivery where tenant_id=${tenantId}`.execute(
+      owner,
+    )
+  ).rows;
+  expect(queued).toHaveLength(1);
+});
+```
+
+`apps/server/test/time-boundaries.db.test.ts` (H50, Ablauftag; scheitert, solange Validierung und Worker verschieden zählen):
+
+```ts
+import { expect, it } from "vitest";
+import { sql } from "kysely";
+import { runRuleExpiry } from "@nsgfw/db";
+import { anyAddress } from "@nsgfw/model";
+import {
+  app,
+  db,
+  tenantId,
+  options,
+  zone,
+  session,
+  edit,
+  post,
+  allowCommit,
+  origin,
+} from "./publication-fixture.js";
+
+async function latestVersion() {
+  return (
+    await sql<{
+      number: number;
+      actor: string | null;
+    }>`select v.number,c.actor_id as actor from rule_base_version v left join version_commit c on c.number=v.number order by v.number desc limit 1`.execute(
+      db,
+    )
+  ).rows[0];
+}
+
+it("does not treat an expiry date that the Commit accepted as not past as expired on that same day", async () => {
+  const admin = await session("expiry-boundary-admin");
+  await allowCommit(admin);
+  // The validation and the Version trigger call only dates before today past.
+  const today = new Date().toISOString().slice(0, 10);
+  const request = await edit(admin, "today", "Expires today", "create", {
+    action: "allow",
+    source: [anyAddress.id],
+    destination: [zone.id],
+    expiryDate: today,
+  });
+  const committed = await post(app, admin, request);
+  expect(committed.statusCode, committed.body).toBe(201);
+  const human = await latestVersion();
+  // The same UTC day, one second after the Commit's own clock reading.
+  await runRuleExpiry(
+    db,
+    { tenantId, paths: options.paths },
+    new Date(Date.now() + 1000),
+  );
+  // Either the Commit refuses today's date, or the Rule stays enabled for it.
+  expect(await latestVersion()).toEqual(human);
+});
+```
+
+`packages/engine/test/flow-space-scale.unit.test.ts` (H57, `policyDeltas` ~n⁴; 12,5 s bei 500 Inbound-Rows statt < 3 s):
+
+```ts
+import {
+  anyAddress,
+  anyService,
+  ruleBaseSchema,
+  type Rule,
+} from "@nsgfw/model";
+import { expect, test } from "vitest";
+import { policyDeltas, translate } from "../src/index.js";
+import { example, inventory, present, rule } from "./preview-fixture.js";
+
+// Round 9a: a Rule base far below the 1,994 NSG rule limit. k host Rules allow
+// one port each, then k deny Rules from any close the neighbouring odd port.
+// The Change set edits one Rule: the last deny Rule becomes "any service allow".
+function base(k: number, edited: boolean) {
+  const fixture = example();
+  const rules: Rule[] = [];
+  const addresses = [...fixture.addresses];
+  const services = [...fixture.services];
+  for (let i = 0; i < k; i++) {
+    addresses.push({
+      kind: "ip",
+      id: `host-${String(i)}`,
+      name: `host-${String(i)}`,
+      address: `192.0.${String(i >> 8)}.${String(i & 255)}`,
+    });
+    const port = 1000 + 2 * i;
+    services.push({
+      kind: "service",
+      id: `allow-${String(i)}`,
+      name: `allow-${String(i)}`,
+      protocol: "tcp",
+      ports: { from: port, to: port },
+    });
+    rules.push(
+      rule(`a${String(i)}`, `host-${String(i)}`, "web", `allow-${String(i)}`),
+    );
+  }
+  for (let j = 0; j < k; j++) {
+    services.push({
+      kind: "service",
+      id: `deny-${String(j)}`,
+      name: `deny-${String(j)}`,
+      protocol: "tcp",
+      ports: { from: 1001 + 2 * j, to: 1001 + 2 * j },
+    });
+    const last = edited && j === k - 1;
+    rules.push({
+      ...rule(
+        `b${String(j)}`,
+        anyAddress.id,
+        "web",
+        last ? anyService.id : `deny-${String(j)}`,
+      ),
+      action: last ? "allow" : "deny",
+    });
+  }
+  return ruleBaseSchema.parse({ ...fixture, rules, addresses, services });
+}
+
+function web(k: number, edited: boolean) {
+  const b = base(k, edited);
+  return present(
+    translate(b, inventory(b.zones)).find((n) => n.managedNsgId === "nsg-web"),
+  );
+}
+
+test("policy deltas of a one-Rule change stay fast for a 500-row NSG", () => {
+  const k = 250;
+  const before = web(k, false);
+  const after = web(k, true);
+  expect(before.inbound.length).toBeGreaterThan(2 * k);
+  expect(before.inbound.length).toBeLessThan(1994);
+  const started = performance.now();
+  const deltas = policyDeltas(
+    before,
+    after,
+    "inbound",
+    ["0.0.0.0/0", "::/0"],
+    { local: [], includeLoadBalancer: true },
+    [],
+  );
+  const elapsed = performance.now() - started;
+  expect(deltas.some((d) => d.access === "allow")).toBe(true);
+  // A quadratic pass over the first-match decisions needs well under a
+  // second here. The design (translation-engine.md, "At the design target")
+  // says the Crossing-flow cost grows with the size of the change.
+  expect(elapsed).toBeLessThan(3_000);
+}, 180_000);
+```
+
+`packages/engine/test/packing-limit.unit.test.ts` (H58, Limit erst nach dem Packen; 200 000 statt ≤ 39 880 gepackte Rows):
+
+```ts
+import { anyAddress, ruleBaseSchema, type Rule } from "@nsgfw/model";
+import { expect, test, vi } from "vitest";
+import { TranslationValidationError, translate } from "../src/index.js";
+import * as packing from "../src/packing.js";
+import { compact, example, present, rule, zone } from "./preview-fixture.js";
+
+// Round 9a: one Rule from 2,000 service tag Objects over five protocols to
+// any lands 10,000 NSG rules on each of 20 Zones, five times the 1,994 limit.
+test("the NSG rule limit stops packing before every Zone holds 10,000 rows", () => {
+  const fixture = example();
+  const zones = Array.from({ length: 20 }, (_, i) =>
+    zone(`z${String(i)}`, `10.2.${String(i)}.0/24`),
+  );
+  const tags = Array.from({ length: 2000 }, (_, i) => ({
+    kind: "serviceTag" as const,
+    id: `tag-${String(i)}`,
+    name: `tag-${String(i)}`,
+    tag: `Tag${String(i)}`,
+  }));
+  const protocols = ["tcp", "udp", "icmp", "esp", "ah"] as const;
+  const services = protocols.map((protocol) =>
+    protocol === "tcp" || protocol === "udp"
+      ? {
+          kind: "service" as const,
+          id: protocol,
+          name: protocol,
+          protocol,
+          ports: { from: 80, to: 80 },
+        }
+      : { kind: "service" as const, id: protocol, name: protocol, protocol },
+  );
+  const wide: Rule = {
+    ...rule("wide", present(tags[0]).id, anyAddress.id),
+    source: tags.map((t) => t.id),
+    service: services.map((s) => s.id),
+  };
+  const base = ruleBaseSchema.parse({
+    ...fixture,
+    zones,
+    addresses: [...fixture.addresses, ...tags],
+    services,
+    serviceGroups: [],
+    rules: [wide],
+  });
+  const packed = vi.spyOn(packing, "packRule");
+  try {
+    expect(() => translate(base, compact)).toThrow(TranslationValidationError);
+    const rows = packed.mock.results.reduce(
+      (n, r) => n + (r.type === "return" ? (r.value as unknown[]).length : 0),
+      0,
+    );
+    // 200,000 rows are built and hashed before the first limit check. The
+    // engine already knows after one Zone that the Change set is blocked.
+    expect(rows).toBeLessThanOrEqual(zones.length * 1994);
+  } finally {
+    packed.mockRestore();
+  }
+});
 ```
