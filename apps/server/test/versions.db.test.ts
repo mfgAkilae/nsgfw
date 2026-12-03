@@ -11573,3 +11573,94 @@ it("retries a Deployment after an HTTP 500 from the permission read instead of f
     .toEqual({ status: "deployed", error: null });
   expect(a.fake.writes).toEqual([a.nsg, a.subnet]);
 }, 20000);
+
+it("runs the permission check again after a 403 on a write and retries while the right is present", async () => {
+  const owner = await armSession(),
+    a = await onboard(owner, "Write 403");
+  expect((await post(app, owner, a.request)).statusCode).toBe(201);
+  const original = a.fake.transport.sendRequest.bind(a.fake.transport);
+  let denied = 0;
+  a.fake.transport.sendRequest = async (req) => {
+    if (req.method === "PUT" && denied === 0) {
+      denied++;
+      return {
+        request: req,
+        status: 403,
+        headers: req.headers,
+        bodyAsText: JSON.stringify({
+          error: {
+            code: "AuthorizationFailed",
+            message: "The client does not have authorization",
+          },
+        }),
+      };
+    }
+    return original(req);
+  };
+  let checks = 0;
+  const permissions = a.access.permissions.bind(a.access);
+  a.access.permissions = (scope) => {
+    checks++;
+    return permissions(scope);
+  };
+  await a.worker.deploy(tenantId, a.id);
+  expect(denied).toBe(1);
+  const checksAtDenial = checks;
+  await expect
+    .poll(
+      async () => {
+        await a.worker.deploy(tenantId, a.id);
+        const job = await jobFor(a.id);
+        return { status: job.status, error: job.error };
+      },
+      { timeout: 7000 },
+    )
+    .toEqual({ status: "deployed", error: null });
+  expect(checks).toBeGreaterThan(checksAtDenial);
+  expect(a.fake.writes).toEqual([a.nsg, a.subnet]);
+}, 20000);
+
+it("fails a write after a 403 when the repeated permission check finds the right missing", async () => {
+  const owner = await armSession(),
+    a = await onboard(owner, "Write 403 missing");
+  expect((await post(app, owner, a.request)).statusCode).toBe(201);
+  const original = a.fake.transport.sendRequest.bind(a.fake.transport);
+  let denied = 0;
+  a.fake.transport.sendRequest = async (req) => {
+    if (req.method === "PUT") {
+      denied++;
+      return {
+        request: req,
+        status: 403,
+        headers: req.headers,
+        bodyAsText: JSON.stringify({
+          error: {
+            code: "AuthorizationFailed",
+            message: "The client does not have authorization",
+          },
+        }),
+      };
+    }
+    return original(req);
+  };
+  const permissions = a.access.permissions.bind(a.access);
+  a.access.permissions = (scope) =>
+    denied
+      ? Promise.resolve([
+          {
+            actions: ["*/read"],
+            notActions: [],
+            dataActions: [],
+            notDataActions: [],
+            conditional: false,
+            flowTableCondition: false,
+          },
+        ])
+      : permissions(scope);
+  await a.worker.deploy(tenantId, a.id);
+  expect(denied).toBe(1);
+  const job = await jobFor(a.id);
+  expect(job.status).toBe("failed");
+  expect(job.error).toContain("AuthorizationFailed");
+  expect(a.fake.writes).toEqual([]);
+}, 20000);

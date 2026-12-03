@@ -429,6 +429,8 @@ export class ArmFailure extends Error {
     readonly retryMs?: number,
     readonly writeRejected = false,
     readonly writeCooldownMs?: number,
+    /** A write refused with 403 AuthorizationFailed: run the permission check again. */
+    readonly authorizationFailed = false,
   ) {
     super(message);
   }
@@ -563,6 +565,9 @@ export function deploymentArm(
           response.status < 500 &&
           response.status !== 408,
         method !== "GET" && response.status === 429 ? delay : undefined,
+        method !== "GET" &&
+          response.status === 403 &&
+          code.split(" · ")[0] === "AuthorizationFailed",
       );
     }
     return { response, delay };
