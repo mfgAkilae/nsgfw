@@ -58,6 +58,8 @@ import { policyPrecheck, policyGate } from "../src/policy-precheck.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import {
   armDifferences,
+  azureEnvironmentAccess,
+  azureRead,
   deploymentArm,
   type EnvironmentAccess,
 } from "@nsgfw/azure";
@@ -11517,6 +11519,52 @@ it("retries Stage 2 after a dropped connection on the Drift GET instead of faili
     .poll(
       async () => {
         await a.worker.deploy(tenantId, a.id);
+        const job = await jobFor(a.id);
+        return { status: job.status, error: job.error };
+      },
+      { timeout: 7000 },
+    )
+    .toEqual({ status: "deployed", error: null });
+  expect(a.fake.writes).toEqual([a.nsg, a.subnet]);
+}, 20000);
+
+it("retries a Deployment after an HTTP 500 from the permission read instead of failing its writes", async () => {
+  const owner = await armSession(),
+    a = await onboard(owner, "Permission 500");
+  expect((await post(app, owner, a.request)).statusCode).toBe(201);
+  let failures = 0;
+  const access = azureEnvironmentAccess(
+    tenantId,
+    azureRead(fakeCredential, sharedReadBudget(db), {
+      sendRequest(request) {
+        if (!new URL(request.url).pathname.endsWith("/permissions"))
+          throw new Error("Unexpected read.");
+        const status = failures++ === 0 ? 500 : 200;
+        return Promise.resolve({
+          request,
+          status,
+          headers: request.headers,
+          bodyAsText: JSON.stringify(
+            status === 200
+              ? { value: [{ actions: ["*"], notActions: [] }] }
+              : { error: { code: "InternalServerError" } },
+          ),
+        });
+      },
+    }),
+  );
+  const worker = armDeploymentJobs(
+    db,
+    tenantId,
+    access,
+    deploymentArm(fakeCredential, sharedReadBudget(db), a.fake.transport),
+  );
+  await worker.deploy(tenantId, a.id);
+  expect(failures).toBeGreaterThan(0);
+  await expect
+    .poll(
+      async () => {
+        await worker.deploy(tenantId, a.id);
         const job = await jobFor(a.id);
         return { status: job.status, error: job.error };
       },
