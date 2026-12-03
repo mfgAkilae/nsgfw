@@ -98,7 +98,11 @@ export function DeploymentIndicator({
   const t = useText();
   const failed = environments?.some((e) => e.latest?.status === "failed");
   const active = environments?.some(
-    (e) => e.latest?.status === "running" || e.latest?.status === "queued",
+    (e) =>
+      e.latest?.status === "running" ||
+      e.latest?.status === "queued" ||
+      // Waiting for another Environment has not finished either (console.md).
+      e.latest?.status === "waiting",
   );
   if (!failed && !active) return null;
   const label = t(failed ? "depStatusFailed" : "depStatusActive");
