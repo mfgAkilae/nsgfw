@@ -73,7 +73,8 @@ endpoints, so the host must sit on or next to the VNet.
 
 - [ ] Linux host with `bash` and GNU coreutils (`realpath`, `sha256sum`, `mktemp`).
 - [ ] Terraform 1.15.x or OpenTofu 1.13.x. CI tests 1.15.7 and 1.13.10. For
-      OpenTofu set `export TF_CLI=tofu`.
+      OpenTofu set `export TF_CLI=tofu`; the scripts and shell examples below
+      all honor `TF_CLI`.
 - [ ] Azure CLI with Container Apps job support: `az extension add --name containerapp`.
 - [ ] `jq` and `psql` (PostgreSQL client).
 - [ ] GitHub CLI `gh`, signed in, to download the installation archive.
@@ -167,8 +168,11 @@ the release directory, and the next release would start without it. The state
 holds sensitive data. Use one durable, versioned, access-controlled state per
 Instance.
 
-For example, with an Azure Storage container, add a `backend.tf` to both
-module directories of the release:
+For example, with an existing Azure Storage account and Blob container (grant
+_Storage Blob Data Contributor_ on that container to the Instance operator and
+to each Environment owner who runs `access.sh` with their own credentials when
+using `use_azuread_auth = true`), add a `backend.tf` to both module directories
+of the release:
 
 ```bash
 cat > "$release/infra/installation/backend.tf" <<'HCL'
@@ -291,7 +295,7 @@ Tool identity's principal ID and the four role definition IDs.
 Read the outputs:
 
 ```bash
-terraform -chdir="$release/infra/installation" output
+"${TF_CLI:-terraform}" -chdir="$release/infra/installation" output
 ```
 
 | Output                        | Use                                                                             |
@@ -311,11 +315,11 @@ contains sensitive data. Delete it after the apply.
 
 ```bash
 module="$release/infra/installation"
-terraform -chdir="$module" init -input=false
-terraform -chdir="$module" plan -var-file="$PWD/instance.tfvars.json" -out="$PWD/instance.plan"
-terraform -chdir="$module" show "$PWD/instance.plan"
-terraform -chdir="$module" apply -parallelism=1 "$PWD/instance.plan"
-terraform -chdir="$module" output -json \
+"${TF_CLI:-terraform}" -chdir="$module" init -input=false
+"${TF_CLI:-terraform}" -chdir="$module" plan -var-file="$PWD/instance.tfvars.json" -out="$PWD/instance.plan"
+"${TF_CLI:-terraform}" -chdir="$module" show "$PWD/instance.plan"
+"${TF_CLI:-terraform}" -chdir="$module" apply -parallelism=1 "$PWD/instance.plan"
+"${TF_CLI:-terraform}" -chdir="$module" output -json \
   | jq -e '{tool_principal_id:.tool_principal_id.value,role_definition_ids:.role_definition_ids.value}' \
   > instance.tfvars.json.access.tfvars.json
 rm instance.plan
@@ -334,7 +338,7 @@ rm instance.plan
    command from the output:
 
    ```bash
-   terraform -chdir="$release/infra/installation" output -raw graph_admin_consent_command
+   "${TF_CLI:-terraform}" -chdir="$release/infra/installation" output -raw graph_admin_consent_command
    # prints: az ad app permission admin-consent --id <client-id>
    ```
 
@@ -398,7 +402,7 @@ probes `/livez` and `/readyz` on port 8081 inside the environment.
 1. Get the origin:
 
    ```bash
-   origin=$(terraform -chdir="$release/infra/installation" output -raw origin)
+   origin=$("${TF_CLI:-terraform}" -chdir="$release/infra/installation" output -raw origin)
    echo "$origin"
    ```
 
@@ -444,17 +448,27 @@ describes the three network perspectives and the reports it requires.
    into a new `release-<sha>` directory.
 2. Copy your `backend.tf` files from [step 2](#2-keep-the-terraform-state-durable)
    into the new release.
-3. Run the installer with the same inputs:
+3. If `instance.tfvars.json` contains an `"image"` key (for example after an
+   initial install from a source checkout), remove it so the explicit
+   `-var-file` does not override `$release/infra/installation/release.auto.tfvars.json`:
+
+   ```bash
+   jq 'del(.image)' instance.tfvars.json > instance.tfvars.json.tmp \
+     && mv instance.tfvars.json.tmp instance.tfvars.json
+   ```
+
+4. Run the installer with the same inputs:
 
    ```bash
    bash "$release/infra/installation/install.sh" instance.tfvars.json
    ```
 
-   The new digest replaces the image in the migration job and the Container
-   App. Terraform runs a new migration execution and the serving grants
+   Check in the plan that the Container App and migration job move to the exact
+   digest in `$release/infra/installation/release.auto.tfvars.json` before you
+   type `yes`. Terraform runs a new migration execution and the serving grants
    before it deploys the new revision.
 
-4. Repeat the checks from [step 7](#7-check-ingress-sign-in-and-health).
+5. Repeat the checks from [step 7](#7-check-ingress-sign-in-and-health).
 
 ### Recover the database
 
@@ -533,13 +547,13 @@ protection, and the old server stays.
    the plan:
 
    ```bash
-   terraform -chdir="$release/infra/installation" show /secure/path/<new-backup-dir>/restore.plan
+   "${TF_CLI:-terraform}" -chdir="$release/infra/installation" show /secure/path/<new-backup-dir>/restore.plan
    ```
 
 9. Apply exactly that plan from this module directory:
 
    ```bash
-   terraform -chdir="$release/infra/installation" apply -parallelism=1 /secure/path/<new-backup-dir>/restore.plan
+   "${TF_CLI:-terraform}" -chdir="$release/infra/installation" apply -parallelism=1 /secure/path/<new-backup-dir>/restore.plan
    ```
 
 **Verify before reopening writes**
