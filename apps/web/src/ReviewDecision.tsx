@@ -148,7 +148,11 @@ export function ReviewDecision({
     [policyDenied, setPolicyDenied] = useState(false),
     // The cause of a failed Stage 1 pre-check; a reload does not resolve it.
     [precheck, setPrecheck] = useState<string>(),
-    [challenge, setChallenge] = useState<StepUpChallenge>();
+    [challenge, setChallenge] = useState<StepUpChallenge>(),
+    // The Review list read before a recorded decision still offers it; a
+    // second click would record and audit it again.
+    [settled, setSettled] = useState<ReviewEntry[]>(),
+    blocked = busy || settled === entries;
   const finish = useCallback((outcome: StepUpOutcome) => {
     setChallenge(undefined);
     setFailed(outcome === "claim" || outcome === "failed");
@@ -200,7 +204,10 @@ export function ReviewDecision({
         return;
       }
       setFailed(!response.ok);
-      if (response.ok) window.dispatchEvent(new Event(draftChanged));
+      if (response.ok) {
+        setSettled(entries);
+        window.dispatchEvent(new Event(draftChanged));
+      }
     } catch {
       setFailed(true);
     } finally {
@@ -263,7 +270,10 @@ export function ReviewDecision({
           setChecks(undefined);
           refresh();
         } else setFailed(true);
-      } else window.dispatchEvent(new Event(draftChanged));
+      } else {
+        setSettled(entries);
+        window.dispatchEvent(new Event(draftChanged));
+      }
     } catch {
       setFailed(true);
     } finally {
@@ -336,7 +346,7 @@ export function ReviewDecision({
           <button
             className="primary-button"
             disabled={
-              busy ||
+              blocked ||
               loadingHandover ||
               handoverFailed ||
               !description.trim() ||
@@ -453,7 +463,7 @@ export function ReviewDecision({
               />
               <button
                 disabled={
-                  busy ||
+                  blocked ||
                   terraform.loading ||
                   terraform.failed ||
                   openRoots.some(
@@ -474,7 +484,7 @@ export function ReviewDecision({
             <button
               className="primary-button"
               disabled={
-                busy || !approvalKey || loadingHandover || handoverFailed
+                blocked || !approvalKey || loadingHandover || handoverFailed
               }
               onClick={() => void decide("approve")}
             >
@@ -484,7 +494,7 @@ export function ReviewDecision({
           {entry.canWithdraw && (
             <button
               className="basic-button"
-              disabled={busy}
+              disabled={blocked}
               onClick={() => void decide("withdraw")}
             >
               {t("withdrawReview")}
@@ -502,7 +512,7 @@ export function ReviewDecision({
               />
               <button
                 className="basic-button"
-                disabled={busy || !comment.trim()}
+                disabled={blocked || !comment.trim()}
                 onClick={() => void decide("reject")}
               >
                 {t("rejectReview")}
