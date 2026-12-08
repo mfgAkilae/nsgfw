@@ -146,6 +146,8 @@ export function ReviewDecision({
     [evidenceChanged, setEvidenceChanged] = useState(false),
     [failed, setFailed] = useState(false),
     [policyDenied, setPolicyDenied] = useState(false),
+    // The cause of a failed Stage 1 pre-check; a reload does not resolve it.
+    [precheck, setPrecheck] = useState<string>(),
     [challenge, setChallenge] = useState<StepUpChallenge>();
   const finish = useCallback((outcome: StepUpOutcome) => {
     setChallenge(undefined);
@@ -156,6 +158,7 @@ export function ReviewDecision({
     if (!proposal) return;
     setBusy(true);
     setTerraformChanged(false);
+    setPrecheck(undefined);
     try {
       const response = await fetch("/api/versions", {
         method: "POST",
@@ -178,8 +181,14 @@ export function ReviewDecision({
         response.status === 409 || response.status === 403
           ? ((await response.json().catch(() => null)) as {
               reason?: string;
+              detail?: string;
             } | null)
           : null;
+      if (error?.reason === "precheckFailed") {
+        setFailed(false);
+        setPrecheck(error.detail ?? "");
+        return;
+      }
       // A refused root shows again, with why it cannot be confirmed.
       if (
         error?.reason === "terraformConfirmationRequired" ||
@@ -273,6 +282,12 @@ export function ReviewDecision({
       {challenge && <StepUpDialog challenge={challenge} finish={finish} />}
       {policyDenied && <p role="alert">{t("submitPolicyDenied")}</p>}
       {failed && <p role="alert">{t("workspaceFailure")}</p>}
+      {precheck !== undefined && (
+        <p role="alert">
+          {t("schedulePrecheck")}
+          {precheck && " " + precheck}
+        </p>
+      )}
       {previewChanged && <p role="alert">{t("commitStale")}</p>}
       {evidenceChanged && !handover?.stale && (
         <p role="alert">{t("writerHandoverChanged")}</p>
