@@ -212,7 +212,11 @@ async function deliver(
       if (!poll.done)
         return retry("Waiting for ARM operation.", Math.max(250, poll.delay));
     }
-    const live = takeover ? takeover.live : await arm.get(step.resource_id);
+    // The operation may have applied while we polled after the takeover GET.
+    const live =
+      takeover && !step.operation
+        ? takeover.live
+        : await arm.get(step.resource_id);
     const state = provisioning(live);
     if (
       live &&
