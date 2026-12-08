@@ -1303,12 +1303,12 @@ export async function terraformStep(
     String(active.version) +
     "/step-" +
     String(active.position);
+  // The provider checks before the branch and again before the pull request.
+  // Record the restore once, after the last provider request of this step, so
+  // the audit lock is not held across them.
+  let restored: readonly string[] = [];
   if (!pull) {
     const stage = active;
-    // The provider checks before the branch and again before the pull request.
-    // Record the restore once, after the provider requests, so the audit lock
-    // is not held across them.
-    let restored: readonly string[] = [];
     try {
       pull = await git.publish(settings, {
         branch,
@@ -1352,9 +1352,9 @@ export async function terraformStep(
         where environment_id=${env} and version=${active.version}`.execute(trx);
       return;
     }
-    await auditRestoredHandEdits(trx, tenant, env, stage.version, restored);
   }
   if (!pull) {
+    await auditRestoredHandEdits(trx, tenant, env, active.version, restored);
     if (!superseded) throw new Error("Terraform step has no pull request");
     await sql`update terraform_stage set status='closed' where environment_id=${env}
       and version=${active.version} and position=${active.position}`.execute(
@@ -1415,6 +1415,7 @@ export async function terraformStep(
       ? { ...observed, recoveryMerge: true }
       : observed
     : { ...observed, headSha: expectedHead };
+  await auditRestoredHandEdits(trx, tenant, env, active.version, restored);
   // opened_at records a charged admission. Keep pure closing PRs out of
   // the window without adding metadata to the observation watcher's receipt.
   const chargeWindow =

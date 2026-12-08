@@ -1412,6 +1412,42 @@ it("does not hold the global audit append lock across the provider's pull reques
   expect(heldDuringRequest).toEqual([false]);
 }, 60_000);
 
+// After the provider opens the pull request, the same step reads it back
+// (pullRequest) and may close it. The restore entry must not hold the audit
+// append lock across these requests either.
+it("does not hold the global audit append lock while the step reads back the pull request it opened", async () => {
+  const scenario = await deployed();
+  const { git, pulls, terraform, drift, owner } = scenario;
+  const fixturePull = git.pullRequest.getMockImplementation();
+  if (!fixturePull) throw new Error("Missing fixture pullRequest");
+  const heldDuringRequest: boolean[] = [];
+  git.pullRequest.mockImplementation(async (repo, number) => {
+    // The provider now sends its HTTP request. Look from another session.
+    const { rows } = await sql<{ held: boolean }>`select exists(
+      select from pg_locks where locktype='advisory' and classid=1314080582
+      and objid=65 and granted) as held`.execute(db);
+    heldDuringRequest.push(rows[0]?.held ?? false);
+    return fixturePull(repo, number);
+  });
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-automatic-4", "Automatic", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await automatic(2);
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(await audit("restoreUnconfirmedHandEdit")).toEqual([
+    { subject: "V2 · " + path, result: "restored", actorId: "nsgfw" },
+  ]);
+  expect(heldDuringRequest.length).toBeGreaterThan(0);
+  expect(heldDuringRequest.every((held) => !held)).toBe(true);
+}, 60_000);
+
 it("shows a Zone reader only that a root module has findings outside their Zones, in the Commit dialog and the Deployment history", async () => {
   const { fake, drift, owner } = await deployed();
   await drift.observe(tenantId, envId);
