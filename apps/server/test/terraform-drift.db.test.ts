@@ -1408,6 +1408,32 @@ it("records the restore of a hand edit when the step transaction rolls back afte
   expect(await audit("restoreUnconfirmedHandEdit")).toHaveLength(1);
 }, 60_000);
 
+// GitHub stamps mergedAt when the person merged. A worker that was down
+// longer than the apply timeout sees the merge only afterwards.
+it("reads Azure before it ends a step whose merge the worker saw only after the apply timeout", async () => {
+  const scenario = await terraformEnvironment();
+  const { git, pulls, revisions, fake, terraform } = scenario;
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const draft = await edit(owner, "tf-late", "Terraform late", "create");
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  const bytes = git.publish.mock.calls[0]?.[1].files.get(path);
+  const pull = pulls.get(1);
+  if (!bytes || !pull) throw new Error("Missing Deployment pull request");
+  // Merged and applied three hours ago, while the worker was down.
+  Object.assign(pull, {
+    state: "merged",
+    mergedAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+  });
+  apply(fake, bytes);
+  revisions.set("main", new Map([[path, bytes]]));
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(await deployment()).toMatchObject({ status: "deployed", error: null });
+}, 60_000);
+
 // The audit append lock (advisory 1314080582/65) is held
 // to commit. It must not be held while the worker waits for GitHub or Azure DevOps,
 // or every sign-in and mutation of the Instance waits for that request.

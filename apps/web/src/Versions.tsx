@@ -151,6 +151,7 @@ const commitErrors: Partial<Record<string, MessageId>> = {
   adminRequired: "emergencyUnavailable",
   policyReviewChanged: "emergencyReviewChanged",
   pastExpiry: "pastExpiry",
+  precheckFailed: "schedulePrecheck",
   missingToolPaths: "missingToolPaths",
   unknownToolPath: "unknownToolPath",
   candidateUnavailable: "candidateUnavailable",
@@ -201,6 +202,7 @@ export function CommitDialog({
     [ticket, setTicket] = useState(draft.ticket),
     [busy, setBusy] = useState(false),
     [reason, setReason] = useState(""),
+    [detail, setDetail] = useState(""),
     [scopes, setScopes] = useState<string[]>([]);
   useEffect(() => {
     dialog.current?.showModal();
@@ -320,9 +322,11 @@ export function CommitDialog({
       if (!response.ok) {
         const result = (await response.json()) as {
           reason?: string;
+          detail?: string;
           scopes?: string[];
         };
         setScopes(result.scopes ?? []);
+        setDetail(result.detail ?? "");
         setReason(result.reason ?? "unknown");
         if (result.reason === "policyReviewChanged")
           refreshPolicy((n) => n + 1);
@@ -607,6 +611,7 @@ export function CommitDialog({
                     ? "writerHandoverChanged"
                     : (commitErrors[reason] ?? "commitStale"),
                 )}
+            {reason === "precheckFailed" && detail && " " + detail}
           </p>
         )}
         <footer>

@@ -407,11 +407,12 @@ async function runWrites(
       imported_subnet: boolean;
       imported_nsg: boolean;
       legacy_policy: PlanPolicy | null;
+      retry_started: string | null;
     }
   >`select coalesce(r.differences,q.differences) as overwrite,coalesce(r.baseline,q.baseline) as "overwriteBaseline",
     q.id is not null and not exists(select from arm_resource_write later where later.environment_id=w.environment_id and later.version=w.version
       and later.position>w.position and lower(later.resource_id)=lower(w.resource_id) and (later.id='overwrite/'||q.id or later.id like 'overwrite/'||q.id||'/%')) as "overwriteFinal",q.actor as "overwriteActor",case when q.recovery_confirmed then q.actor end as "recoveryActor",w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
-    w.rechecked_for>w.version and d.status='running' and not exists(select from arm_deployment next where next.environment_id=w.environment_id and next.version>w.version) as "readOnlyProbe",d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
+    w.rechecked_for>w.version and d.status='running' and not exists(select from arm_deployment next where next.environment_id=w.environment_id and next.version>w.version) as "readOnlyProbe",d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,w.retry_started_at::text retry_started,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
     case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior,
@@ -463,6 +464,8 @@ async function runWrites(
     // Persist intent BEFORE sending. A process may die after Azure accepts it.
     let attempt:
       { close: (trx: Db, cooldown: number) => Promise<void> } | undefined;
+    // A pending write held after its intent committed never left the process.
+    let withdrawn = false;
     // Revalidate at intent reservation and after audit delivery, at wire dispatch.
     const sendBarrier = async (trx: Db) => {
       const recovery = await recoveryStatus(trx);
@@ -596,7 +599,10 @@ async function runWrites(
       if (permit === "ready") {
         step.dispatchDeadline = performance.now() + armWriteTimeoutMs;
         const barrier = await db.transaction().execute(sendBarrier);
-        if (barrier) return barrier;
+        if (barrier) {
+          withdrawn = step.status === "pending";
+          return barrier;
+        }
         if (step.recovering) step.expired = false;
       }
       return permit;
@@ -725,6 +731,11 @@ async function runWrites(
           trx,
           outcome.status === "retry" ? (outcome.cooldownMs ?? 0) : 0,
         );
+      // Undo the intent of a write the dispatch barrier held: it waits again
+      // like a pending write instead of counting as a write in flight.
+      if (withdrawn)
+        await sql`update arm_resource_write set status='pending',retry_started_at=${step.retry_started}::timestamptz
+          where ${where}`.execute(trx);
       if (outcome.status === "retry") {
         if (outcome.recheck) {
           // Readback resolved the old intent against its baseline. Admit a fresh
@@ -759,7 +770,7 @@ async function runWrites(
       // Keep its resource fenced even after the deployment reports failure.
       const status =
         (outcome.status === "retry" || outcome.status === "failed") &&
-        (step.status === "inflight" || !!attempt) &&
+        (step.status === "inflight" || (!!attempt && !withdrawn)) &&
         !outcome.resolved
           ? "uncertain"
           : outcome.status === "retry"

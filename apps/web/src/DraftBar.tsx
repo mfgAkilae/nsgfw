@@ -459,7 +459,7 @@ export function Review({
           </ol>
           {"preview" in artifact && (
             <>
-              {artifact.preview.managedAsgs?.length && (
+              {!!artifact.preview.managedAsgs?.length && (
                 <section>
                   <h3>{t("managedGroups")}</h3>
                   <p>{t("managedExecutionHold")}</p>
@@ -718,6 +718,7 @@ export function DraftBar({
     ),
     [refreshing, setRefreshing] = useState(false),
     [failed, setFailed] = useState(false),
+    [discardFailed, setDiscardFailed] = useState(false),
     [deleting, setDeleting] = useState(false);
   useEffect(() => {
     let previousId: string | undefined;
@@ -738,6 +739,7 @@ export function DraftBar({
         if (previousId && previousId !== data?.setId) {
           setReview(false);
           showConflicts(false);
+          setDiscardFailed(false);
         }
         previousId = data?.setId;
         setCurrent(data);
@@ -784,14 +786,19 @@ export function DraftBar({
   async function discard() {
     if (!set || !window.confirm(t("confirmDiscard"))) return;
     setDeleting(true);
+    setDiscardFailed(false);
     try {
       const response = await discardChangeSet(set.token);
       if (response.ok) {
         setCurrent(null);
         setReview(false);
         onDiscard();
-      } else window.dispatchEvent(new Event(draftChanged));
+      } else {
+        setDiscardFailed(true);
+        window.dispatchEvent(new Event(draftChanged));
+      }
     } catch {
+      setDiscardFailed(true);
       setFailed(true);
     } finally {
       setDeleting(false);
@@ -990,6 +997,7 @@ export function DraftBar({
           {t("discard")}
         </button>
       )}
+      {discardFailed && <p role="alert">{t("discardFailure")}</p>}
       {review && (
         <Review
           key={set.setId + String(set.revision) + (set.reviewKey ?? "")}

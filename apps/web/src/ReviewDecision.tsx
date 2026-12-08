@@ -146,7 +146,13 @@ export function ReviewDecision({
     [evidenceChanged, setEvidenceChanged] = useState(false),
     [failed, setFailed] = useState(false),
     [policyDenied, setPolicyDenied] = useState(false),
-    [challenge, setChallenge] = useState<StepUpChallenge>();
+    // The cause of a failed Stage 1 pre-check; a reload does not resolve it.
+    [precheck, setPrecheck] = useState<string>(),
+    [challenge, setChallenge] = useState<StepUpChallenge>(),
+    // The Review list read before a recorded decision still offers it; a
+    // second click would record and audit it again.
+    [settled, setSettled] = useState<ReviewEntry[]>(),
+    blocked = busy || settled === entries;
   const finish = useCallback((outcome: StepUpOutcome) => {
     setChallenge(undefined);
     setFailed(outcome === "claim" || outcome === "failed");
@@ -156,6 +162,7 @@ export function ReviewDecision({
     if (!proposal) return;
     setBusy(true);
     setTerraformChanged(false);
+    setPrecheck(undefined);
     try {
       const response = await fetch("/api/versions", {
         method: "POST",
@@ -178,8 +185,14 @@ export function ReviewDecision({
         response.status === 409 || response.status === 403
           ? ((await response.json().catch(() => null)) as {
               reason?: string;
+              detail?: string;
             } | null)
           : null;
+      if (error?.reason === "precheckFailed") {
+        setFailed(false);
+        setPrecheck(error.detail ?? "");
+        return;
+      }
       // A refused root shows again, with why it cannot be confirmed.
       if (
         error?.reason === "terraformConfirmationRequired" ||
@@ -191,7 +204,10 @@ export function ReviewDecision({
         return;
       }
       setFailed(!response.ok);
-      if (response.ok) window.dispatchEvent(new Event(draftChanged));
+      if (response.ok) {
+        setSettled(entries);
+        window.dispatchEvent(new Event(draftChanged));
+      }
     } catch {
       setFailed(true);
     } finally {
@@ -254,7 +270,10 @@ export function ReviewDecision({
           setChecks(undefined);
           refresh();
         } else setFailed(true);
-      } else window.dispatchEvent(new Event(draftChanged));
+      } else {
+        setSettled(entries);
+        window.dispatchEvent(new Event(draftChanged));
+      }
     } catch {
       setFailed(true);
     } finally {
@@ -273,6 +292,12 @@ export function ReviewDecision({
       {challenge && <StepUpDialog challenge={challenge} finish={finish} />}
       {policyDenied && <p role="alert">{t("submitPolicyDenied")}</p>}
       {failed && <p role="alert">{t("workspaceFailure")}</p>}
+      {precheck !== undefined && (
+        <p role="alert">
+          {t("schedulePrecheck")}
+          {precheck && " " + precheck}
+        </p>
+      )}
       {previewChanged && <p role="alert">{t("commitStale")}</p>}
       {evidenceChanged && !handover?.stale && (
         <p role="alert">{t("writerHandoverChanged")}</p>
@@ -321,7 +346,7 @@ export function ReviewDecision({
           <button
             className="primary-button"
             disabled={
-              busy ||
+              blocked ||
               loadingHandover ||
               handoverFailed ||
               !description.trim() ||
@@ -438,7 +463,7 @@ export function ReviewDecision({
               />
               <button
                 disabled={
-                  busy ||
+                  blocked ||
                   terraform.loading ||
                   terraform.failed ||
                   openRoots.some(
@@ -459,7 +484,7 @@ export function ReviewDecision({
             <button
               className="primary-button"
               disabled={
-                busy || !approvalKey || loadingHandover || handoverFailed
+                blocked || !approvalKey || loadingHandover || handoverFailed
               }
               onClick={() => void decide("approve")}
             >
@@ -469,7 +494,7 @@ export function ReviewDecision({
           {entry.canWithdraw && (
             <button
               className="basic-button"
-              disabled={busy}
+              disabled={blocked}
               onClick={() => void decide("withdraw")}
             >
               {t("withdrawReview")}
@@ -487,7 +512,7 @@ export function ReviewDecision({
               />
               <button
                 className="basic-button"
-                disabled={busy || !comment.trim()}
+                disabled={blocked || !comment.trim()}
                 onClick={() => void decide("reject")}
               >
                 {t("rejectReview")}

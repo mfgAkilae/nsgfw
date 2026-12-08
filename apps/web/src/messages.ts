@@ -378,6 +378,7 @@ const en = {
   changedRules: "Changed Rules · {count}",
   discard: "Discard",
   confirmDiscard: "Discard every edit in your Current Change set?",
+  discardFailure: "The Change set was not discarded. Check it and try again.",
   noSet: "No current Change set.",
   loadingRules: "Loading Rules…",
   workspaceFailure: "Could not load the Rule workspace.",
@@ -816,6 +817,8 @@ const de: Record<keyof typeof en, string> = {
   changedRules: "Geänderte Rules · {count}",
   discard: "Verwerfen",
   confirmDiscard: "Alle Änderungen in deinem aktuellen Change set verwerfen?",
+  discardFailure:
+    "Das Change set wurde nicht verworfen. Prüfe es und versuche es erneut.",
   noSet: "Kein aktuelles Change set.",
   loadingRules: "Rules werden geladen…",
   workspaceFailure: "Der Rule-Workspace konnte nicht geladen werden.",

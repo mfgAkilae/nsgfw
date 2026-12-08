@@ -1,6 +1,7 @@
 import ipaddr from "ipaddr.js";
 import { z } from "zod";
 import { networkAddress, parseCidr } from "./ip-literal.js";
+import { cidrv6, ipv6 } from "./ipv6-pattern.js";
 
 // Keep identity comparisons exact. Never silently change an ID on input.
 const label = z
@@ -37,13 +38,13 @@ function networkAligned(prefix: string): boolean {
   return address.toString() === networkAddress(prefix).toString();
 }
 export const networkPrefix = z
-  .union([z.cidrv4(), z.cidrv6()])
+  .union([z.cidrv4(), cidrv6()])
   .refine(networkAligned, { params: { modelCode: "invalidPrefix" } });
 
 const ip = z.strictObject({
   ...named,
   kind: z.literal("ip"),
-  address: z.union([z.ipv4(), z.ipv6()]),
+  address: z.union([z.ipv4(), ipv6()]),
   vnetBinding,
 });
 const cidr = z.strictObject({
@@ -73,7 +74,7 @@ export const workloadSchema = z.strictObject({
     .array(
       z.strictObject({
         subnetId: label,
-        address: z.union([z.ipv4(), z.ipv6()]),
+        address: z.union([z.ipv4(), ipv6()]),
       }),
     )
     .nonempty(),
@@ -91,12 +92,17 @@ const managedAsg = z.strictObject({
   workloads: z.array(workloadSchema),
   adoptMemberChanges,
 });
+// The OpenAPI document publishes this pattern, and JSON Schema patterns carry
+// no regex flags. Spell out both cases instead of using /i.
+const anyCase = (word: string) =>
+  word.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
+const asgIdPattern = new RegExp(
+  `^/${anyCase("subscriptions")}/[0-9a-fA-F-]{36}/${anyCase("resourceGroups")}/[^/]+/${anyCase("providers")}/${anyCase("Microsoft")}\\.${anyCase("Network")}/${anyCase("applicationSecurityGroups")}/[^/]+$`,
+);
 const externalAsg = z.strictObject({
   ...named,
   kind: z.literal("externalAsg"),
-  asgId: label.regex(
-    /^\/subscriptions\/[0-9a-f-]{36}\/resourceGroups\/[^/]+\/providers\/Microsoft\.Network\/applicationSecurityGroups\/[^/]+$/i,
-  ),
+  asgId: label.regex(asgIdPattern),
   adoptMemberChanges,
 });
 const vnet = z.strictObject({
