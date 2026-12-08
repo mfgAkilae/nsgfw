@@ -38,7 +38,9 @@ export function auditRoutes(
       const { before, from, to } = req.query;
       if (
         (before && BigInt(before) > 9223372036854775807n) ||
-        (from && to && Date.parse(from) > Date.parse(to))
+        (from && to && Date.parse(from) > Date.parse(to)) ||
+        // The date-time format admits a leap second (23:59:60), Date does not.
+        [from, to].some((d) => d && Number.isNaN(Date.parse(d)))
       )
         return reply.code(400).send();
       return auditHistory(db, tenantId, req.query, grants(req));

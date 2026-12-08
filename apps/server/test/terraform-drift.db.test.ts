@@ -1337,6 +1337,81 @@ it("restores a hand edit nobody confirmed with an automatic Version and records 
   expect(await audit("restoreUnconfirmedHandEdit")).toHaveLength(1);
 }, 60_000);
 
+// The real GitHub and Azure DevOps writers call
+// beforeCreate before the branch write and again before the pull request
+// (terraform-azure-devops.unit.test.ts expects two calls). The fixture calls it once.
+it("records one restore entry per hand edit when the provider checks before the branch and before the pull request", async () => {
+  const scenario = await deployed();
+  const { git, pulls, terraform, drift, owner } = scenario;
+  const fixturePublish = git.publish.getMockImplementation();
+  if (!fixturePublish) throw new Error("Missing fixture publish");
+  git.publish.mockImplementation((repo, change) =>
+    fixturePublish(repo, {
+      ...change,
+      ...(change.beforeCreate && {
+        beforeCreate: async () => {
+          await change.beforeCreate?.(); // before git/refs (GitHub) or pushes (Azure DevOps)
+          await change.beforeCreate?.(); // before pulls / pullrequests
+        },
+      }),
+    }),
+  );
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-automatic-2", "Automatic", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await automatic(2);
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(await audit("restoreUnconfirmedHandEdit")).toEqual([
+    { subject: "V2 · " + path, result: "restored", actorId: "nsgfw" },
+  ]);
+}, 60_000);
+
+// The audit append lock (advisory 1314080582/65) is held
+// to commit. It must not be held while the worker waits for GitHub or Azure DevOps,
+// or every sign-in and mutation of the Instance waits for that request.
+it("does not hold the global audit append lock across the provider's pull request request", async () => {
+  const scenario = await deployed();
+  const { git, pulls, terraform, drift, owner } = scenario;
+  const fixturePublish = git.publish.getMockImplementation();
+  if (!fixturePublish) throw new Error("Missing fixture publish");
+  const heldDuringRequest: boolean[] = [];
+  git.publish.mockImplementation((repo, change) =>
+    fixturePublish(repo, {
+      ...change,
+      ...(change.beforeCreate && {
+        beforeCreate: async () => {
+          await change.beforeCreate?.();
+          // The provider now sends its HTTP request. Look from another session.
+          const { rows } = await sql<{ held: boolean }>`select exists(
+            select from pg_locks where locktype='advisory' and classid=1314080582
+            and objid=65 and granted) as held`.execute(db);
+          heldDuringRequest.push(rows[0]?.held ?? false);
+        },
+      }),
+    }),
+  );
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-automatic-3", "Automatic", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await automatic(2);
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(heldDuringRequest).toEqual([false]);
+}, 60_000);
+
 it("shows a Zone reader only that a root module has findings outside their Zones, in the Commit dialog and the Deployment history", async () => {
   const { fake, drift, owner } = await deployed();
   await drift.observe(tenantId, envId);
@@ -2861,3 +2936,99 @@ it("withdraws auto-merge in each Terraform Environment from its own run", async 
     { subject: other.url, result: "withdrawn", actorId: "nsgfw" },
   ]);
 }, 90_000);
+
+it("reports Azure Drift on an NSG whose Terraform pull request waits for a person to merge", async () => {
+  const { pulls, fake, terraform, drift } = await terraformEnvironment();
+  // "Merge pull requests automatically" is off: the pull request waits for a person (ADR 0010).
+  await sql`update environment set terraform_settings=terraform_settings||'{"autoMerge":false}'::jsonb where id=${envId}`.execute(
+    db,
+  );
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const draft = await edit(owner, "tf-wait", "Terraform waits", "create");
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect([...pulls.values()].map((p) => p.state)).toEqual(["open"]);
+
+  // While the pull request waits, someone adds a rule in the portal.
+  const resource = live(fake, nsg);
+  resource.properties.securityRules = [
+    {
+      name: "portal-rdp",
+      properties: {
+        priority: 3000,
+        direction: "Inbound",
+        access: "Allow",
+        protocol: "Tcp",
+        sourcePortRange: "*",
+        sourceAddressPrefix: "*",
+        destinationAddressPrefix: zone.prefixes[0],
+        destinationPortRange: "3389",
+      },
+    },
+    ...(resource.properties.securityRules as unknown[]),
+  ];
+  fake.changes(nsg);
+  await drift.observe(tenantId, envId);
+  // The merge's apply would revert it; a person must see it first (ADR 0026).
+  expect(
+    (await report(owner)).resources.map((r) => [r.resourceId, r.kind]),
+  ).toContainEqual([nsg, "nsg"]);
+}, 60_000);
+
+it("reports Azure Drift while armed auto-merge waits, and skips the NSG once the pull request merged", async () => {
+  const { git, pulls, fake, terraform, drift } = await terraformEnvironment();
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const draft = await edit(owner, "tf-armed", "Terraform armed", "create");
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(git.mergeWhenAllowed).toHaveBeenCalledOnce();
+  // GitHub holds the armed auto-merge for a review and asks for nothing more.
+  git.mergeWhenAllowed.mockImplementation(() => Promise.resolve());
+  const [pull] = [...pulls.values()];
+  if (!pull) throw new Error("Missing pull request");
+  expect(pull.state).toBe("open");
+
+  // The step's own pending change is no Drift.
+  fake.changes(nsg);
+  await drift.observe(tenantId, envId);
+  expect((await report(owner)).resources).toEqual([]);
+
+  const resource = live(fake, nsg);
+  resource.properties.securityRules = [
+    {
+      name: "portal-rdp",
+      properties: {
+        priority: 3000,
+        direction: "Inbound",
+        access: "Allow",
+        protocol: "Tcp",
+        sourcePortRange: "*",
+        sourceAddressPrefix: "*",
+        destinationAddressPrefix: zone.prefixes[0],
+        destinationPortRange: "3389",
+      },
+    },
+    ...(resource.properties.securityRules as unknown[]),
+  ];
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect(
+    (await report(owner)).resources.map((r) => [r.resourceId, r.kind]),
+  ).toContainEqual([nsg, "nsg"]);
+
+  // GitHub merges; the apply may now change Azure at any time.
+  pull.state = "merged";
+  await terraform.deploy(tenantId, envId);
+  fake.changes(nsg);
+  await nextPoll();
+  await drift.observe(tenantId, envId);
+  expect(
+    (await report(owner)).resources.map((r) => r.resourceId),
+  ).not.toContain(nsg);
+}, 60_000);

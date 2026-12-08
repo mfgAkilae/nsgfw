@@ -28,6 +28,7 @@ import {
   armBaseline,
   deployedArmCheckpoint,
   managedDeployedResource,
+  writeInflight,
   type DeployedArmCheckpoint,
 } from "./deployed-arm-checkpoint.js";
 import type { Database } from "./index.js";
@@ -174,13 +175,17 @@ async function watchList(
   tenant: string,
   env: string,
   since: Date,
+  terraform: boolean,
   inventory?: { members: ObservedMembers; asgs: ReadonlySet<string> },
 ) {
+  // PostgreSQL checks grants when it plans, and an ARM worker role may hold
+  // none on terraform_stage.
+  const inflight = terraform ? writeInflight("a") : sql`a.status='inflight'`;
   const confirmed = await sql<Resource>`
     with writes as (
-      select lower(resource_id) as id, bool_or(status='inflight') as active,
+      select lower(resource_id) as id, bool_or(${inflight}) as active,
         bool_or(status='uncertain' or retry_started_at>=${since} or confirmed_at>=${since}) as recent
-      from arm_resource_write where environment_id=${env}
+      from arm_resource_write a where environment_id=${env}
         and (status in ('inflight','uncertain') or retry_started_at>=${since} or confirmed_at>=${since})
       group by lower(resource_id)
     )
@@ -195,9 +200,9 @@ async function watchList(
   const listed = [...(inventory?.members ?? [])];
   const members = await sql<Resource & { drifted: boolean }>`
     with writes as (
-      select lower(resource_id) as id, bool_or(status='inflight' or (status='pending' and id like 'overwrite/%')) as active,
+      select lower(resource_id) as id, bool_or(${inflight} or (status='pending' and id like 'overwrite/%')) as active,
         bool_or(status='uncertain' or retry_started_at>=${since} or confirmed_at>=${since}) as recent
-      from arm_resource_write where environment_id=${env}
+      from arm_resource_write a where environment_id=${env}
         and (status in ('inflight','uncertain') or (status='pending' and id like 'overwrite/%') or retry_started_at>=${since} or confirmed_at>=${since})
       group by lower(resource_id)
     ), rows as (
@@ -370,11 +375,13 @@ async function checkEnvironment(
           asgs: new Set(network.externalAsgs.map((a) => a.id.toLowerCase())),
         }
       : undefined;
+  const terraform = environment.deploymentMode === "Terraform";
   const { current: watchedZones, resources } = await watchList(
     db,
     tenant,
     env,
     since,
+    terraform,
     memberInventory,
   );
   const targets = layerTargets(watchedZones, subs);
@@ -449,7 +456,14 @@ async function checkEnvironment(
         trx,
       );
     }
-    const current = await watchList(trx, tenant, env, since, memberInventory);
+    const current = await watchList(
+      trx,
+      tenant,
+      env,
+      since,
+      terraform,
+      memberInventory,
+    );
     const latestTargets = layerTargets(current.current, subs);
     const currentVnets = new Set(latestTargets.avnm);
     const currentSubnets = new Set(latestTargets.nic);
@@ -593,7 +607,7 @@ async function checkEnvironment(
 
 const activeDrift = sql`${driftCheckpointMatches}
       and not exists(select from arm_resource_write w where w.environment_id=d.environment_id
-        and lower(w.resource_id)=d.resource_id and w.status='inflight')`;
+        and lower(w.resource_id)=d.resource_id and ${writeInflight("w")})`;
 
 export async function driftAlertsFor(
   db: Db,

@@ -807,9 +807,19 @@ export async function rebaseOpenSets(
     const folderMoves = new Set(
       folderEdits.filter((op) => op.verb === "move").map((op) => op.folder_id),
     );
-    const folderDraft = folderEdits.length
-      ? mergeFolderDraft(baseFolders, ownFolders, headFolders, folderMoves)
-      : undefined;
+    // A Rule move or create can change a Rule's Folder without any
+    // folder_operation. It still conflicts with a concurrent change to the
+    // same Rule's Folder (ADR 0021), so it needs the Folder draft as well.
+    const placedInFolder = rules.some(
+      (op) =>
+        (op.verb === "move" || op.verb === "create") &&
+        ownFolders.membership[op.rule_id] !==
+          baseFolders.membership[op.rule_id],
+    );
+    const folderDraft =
+      folderEdits.length || placedInFolder
+        ? mergeFolderDraft(baseFolders, ownFolders, headFolders, folderMoves)
+        : undefined;
     if (folderDraft)
       await reconcileFolderHeaders(
         db,

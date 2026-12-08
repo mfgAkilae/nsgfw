@@ -378,7 +378,6 @@ done
 # Use the same restricted worker login for the regional queue. Supply local ARM
 # observations so that the production Environment-to-region path runs offline.
 docker exec -i "$db" psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
-grant select, insert, update, delete on service_tag_catalog to nsgfw_runtime;
 update environment set next_check_at=now();
 SQL
 docker run --rm -i "${options[@]}" --entrypoint node --workdir /app/apps/server "$image" --input-type=module <<'JS'

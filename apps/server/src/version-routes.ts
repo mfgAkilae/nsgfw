@@ -26,6 +26,7 @@ import {
   decideReview,
   type Decision,
   versionList,
+  readableCommitSets,
   exportVisibleVersion,
   compareVisibleVersions,
   deploymentBadges,
@@ -256,9 +257,19 @@ export function versionRoutes(
       actor(req),
       async (trx, grants) => {
         const versions = await versionList(trx, tenantId);
+        const commits = await readableCommitSets(trx, tenantId, grants);
         const badges = await deploymentBadges(trx, tenantId, grants);
         const history = await emergencyHistory(trx, tenantId, grants);
-        return versions.map((v) => ({
+        // A reader sees a Version whose Commit they see in the audit log or
+        // whose Deployment they see. Numbers stay global, so gaps show.
+        const visible = versions.filter(
+          (v) =>
+            !commits ||
+            v.setId === null ||
+            commits.has(v.setId) ||
+            badges.has(v.number),
+        );
+        return visible.map((v) => ({
           ...v,
           ...(history.has(v.number) && {
             emergencyReview: history.get(v.number),

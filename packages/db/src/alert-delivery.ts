@@ -64,7 +64,12 @@ export async function deliverDueAlerts(
         select a.id,a.kind,a.subject,a.detail,a.channel,
           (a.kind<>'waitingChangeSet' or exists(select from change_set_submission u join change_set c on c.id=u.set_id
             where u.set_id::text=a.subject and u.submitted_at=a.submitted_at and not c.discarded and not u.policy_pending
-            and not exists(select from version_commit v where v.set_id=u.set_id))) as current
+            and not exists(select from version_commit v where v.set_id=u.set_id))
+          -- A stalled automatic Adopt alerts while it stays stalled; its key
+          -- is the chain's automatic_since, not a Submission.
+          or exists(select from inventory_poll p join change_set c on c.id=p.stalled_adopt
+            where p.stalled_adopt::text=a.subject and not c.discarded
+            and not exists(select from version_commit v where v.set_id=c.id))) as current
         from alert_delivery a
         where tenant_id=${tenant} and a.status in ('pending','retry') and a.due_at<=clock_timestamp()
         order by a.due_at,a.id limit 1 for update of a skip locked`.execute(trx)

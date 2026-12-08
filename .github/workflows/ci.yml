@@ -64,7 +64,14 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           DATABASE_URL: postgresql://postgres@127.0.0.1:5432/nsgfw_e2e
+        # The suite runs about 16 fixture servers, each with its own pools,
+        # against this one server. They keep 60 to 85 connections open and
+        # reached the default limit of 100 on the runner, so raise it first.
         run: |
+          docker exec "$POSTGRES_CONTAINER" psql --username postgres --command "alter system set max_connections = 300"
+          docker restart "$POSTGRES_CONTAINER"
+          timeout 60 sh -c 'until docker exec "$0" pg_isready --username postgres --host 127.0.0.1 --quiet; do sleep 1; done' "$POSTGRES_CONTAINER"
+          test "$(docker exec "$POSTGRES_CONTAINER" psql --username postgres --tuples-only --no-align --command "show max_connections")" = 300
           docker exec "$POSTGRES_CONTAINER" createdb --username postgres nsgfw_e2e
           pnpm test:e2e
       - name: Build the application image

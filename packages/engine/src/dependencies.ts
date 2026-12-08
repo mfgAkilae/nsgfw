@@ -79,6 +79,21 @@ export function versionContext(
 
 type Version = ReturnType<typeof versionContext>;
 
+/** Whether a Zone's NSGs write ASG references. Only then does its inbound
+ * deny toward an ASG object count as enforcement that lets Step 5 leave the
+ * source-side deny out, so a switch changes the source Zones' NSGs. */
+function writesAsgReferences(
+  version: Version,
+  zone: NonNullable<ReturnType<Version["zones"]["get"]>>,
+) {
+  const facts = version.localFacts(zone);
+  return (
+    !version.coverage.pinnedEndpoints.has(zone.subnetId.toLowerCase()) &&
+    facts.hasPrivateEndpoint === false &&
+    facts.asgUnsupported === false
+  );
+}
+
 /** ADR 0006: switching automatic adoption affects the Zones that hold the
  * Object's members, because its Approval covers their future changes. */
 function adoptionSwitches({ base, inventory }: Version) {
@@ -268,6 +283,7 @@ export function dependencies(
   const changedVnets = new Set<string>();
   const inspect = new Set<string>();
   let zoneSubnetsChanged = false;
+  const referencesSwitched = new Set<string>();
   for (const id of new Set([...before.zones.keys(), ...after.zones.keys()])) {
     const old = before.zones.get(id);
     const next = after.zones.get(id);
@@ -290,6 +306,8 @@ export function dependencies(
       )
         targets.add(id);
       if (oldFacts.gateway !== newFacts.gateway) affected.add(id);
+      if (writesAsgReferences(before, old) !== writesAsgReferences(after, next))
+        referencesSwitched.add(id);
     }
     if (!old || !next) inspect.add(anyAddress.id);
     const vnetChanged =
@@ -382,9 +400,13 @@ export function dependencies(
     );
     const edited = !equal(old, next) || moved.has(id) || usesChangedObject;
     const layoutMoved = layoutMoves.has(id);
+    const denyNearSwitch =
+      referencesSwitched.size > 0 &&
+      [old, next].some((r) => r?.action === "deny");
     if (
       !edited &&
       !layoutMoved &&
+      !denyNearSwitch &&
       ![old, next].some(
         (r) =>
           r &&
@@ -399,8 +421,17 @@ export function dependencies(
       !equal(previous?.source, current?.source) ||
       !equal(previous?.destination, current?.destination);
     const proofChanged = !equal(previous?.proof, current?.proof);
+    const referenceSwitched =
+      denyNearSwitch &&
+      [previous, current].some(
+        (scope) =>
+          scope &&
+          [...zoneIds(scope.destination)].some((zone) =>
+            referencesSwitched.has(zone),
+          ),
+      );
     const affectsScope = edited || selectorsChanged || proofChanged;
-    if (!affectsScope && !layoutMoved) continue;
+    if (!affectsScope && !layoutMoved && !referenceSwitched) continue;
     candidateRuleIds.add(id);
     const placementChanged =
       moved.has(id) ||
@@ -424,7 +455,9 @@ export function dependencies(
         if (
           rule.enabled &&
           (placementChanged ||
-            (proofChanged && !strict && rule.action === "deny"))
+            ((proofChanged || referenceSwitched) &&
+              !strict &&
+              rule.action === "deny"))
         )
           targets.add(zone);
       }

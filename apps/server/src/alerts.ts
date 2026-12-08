@@ -109,9 +109,12 @@ export function alertTransport(
                         },
                         {
                           type: "TextBlock",
+                          // Teams renders TextBlock text as Markdown, and a
+                          // subject can be an Editor's Rule ID.
                           text: [event.subject, event.detail]
                             .filter(Boolean)
-                            .join(" · "),
+                            .join(" · ")
+                            .replace(/[\\`*_[\]()<>]/g, "\\$&"),
                           wrap: true,
                         },
                       ],
