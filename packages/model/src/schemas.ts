@@ -91,12 +91,17 @@ const managedAsg = z.strictObject({
   workloads: z.array(workloadSchema),
   adoptMemberChanges,
 });
+// The OpenAPI document publishes this pattern, and JSON Schema patterns carry
+// no regex flags. Spell out both cases instead of using /i.
+const anyCase = (word: string) =>
+  word.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
+const asgIdPattern = new RegExp(
+  `^/${anyCase("subscriptions")}/[0-9a-fA-F-]{36}/${anyCase("resourceGroups")}/[^/]+/${anyCase("providers")}/${anyCase("Microsoft")}\\.${anyCase("Network")}/${anyCase("applicationSecurityGroups")}/[^/]+$`,
+);
 const externalAsg = z.strictObject({
   ...named,
   kind: z.literal("externalAsg"),
-  asgId: label.regex(
-    /^\/subscriptions\/[0-9a-f-]{36}\/resourceGroups\/[^/]+\/providers\/Microsoft\.Network\/applicationSecurityGroups\/[^/]+$/i,
-  ),
+  asgId: label.regex(asgIdPattern),
   adoptMemberChanges,
 });
 const vnet = z.strictObject({

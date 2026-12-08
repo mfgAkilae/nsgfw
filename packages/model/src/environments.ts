@@ -1,14 +1,16 @@
 import { z } from "zod";
 
+// The OpenAPI document publishes these patterns, and JSON Schema patterns carry
+// no regex flags. Spell out both cases instead of using /i.
 export const subscriptionId = z
   .string()
-  .regex(/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i)
+  .regex(/^[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}$/)
   .toLowerCase();
 export const groupId = z
   .string()
   .min(1)
   .max(90)
-  .regex(/^[a-z0-9][a-z0-9_().-]*$/i)
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_().-]*$/)
   .refine((id) => !id.endsWith("."))
   .toLowerCase();
 export const environmentScope = z.discriminatedUnion("kind", [
@@ -103,7 +105,7 @@ const terraformSettingsFields = z.strictObject({
     .string()
     .min(1)
     .max(255)
-    .regex(/^[a-z0-9_/-][a-z0-9_/.-]*$/i)
+    .regex(/^[a-zA-Z0-9_/-][a-zA-Z0-9_/.-]*$/)
     .refine(
       (branch) =>
         !branch.includes("..") &&
