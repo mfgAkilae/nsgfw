@@ -89,18 +89,16 @@ export async function recordFailedRequest(
     typeof requestedSet === "string" && uuid.test(requestedSet)
       ? requestedSet
       : undefined;
+  // Every refused action carries the Scopes it touches, whoever tried it
+  // (ADR 0012); the context reads only the actor's own Change sets.
   const target =
-    actor.admin &&
     onboarding &&
     typeof body.environmentId === "string" &&
     uuid.test(body.environmentId) &&
     typeof body.subnetId === "string" &&
     body.subnetId.length <= 2048
       ? { environmentId: body.environmentId, subnetId: body.subnetId }
-      : actor.admin &&
-          flush &&
-          typeof params.id === "string" &&
-          uuid.test(params.id)
+      : flush && typeof params.id === "string" && uuid.test(params.id)
         ? { environmentId: params.id }
         : undefined;
   const workspace =
@@ -126,7 +124,7 @@ export async function recordFailedRequest(
       trx,
       tenantId,
       actor.id,
-      actor.admin && (workspace || !!setId),
+      workspace || !!setId,
       setId,
       target,
     );
