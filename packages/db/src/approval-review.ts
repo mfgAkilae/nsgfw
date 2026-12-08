@@ -118,6 +118,30 @@ export async function approvalRequirements(
         content: membership.length ? [membershipEvidence] : [],
       },
     ];
+  // An NSG rule names a Managed ASG, not its members. Another Commit can add
+  // members without changing that text, so the reviewed content also holds
+  // a digest of the members of each Managed ASG the Zone's NSG rules name
+  // (ADR 0007). A digest keeps Approval rows small for large ASGs.
+  const asgMembers = new Map<string, Set<string>>();
+  for (const object of translated.snapshot.base.addresses) {
+    if (object.kind !== "managedAsg") continue;
+    for (const workload of object.workloads) {
+      const asg =
+        workload.kind === "nic" ? workload.managedAsgId?.toLowerCase() : "";
+      if (!asg) continue;
+      const members = asgMembers.get(asg) ?? new Set<string>();
+      members.add(workload.id.toLowerCase());
+      asgMembers.set(asg, members);
+    }
+  }
+  const asgDigests = new Map(
+    Array.from(asgMembers, ([asg, members]) => [
+      asg,
+      createHash("sha256")
+        .update(JSON.stringify([...members].sort()))
+        .digest("hex"),
+    ]),
+  );
   return Array.from(ids, (id) => {
     const previous = draft.baseline.zones.find((z) => z.id === id);
     const candidate = draft.candidate.zones.find((z) => z.id === id);
@@ -160,10 +184,29 @@ export async function approvalRequirements(
           }),
         );
     const rules = nsg ? armSecurityRules(nsg) : [];
+    const named = [
+      ...new Set(
+        [...(nsg?.inbound ?? []), ...(nsg?.outbound ?? [])].flatMap((rule) =>
+          [...rule.source, ...rule.destination]
+            .map((value) => value.toLowerCase())
+            .filter((value) => asgDigests.has(value)),
+        ),
+      ),
+    ].sort();
+    const managedAsgMembers = named.length
+      ? [
+          {
+            managedAsgMembers: Object.fromEntries(
+              named.map((asg) => [asg, asgDigests.get(asg)]),
+            ),
+          },
+        ]
+      : [];
     return {
       rules,
       content: [
         ...(membership.length ? [membershipEvidence] : []),
+        ...managedAsgMembers,
         ...rules.map(({ properties }) =>
           Object.fromEntries(
             Object.entries(properties).filter(([key]) => key !== "priority"),

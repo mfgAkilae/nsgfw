@@ -1662,6 +1662,125 @@ it("shows a deleted network interface that the newest Version still pins as info
   ]);
 }, 60000);
 
+it("drops the Drift of a Managed ASG that a Deployment deleted, so it locks no NSG Overwrite in the VNet", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  // Someone takes the marker off batch and puts it back before the next poll.
+  const batch = fake.resources.get(asgId("batch"));
+  const tags = batch?.tags;
+  if (!batch || !tags) throw Error("Missing Managed ASG");
+  const marker = tags["nsgfw-managed-by"];
+  delete tags["nsgfw-managed-by"];
+  batch.etag = '"portal"';
+  await poll(drift, fake, asgId("batch"));
+  expect((await drifts()).map((d) => [d.kind, d.resource_id])).toEqual([
+    ["asg", asgId("batch")],
+  ]);
+  tags["nsgfw-managed-by"] = marker;
+  batch.etag = '"restored"';
+  // Version 2 drops batch; its Deployment deletes the ASG.
+  await publish(
+    2,
+    version(
+      [object("admins", ["vm-web1"])],
+      [rule("rdp", 101, asgId("admins"), 3389)],
+    ),
+  );
+  await deploy(jobs, 2, "deployed");
+  expect(fake.resources.has(asgId("batch"))).toBe(false);
+  await poll(drift, fake);
+  expect(await drifts()).toEqual([]);
+  // An NSG Overwrite in the VNet is not held by the gone ASG.
+  const nsg = fake.resources.get(data.managedNsgId);
+  if (!nsg) throw Error("Missing NSG");
+  nsg.properties.securityRules = [
+    ...(nsg.properties.securityRules as unknown[]),
+    {
+      name: "portal",
+      properties: {
+        priority: 4000,
+        direction: "Inbound",
+        access: "Allow",
+        protocol: "*",
+        sourceAddressPrefix: "*",
+        destinationAddressPrefix: "*",
+        sourcePortRange: "*",
+        destinationPortRange: "*",
+      },
+    },
+  ];
+  nsg.etag = '"portal"';
+  await poll(drift, fake, data.managedNsgId);
+  const cookies = await session(randomUUID());
+  const response = await overwrite(
+    cookies,
+    finding(await report(cookies), data.managedNsgId.toLowerCase()),
+  );
+  expect(response.statusCode, response.body).toBe(202);
+}, 60000);
+
+it("decides the membership Drift of a network interface that moved to another Zone by the address the newest Version pins", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  // vm-web1 moved to the data subnet; Version 2 pins its new address and
+  // keeps its membership, so no Deployment writes the network interface.
+  const moved = "10.0.1.10";
+  const web1 = fake.resources.get(nicId("vm-web1"));
+  const config = (
+    web1?.properties.ipConfigurations as
+      { properties: Record<string, unknown> }[] | undefined
+  )?.[0];
+  if (!web1 || !config) throw Error("Missing network interface");
+  config.properties.privateIPAddress = moved;
+  config.properties.subnet = { id: data.subnetId };
+  web1.etag = '"moved"';
+  const admins = object("admins", ["vm-web1"]);
+  await publish(
+    2,
+    version(
+      [
+        {
+          ...admins,
+          workloads: admins.workloads.map((w) => ({
+            ...w,
+            addresses: [{ subnetId: data.subnetId, address: moved }],
+          })),
+        },
+        object("batch", ["vm-web2"]),
+      ],
+      [
+        rule("rdp", 101, asgId("admins"), 3389),
+        rule("sql", 102, asgId("batch"), 1433),
+      ],
+    ),
+  );
+  await deploy(jobs, 2, "deployed");
+  // Someone takes vm-web1 out of admins in the portal.
+  nic(fake, "vm-web1").set();
+  await poll(drift, fake, nicId("vm-web1"));
+  const admin = await session(randomUUID());
+  expect(finding(await report(admin), nicId("vm-web1")).zones).toEqual([
+    data.name,
+  ]);
+  // Only an editor of the Zone that holds vm-web1 now may overwrite it.
+  const editor = async (zoneId: string) => {
+    const id = randomUUID();
+    await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},${"zone:" + zoneId},'user',${id},'editor','test')`.execute(
+      db,
+    );
+    return session(id, false);
+  };
+  const outsider = await editor(zone.id);
+  const owner = await editor(data.id);
+  const item = finding(await report(admin), nicId("vm-web1"));
+  expect((await overwrite(outsider, item)).statusCode).toBe(404);
+  expect((await overwrite(owner, item)).statusCode).toBe(202);
+}, 60000);
+
 it("finds a Managed ASG on the IPv6 IP configuration of a network interface through the inventory and takes it off again", async () => {
   const { fake, jobs, drift, configs } = await estate();
   await publish(1, v1);

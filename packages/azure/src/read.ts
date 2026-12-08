@@ -19,10 +19,16 @@ export function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+// Callers store now plus the delay as a PostgreSQL deadline and read it back
+// as a JS Date. Like the regional write budget's sentinel, it ends in 9999.
+const latestDeadline = Date.UTC(9999, 11, 31);
+
 export function retryDelay(header: string | undefined, attempt: number) {
-  if (header && /^\d+$/.test(header)) return Number(header) * 1000;
+  const bound = (ms: number) =>
+    Math.min(Math.max(0, ms), Math.max(0, latestDeadline - Date.now()));
+  if (header && /^\d+$/.test(header)) return bound(Number(header) * 1000);
   if (header && Number.isFinite(Date.parse(header)))
-    return Math.max(0, Date.parse(header) - Date.now());
+    return bound(Date.parse(header) - Date.now());
   return 250 * 2 ** attempt;
 }
 

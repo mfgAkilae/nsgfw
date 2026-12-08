@@ -101,10 +101,12 @@ const baseline = sql`${managedDeployedResource} and (
 )`;
 
 // Drift row d still describes the current Deployed state of its resource.
-// A new Managed ASG in the VNet only widens a membership checkpoint.
+// A new Managed ASG in the VNet only widens a membership checkpoint. A
+// Managed ASG without a Deployed row has no checkpoint (null), so its Drift
+// row does not match either.
 const driftCheckpointMatches = sql`((d.kind in ('nsg','subnet') and exists(select from deployed_state s where s.environment_id=d.environment_id
       and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline}))
-    or (d.kind in ('asg','nic') and ${memberDriftBaseline}-'managed'=d.baseline-'managed'))`;
+    or (d.kind in ('asg','nic') and coalesce(${memberDriftBaseline}-'managed'=d.baseline-'managed',false)))`;
 const withoutManaged = (checkpoint: unknown) =>
   checkpoint && typeof checkpoint === "object"
     ? Object.fromEntries(
@@ -148,7 +150,8 @@ function resourceZones(current: Zone[]) {
   return byResource;
 }
 
-/** The network interfaces the newest Version pins into a Managed ASG. */
+/** The network interfaces the newest Version pins into a Managed ASG, with
+ * the IPv4 addresses it pins for them. */
 async function pinnedNics(db: Db, tenant: string) {
   const {
     rows: [head],
@@ -156,17 +159,18 @@ async function pinnedNics(db: Db, tenant: string) {
     from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}`.execute(
     db,
   );
-  if (head?.version == null) return new Set<string>();
+  if (head?.version == null) return new Map<string, readonly string[]>();
   const addresses = (
     await versionEntities(db, head.version, await ruleBaseIntervals(db))
       .where("kind", "=", "address")
       .where(sql<boolean>`value->>'kind'='managedAsg'`)
       .execute()
   ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
-  return new Set(
-    targetMembership(addresses, { subnets: [] }).members.map((m) =>
+  return new Map(
+    targetMembership(addresses, { subnets: [] }).members.map((m) => [
       m.nicId.toLowerCase(),
-    ),
+      m.ips,
+    ]),
   );
 }
 
@@ -488,7 +492,7 @@ async function checkEnvironment(
     const priorByResource = new Map(
       prior.rows.map((entry) => [entry.resource_id, entry]),
     );
-    let pinned: Set<string> | undefined;
+    let pinned: Map<string, readonly string[]> | undefined;
     for (const observation of observations) {
       const { resource, source, checkedAt } = observation;
       let { differences } = observation;
@@ -497,8 +501,20 @@ async function checkEnvironment(
       if (!now || now.active || !isDeepStrictEqual(now.baseline, expected))
         continue;
       const key = sql`environment_id=${env} and kind=${kind} and resource_id=${id}`;
-      const member = memberKind(kind) ? (now.member ?? null) : null;
+      let member = memberKind(kind) ? (now.member ?? null) : null;
       const previous = priorByResource.get(id);
+      // A network interface that moved keeps the addresses of its last write
+      // in its Deployed row; its Zones follow those the newest Version pins.
+      if (
+        kind === "nic" &&
+        member &&
+        "ips" in member &&
+        (differences.length || previous)
+      ) {
+        pinned ??= await pinnedNics(trx, tenant);
+        const ips = pinned.get(id);
+        if (ips) member = { ...member, ips: [...ips] };
+      }
       // A deleted network interface is Drift only while the newest Version
       // still pins it; the adoption of member changes resolves that (#123).
       // Otherwise its row keeps no Managed ASG, like after a last leave.
