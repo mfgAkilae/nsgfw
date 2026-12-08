@@ -8,17 +8,48 @@ on:
 permissions:
   contents: read
 
+# The image job labels the image and verify annotates the pushed index with these.
+env:
+  # GitHub shows at most 512 characters of plain text on the package page.
+  IMAGE_DESCRIPTION: >-
+    nsgfw is a firewall console for Azure Network Security Groups.
+    Install a release by its digest from the nsgfw-installation archive of the matching main CI run,
+    not by the moving main tag. The archive pins this image digest and its SQL grants.
+    Guides in github.com/mfgAkilae/nsgfw: infra/compose/README.md for Docker Compose on-premises,
+    infra/installation/README.md for Azure.
+  IMAGE_LICENSES: MIT
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The checks run side by side. `verify` passes only when all of them did, and
+# on main it publishes the image that the `image` job tested.
 jobs:
-  verify:
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      packages: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm run licenses
+      - run: pnpm test:unit
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm --filter @nsgfw/model test:browser
+
+  # Each shard has its own PostgreSQL and runs its test files one after
+  # another. vitest.db-shards.ts decides which tests belong to a shard.
+  db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7]
     services:
       postgres:
         image: postgres:17-alpine
@@ -34,46 +65,66 @@ jobs:
           --health-retries 20
     env:
       DATABASE_URL: postgresql://postgres@127.0.0.1:5432/nsgfw_test
-      # GitHub shows at most 512 characters of plain text on the package page.
-      IMAGE_DESCRIPTION: >-
-        nsgfw is a firewall console for Azure Network Security Groups.
-        Install a release by its digest from the nsgfw-installation archive of the matching main CI run,
-        not by the moving main tag. The archive pins this image digest and its SQL grants.
-        Guides in github.com/mfgAkilae/nsgfw: infra/compose/README.md for Docker Compose on-premises,
-        infra/installation/README.md for Azure.
-      IMAGE_LICENSES: MIT
+      DB_SHARD: ${{ matrix.shard }}/7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm lint
-      - run: pnpm format:check
-      - run: pnpm run licenses
-      - run: pnpm test:unit
+      - uses: ./.github/actions/setup
       - run: pnpm test:db
+
+  # Each shard tests the console with a fresh database.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: nsgfw_e2e
+        ports:
+          - "127.0.0.1:5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d nsgfw_e2e -h 127.0.0.1"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/nsgfw_e2e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
       - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm --filter @nsgfw/model test:browser
-      - name: Test the console with a fresh database
+      # Every shard starts all fixture servers, each with its own pools. They
+      # keep 60 to 85 connections open and reached the default limit of 100
+      # on the runner. Service containers take no arguments, so raise it here.
+      - name: Raise the PostgreSQL connection limit
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-          DATABASE_URL: postgresql://postgres@127.0.0.1:5432/nsgfw_e2e
-        # The suite runs about 16 fixture servers, each with its own pools,
-        # against this one server. They keep 60 to 85 connections open and
-        # reached the default limit of 100 on the runner, so raise it first.
         run: |
           docker exec "$POSTGRES_CONTAINER" psql --username postgres --command "alter system set max_connections = 300"
           docker restart "$POSTGRES_CONTAINER"
-          timeout 60 sh -c 'until docker exec "$0" pg_isready --username postgres --host 127.0.0.1 --quiet; do sleep 1; done' "$POSTGRES_CONTAINER"
+          for _ in {1..60}; do
+            docker exec "$POSTGRES_CONTAINER" pg_isready --username postgres --host 127.0.0.1 --quiet && break
+            sleep 1
+          done
           test "$(docker exec "$POSTGRES_CONTAINER" psql --username postgres --tuples-only --no-align --command "show max_connections")" = 300
-          docker exec "$POSTGRES_CONTAINER" createdb --username postgres nsgfw_e2e
-          pnpm test:e2e
+      - run: pnpm test:e2e --shard=${{ matrix.shard }}/2
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build the application image
         run: |
           docker build --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
@@ -81,11 +132,47 @@ jobs:
             --label "org.opencontainers.image.description=${IMAGE_DESCRIPTION}" \
             --label "org.opencontainers.image.licenses=${IMAGE_LICENSES}" --tag nsgfw:ci .
       - run: bash scripts/test-image.sh nsgfw:ci
+      - name: Keep the tested image for publication
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save nsgfw:ci --output "$RUNNER_TEMP/nsgfw-image.tar"
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nsgfw-image-${{ github.sha }}
+          path: ${{ runner.temp }}/nsgfw-image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    if: ${{ !cancelled() }}
+    needs: [checks, db, e2e, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Require every check to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          [[ $RESULTS =~ ^success(\ success)*$ ]]
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nsgfw-image-${{ github.sha }}
+          path: ${{ runner.temp }}
       - name: Publish the verified image on main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          docker load --input "$RUNNER_TEMP/nsgfw-image.tar"
           export DOCKER_CONFIG
           DOCKER_CONFIG=$(mktemp -d)
           export PATH="$DOCKER_CONFIG:$PATH"
