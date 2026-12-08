@@ -2,7 +2,10 @@ import {
   addressRange,
   addressUnion,
   firstOverlap,
+  visibleAddressLists,
   type DraftPreview,
+  type ResourceWrite,
+  type WriteBarrier,
   type WriteEdge,
 } from "@nsgfw/engine";
 import { hasRole } from "@nsgfw/model/access";
@@ -57,6 +60,68 @@ export function visibleMemberStepFlows<T extends ScopedFlow>(
   );
 }
 
+export interface VnetPrefixes {
+  vnetId: string;
+  prefixes: readonly string[];
+}
+
+function rangesByVnet(list: readonly VnetPrefixes[]) {
+  const prefixes = new Map<string, string[]>();
+  for (const { vnetId, prefixes: values } of list) {
+    const id = vnetId.toLowerCase();
+    prefixes.set(id, [...(prefixes.get(id) ?? []), ...values]);
+  }
+  return new Map(
+    [...prefixes].map(([id, values]) => [id, addressUnion(values)] as const),
+  );
+}
+
+/** A viewer reads a network interface through the Zones of its VNet, or
+ * through its VNet when none of its IPs lies in a Zone of that VNet they
+ * cannot see. Address spaces of different VNets may overlap. A Managed ASG
+ * write follows its VNet or a visible write that joins or leaves the ASG. */
+export function visibleMemberWrites(
+  writes: readonly ResourceWrite[],
+  access: Pick<CoverageAccess, "canReadZone">,
+  readablePrefixes: readonly VnetPrefixes[],
+  hiddenPrefixes: readonly VnetPrefixes[],
+) {
+  const hidden = rangesByVnet(hiddenPrefixes);
+  const readable = rangesByVnet(readablePrefixes);
+  const inside = (ip: string, vnetId: string, ranges: typeof hidden) => {
+    const scoped = ranges.get(vnetId.toLowerCase());
+    return !!scoped && firstOverlap(addressRange(ip), scoped) !== undefined;
+  };
+  const vnet = (scope: { environmentId: string; vnetId: string }) =>
+    access.canReadZone({ id: "", ...scope });
+  const nics = writes.filter(
+    ({ member }) =>
+      member &&
+      member.value.ips.every(
+        (ip) => !inside(ip, member.value.vnetId, hidden),
+      ) &&
+      ((member.value.ips.length > 0 &&
+        member.value.ips.every((ip) =>
+          inside(ip, member.value.vnetId, readable),
+        )) ||
+        vnet(member.value)),
+  );
+  const joined = new Set(
+    nics.flatMap(({ member }) =>
+      [...(member?.join ?? []), ...(member?.leave ?? [])].map((asg) =>
+        asg.toLowerCase(),
+      ),
+    ),
+  );
+  return new Set([
+    ...nics,
+    ...writes.filter(
+      ({ asg, resourceId }) =>
+        asg && (vnet(asg) || joined.has(resourceId.toLowerCase())),
+    ),
+  ]);
+}
+
 export async function projectPreview(
   db: Db,
   access: CoverageAccess,
@@ -109,14 +174,22 @@ export async function projectPreview(
   const zones = new Set<string>(),
     resources = new Set<string>(),
     denied = new Set<string>();
-  const hiddenPrefixes: string[] = [];
+  const hiddenPrefixes: string[] = [],
+    hiddenVnetPrefixes: VnetPrefixes[] = [],
+    readableVnetPrefixes: VnetPrefixes[] = [];
   for (const { value } of rows) {
     if (!access.canReadZone(value)) {
       denied.add(value.subnetId.toLowerCase());
       denied.add(value.managedNsgId.toLowerCase());
-      hiddenPrefixes.push(...value.prefixes, ...value.settings.extraPrefixes);
+      const prefixes = [...value.prefixes, ...value.settings.extraPrefixes];
+      hiddenPrefixes.push(...prefixes);
+      hiddenVnetPrefixes.push({ vnetId: value.vnetId, prefixes });
       continue;
     }
+    readableVnetPrefixes.push({
+      vnetId: value.vnetId,
+      prefixes: value.prefixes,
+    });
     zones.add(value.id);
     resources.add(value.subnetId.toLowerCase());
     resources.add(value.managedNsgId.toLowerCase());
@@ -124,15 +197,23 @@ export async function projectPreview(
   for (const id of denied) resources.delete(id);
   if (denied.size) {
     const recorded = await sql<{
+      id: string;
       prefixes: string[];
-    }>`select subnet->'prefixes' prefixes
+    }>`select lower(subnet->>'id') id,subnet->'prefixes' prefixes
       from version_translation t, lateral jsonb_array_elements(t.inventory->'subnets') subnet
       where t.version=${snapshot.version} and lower(subnet->>'id')=any(${[...denied]}::text[])
-      union all select f#>'{value,prefixes}' from change_set s,lateral jsonb_array_elements(s.inventory_adopt->'facts') f
+      union all select lower(f->>'id'),f#>'{value,prefixes}' from change_set s,lateral jsonb_array_elements(s.inventory_adopt->'facts') f
       where s.id=${setId} and f->>'kind'='subnet' and jsonb_typeof(f#>'{value,prefixes}')='array' and f->>'id'=any(${[...denied]}::text[])`.execute(
       db,
     );
-    for (const row of recorded.rows) hiddenPrefixes.push(...row.prefixes);
+    const subnetVnets = new Map(
+      rows.map(({ value }) => [value.subnetId.toLowerCase(), value.vnetId]),
+    );
+    for (const row of recorded.rows) {
+      hiddenPrefixes.push(...row.prefixes);
+      const vnetId = subnetVnets.get(row.id);
+      if (vnetId) hiddenVnetPrefixes.push({ vnetId, prefixes: row.prefixes });
+    }
   }
   const { visible, readableZoneEdits } = await visibleDraftEdits(
     db,
@@ -220,6 +301,10 @@ export async function projectPreview(
             vnetId: m.vnetId,
           })),
     );
+  const { nsgs, addressLists } = visibleAddressLists(
+    p.addressLists,
+    p.nsgs.filter((n) => resource(n.managedNsgId)),
+  );
   const preview = {
     ...(p.privateEndpoints && {
       privateEndpoints: p.privateEndpoints.filter(
@@ -248,7 +333,8 @@ export async function projectPreview(
         return after ? [{ kind: "added" as const, after }] : [];
       }),
     }),
-    nsgs: p.nsgs.filter((n) => resource(n.managedNsgId)),
+    nsgs,
+    ...(addressLists && { addressLists }),
     affectedZoneIds: p.affectedZoneIds.filter((id) => zones.has(id)),
     usage: p.usage.filter((u) => resource(u.managedNsgId)),
     associations: p.associations.filter(
@@ -276,9 +362,17 @@ export async function projectPreview(
       }));
   }
   if (artifact.status === "ready") {
-    const writes = artifact.plan.writes.filter((w) => resource(w.resourceId));
-    const ids = new Set(writes.map((w) => w.id));
     const hidden = addressUnion(hiddenPrefixes);
+    const members = visibleMemberWrites(
+      artifact.plan.writes,
+      access,
+      readableVnetPrefixes,
+      hiddenVnetPrefixes,
+    );
+    const writes = artifact.plan.writes.filter((w) =>
+      w.member || w.asg ? members.has(w) : resource(w.resourceId),
+    );
+    const ids = new Set(writes.map((w) => w.id));
     return {
       ...artifact,
       ...(artifact.toolPaths && {
@@ -298,6 +392,16 @@ export async function projectPreview(
       plan: {
         writes,
         edges: edges(artifact.plan.edges, (id) => ids.has(id)),
+        // A Preview before migration 053 states every boundary as edges.
+        barriers: (
+          (artifact.plan.barriers as readonly WriteBarrier[] | undefined) ?? []
+        ).flatMap((barrier) => {
+          const before = barrier.before.filter((id) => ids.has(id)),
+            after = barrier.after.filter((id) => ids.has(id));
+          return before.length && after.length
+            ? [{ ...barrier, before, after }]
+            : [];
+        }),
         steps: artifact.plan.steps
           .map((s) => s.filter((id) => ids.has(id)))
           .filter((s) => s.length),

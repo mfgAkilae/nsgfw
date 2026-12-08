@@ -6,7 +6,8 @@ import { ReviewDecision } from "./ReviewDecision.js";
 import { PathImpact } from "./ToolPaths.js";
 import { DraftSwitcher, type DraftManagement } from "./ChangeSets.js";
 import { useEffect, useRef, useState } from "react";
-import type { DraftPreview, PreviewSummary, PolicyRow } from "@nsgfw/engine";
+import type { DraftPreview, PreviewSummary, PreviewRow } from "@nsgfw/engine";
+import { previewAddresses } from "./preview-lists.js";
 import { ImportNote } from "./ImportNote.js";
 import { draftChanged, DraftClosedEvent } from "./draft-events.js";
 import { discardChangeSet } from "./rule-api.js";
@@ -94,16 +95,29 @@ function Blocker({
                           ? "previewMissing"
                           : summary.reason === "handoverRequired"
                             ? "historyHandover"
-                            : "previewInvalid",
+                            : summary.reason === "asgAdoptTerraform"
+                              ? "asgAdoptTerraform"
+                              : "previewInvalid",
           )}
     </div>
   );
 }
-function ruleLine(rule: PolicyRow) {
+function RuleLine({
+  rule,
+  lists,
+}: {
+  rule: PreviewRow;
+  lists: readonly (readonly string[])[] | undefined;
+}) {
+  const t = useText();
+  const source = previewAddresses(rule.source, lists),
+    destination = previewAddresses(rule.destination, lists);
+  if (!source || !destination)
+    return <span role="alert">{t("previewListMissing")}</span>;
   return [
     rule.priority,
     rule.access,
-    rule.source.join(", ") + " → " + rule.destination.join(", "),
+    source.join(", ") + " → " + destination.join(", "),
     rule.protocol,
     formatPorts(rule.destinationPorts),
   ].join(" · ");
@@ -551,13 +565,19 @@ export function Review({
                           {"before" in change && (
                             <div>
                               {t("previewBefore")} ·{" "}
-                              {ruleLine(change.before.rule)}
+                              <RuleLine
+                                rule={change.before.rule}
+                                lists={artifact.preview.addressLists}
+                              />
                             </div>
                           )}
                           {"after" in change && (
                             <div>
                               {t("previewAfter")} ·{" "}
-                              {ruleLine(change.after.rule)}
+                              <RuleLine
+                                rule={change.after.rule}
+                                lists={artifact.preview.addressLists}
+                              />
                             </div>
                           )}
                         </li>
@@ -588,7 +608,8 @@ export function Review({
           )}
           {artifact.status === "blocked" &&
             (artifact.reason === "missingDeployedState" ||
-              artifact.reason === "handoverRequired") && (
+              artifact.reason === "handoverRequired" ||
+              artifact.reason === "asgAdoptTerraform") && (
               <ul>
                 {artifact.resources.map((s) => (
                   <li key={s}>{s}</li>
@@ -608,6 +629,15 @@ export function Review({
                           write && (
                             <li key={id}>
                               {t(write.kind)} · {write.resourceId}
+                              {write.pipeline &&
+                                " · " + t("pipelinePermissionsUnverified")}
+                              {write.ipv6Copied && (
+                                <div role="alert">
+                                  {t("terraformIpv6Copy", {
+                                    asgs: write.ipv6Copied.join(", "),
+                                  })}
+                                </div>
+                              )}
                             </li>
                           )
                         );
@@ -831,10 +861,16 @@ export function DraftBar({
                 {t("folderNoAzureChanges")} · {t("folderNoApproval")}
               </p>
             )}
-            {t("previewCounts", {
-              nsgs: summary.nsgs ?? 0,
-              steps: summary.steps ?? 0,
-            })}
+            {typeof summary.writes === "number"
+              ? t("previewPlanCounts", {
+                  nsgs: summary.nsgs ?? 0,
+                  writes: summary.writes,
+                  steps: summary.steps ?? 0,
+                })
+              : t("previewCounts", {
+                  nsgs: summary.nsgs ?? 0,
+                  steps: summary.steps ?? 0,
+                })}
           </div>
         )}
       </div>

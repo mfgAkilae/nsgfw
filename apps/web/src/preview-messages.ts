@@ -32,6 +32,8 @@ export const previewMessages = {
     previewEdits: "{count, plural, one {# edit} other {# edits}}",
     previewCounts:
       "{nsgs, plural, one {# NSG} other {# NSGs}} · {steps, plural, one {# write step} other {# write steps}}",
+    previewPlanCounts:
+      "{nsgs, plural, one {# NSG} other {# NSGs}} · {steps, plural, one {# write step} other {# write steps}} · {writes, plural, one {# write} other {# writes}}",
     previewWrites: "Planned writes",
     createNsg: "Create NSG",
     updateNsg: "Update NSG",
@@ -48,6 +50,8 @@ export const previewMessages = {
     previewNoChanges: "No changes",
     previewBlocked: "Change set blocked",
     previewInvalid: "The saved inputs cannot be translated.",
+    previewListMissing:
+      "This rule refers to an address list missing from the Preview.",
     previewMissing: "The Deployed state of a resource is missing.",
     previewCycle: "The write order has a cycle.",
     previewMemberSteps:
@@ -98,6 +102,8 @@ export const previewMessages = {
     previewEdits: "{count, plural, one {# Edit} other {# Edits}}",
     previewCounts:
       "{nsgs, plural, one {# NSG} other {# NSGs}} · {steps, plural, one {# Write-Step} other {# Write-Steps}}",
+    previewPlanCounts:
+      "{nsgs, plural, one {# NSG} other {# NSGs}} · {steps, plural, one {# Write-Step} other {# Write-Steps}} · {writes, plural, one {# Write} other {# Writes}}",
     previewWrites: "Geplante Writes",
     createNsg: "NSG anlegen",
     updateNsg: "NSG ändern",
@@ -114,6 +120,8 @@ export const previewMessages = {
     previewNoChanges: "Keine Änderungen",
     previewBlocked: "Change set blockiert",
     previewInvalid: "Die gespeicherten Inputs lassen sich nicht übersetzen.",
+    previewListMissing:
+      "Diese Rule verweist auf eine Address-List, die in der Preview fehlt.",
     previewMissing: "Der Deployed State einer Resource fehlt.",
     previewCycle: "Der Write-Plan enthält einen Cycle.",
     previewMemberSteps:

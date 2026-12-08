@@ -1,4 +1,5 @@
 import type { RuleBase } from "@nsgfw/model";
+import type { ArmBaseline } from "@nsgfw/model/environments";
 import { managedAsgs } from "./managed-asg.js";
 import type {
   ManagedAsgState,
@@ -12,6 +13,9 @@ export type MemberNic = NicMembership & { region?: string | null };
 export interface MemberState {
   asgs: readonly ManagedAsgState[];
   members: readonly MemberNic[];
+  /** Deployed ASGs adopted in place whose marker is not written yet, with
+   * the state their marker write expects (ADR 0006). */
+  adopted?: readonly { value: ManagedAsgState; baseline: ArmBaseline }[];
 }
 
 /** Managed ASGs and memberships of a Version. Private endpoints never join. */
@@ -97,9 +101,8 @@ export function memberStepFailure(
 }
 
 /** ADR 0024: Deployed and target membership of the Environments that run
- * member steps. Terraform Environments keep holding their writes (#201). A
- * Managed ASG that is being deleted is referenced only by Deployed NSGs, so
- * its Deployed members become its pins. */
+ * member steps. A Managed ASG that is being deleted is referenced only by
+ * Deployed NSGs, so its Deployed members become its pins. */
 export function memberStepStates(
   deployed: MemberState,
   addresses: RuleBase["addresses"],
@@ -138,5 +141,17 @@ export function memberStepStates(
           m.asgs.some((g) => key(g) === key(asg.id)) ? [...m.ips] : [],
         ),
       );
-  return { deployed: before, target: after };
+  // An adopted ASG the Version still uses gets its marker through a write
+  // against the adopted state. Otherwise it is deleted like any other.
+  const adopted = new Set(deployed.adopted?.map((a) => key(a.value.id)));
+  const targeted = new Set(after.asgs.map((a) => key(a.id)));
+  return {
+    deployed: {
+      ...before,
+      asgs: before.asgs.filter(
+        (a) => !adopted.has(key(a.id)) || !targeted.has(key(a.id)),
+      ),
+    },
+    target: after,
+  };
 }

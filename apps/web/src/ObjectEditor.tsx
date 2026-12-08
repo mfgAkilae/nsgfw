@@ -9,6 +9,7 @@ const asgErrors = new Set([
   "asgPrivateEndpoint",
   "asgIpv6Configuration",
   "asgIpv6Unverified",
+  "asgAdoptTerraform",
   "asgTagged",
   "asgMemberUnsupported",
   "asgWithoutMembers",
@@ -107,22 +108,33 @@ export function ObjectEditor({
           errors?: FieldError[];
         };
         const asg = body.errors?.map((e) => e.code).find(isAsgError);
+        const pair = body.errors?.find(
+          (e) => e.code === "asgExternalAndManaged",
+        ) as
+          | (FieldError & { params: { objects?: { name: string }[] } })
+          | undefined;
         setError(
-          asg
-            ? t(asg)
-            : body.usedBy?.length === 0
-              ? t("objectReferenced")
-              : body.usedBy
-                ? t("usedBy", {
-                    names: body.usedBy
-                      .map((o) => o.name + " (" + o.kind + ")")
+          pair
+            ? t("asgExternalAndManaged", {
+                objects: (pair.params.objects ?? [])
+                  .map((o) => o.name)
+                  .join(", "),
+              })
+            : asg
+              ? t(asg)
+              : body.usedBy?.length === 0
+                ? t("objectReferenced")
+                : body.usedBy
+                  ? t("usedBy", {
+                      names: body.usedBy
+                        .map((o) => o.name + " (" + o.kind + ")")
+                        .join(", "),
+                    })
+                  : t("badField") +
+                    " " +
+                    (body.errors ?? [])
+                      .map((e) => e.params.path.join("."))
                       .join(", "),
-                  })
-                : t("badField") +
-                  " " +
-                  (body.errors ?? [])
-                    .map((e) => e.params.path.join("."))
-                    .join(", "),
         );
       } else if (res.status === 409) {
         const body = (await res.json().catch(() => ({}))) as {

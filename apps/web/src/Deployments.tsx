@@ -8,7 +8,7 @@ import type {
   DeploymentDetail,
   DeploymentWait,
 } from "@nsgfw/model/deployments";
-import { useText } from "./messages.js";
+import { useText, type MessageId } from "./messages.js";
 import {
   deploymentLink,
   retryDeployment,
@@ -38,7 +38,17 @@ const operations = {
   createAsg: "depCreateAsg",
   deleteAsg: "depDeleteAsg",
   updateNic: "depUpdateNic",
+  memberBarrier: "depMemberBarrier",
 } as const;
+// A newer API replica can name a kind this console does not know yet.
+const operation = (kind: string): MessageId =>
+  (operations as Partial<Record<string, MessageId>>)[kind] ?? "depUnknownWrite";
+const holds: Partial<Record<string, MessageId>> = {
+  handover: "depHeldHandover",
+  write: "depHeldWrite",
+  drift: "depHeldDrift",
+  target: "depHeldTarget",
+};
 
 export function VersionDeploymentBadges({
   version,
@@ -141,7 +151,9 @@ export function WaitReason({ wait }: { wait: DeploymentWait }) {
             timeStyle: "medium",
           }),
         })
-      : t("depReadbackWait"));
+      : wait.reason === "target"
+        ? t("depTargetMoved")
+        : t("depReadbackWait"));
   return (
     <div role="status">
       <p>
@@ -175,7 +187,7 @@ export function WaitReason({ wait }: { wait: DeploymentWait }) {
     </div>
   );
 }
-function WritePlan({ job }: { job: DeploymentDetail }) {
+export function WritePlan({ job }: { job: DeploymentDetail }) {
   const { writes } = job;
   const t = useText();
   return (
@@ -193,7 +205,7 @@ function WritePlan({ job }: { job: DeploymentDetail }) {
                     {t(
                       write.id.startsWith("overwrite/")
                         ? "driftOverwrite"
-                        : operations[write.kind],
+                        : operation(write.kind),
                     )}
                   </strong>
                   <code>{write.resourceId}</code>
@@ -242,19 +254,29 @@ function WritePlan({ job }: { job: DeploymentDetail }) {
               {write.waits?.map((wait, index) => (
                 <WaitReason key={index} wait={wait} />
               ))}
-              {write.waitingWrites?.map((peer) => (
-                <p
-                  key={
-                    peer.environmentId + peer.resourceId + String(peer.version)
-                  }
-                >
-                  <a href={deploymentLink(peer.environmentId, peer.version)}>
-                    {t("depWaitingWrite", {
-                      resource: `V${String(peer.version)} · ${peer.resourceId}`,
-                    })}
-                  </a>
-                </p>
-              ))}
+              {write.waitingWrites?.map((peer) => {
+                const held = peer.reason && holds[peer.reason];
+                return (
+                  <p
+                    key={
+                      peer.environmentId +
+                      peer.resourceId +
+                      String(peer.version)
+                    }
+                  >
+                    <a href={deploymentLink(peer.environmentId, peer.version)}>
+                      {t("depWaitingWrite", {
+                        resource: `V${String(peer.version)} · ${
+                          peer.kind === "memberBarrier"
+                            ? t("depMemberBarrier")
+                            : peer.resourceId
+                        }`,
+                      })}
+                    </a>
+                    {held && <> · {t(held)}</>}
+                  </p>
+                );
+              })}
               {write.error && <p className="dep-error">{write.error}</p>}
               {write.lastError && write.lastError !== write.error && (
                 <p>
@@ -363,37 +385,48 @@ function Detail({
             {job.retryQueued && <p role="status">{t("depRetryQueued")}</p>}
           </header>
           {job.terraformPullRequests?.map((pull) => (
-            <section className="dep-panel" key={pull.position}>
-              <a href={pull.url}>
-                {t("depPullRequest", { number: pull.number })}
-              </a>
-              <p>
-                {t(
-                  pull.status === "open"
-                    ? pull.rejectedByPolicy
-                      ? "depPullRejectedByPolicy"
-                      : pull.autoMerge
-                        ? pull.provider === "AzureDevOps"
-                          ? "depPullAutoComplete"
-                          : "depPullAutoMerge"
-                        : "depPullManualMerge"
-                    : pull.status === "merged"
-                      ? "depPullAwaitAzure"
-                      : pull.status === "observed"
-                        ? "depPullObserved"
-                        : pull.status === "applyTimeout"
-                          ? "depPullApplyTimeout"
-                          : pull.foreignMerge
-                            ? "depPullForeignMerge"
-                            : "depPullClosed",
-                )}
-              </p>
-            </section>
+            <TerraformPullRequest key={pull.position} pull={pull} />
           ))}
           <WritePlan job={job} />
         </>
       )}
     </>
+  );
+}
+
+export function TerraformPullRequest({
+  pull,
+}: {
+  pull: NonNullable<DeploymentDetail["terraformPullRequests"]>[number];
+}) {
+  const t = useText();
+  return (
+    <section className="dep-panel">
+      <a href={pull.url}>{t("depPullRequest", { number: pull.number })}</a>
+      <p>
+        {t(
+          pull.status === "open"
+            ? pull.rejectedByPolicy
+              ? "depPullRejectedByPolicy"
+              : pull.autoMerge
+                ? pull.provider === "AzureDevOps"
+                  ? "depPullAutoComplete"
+                  : "depPullAutoMerge"
+                : "depPullManualMerge"
+            : pull.status === "merged"
+              ? "depPullAwaitAzure"
+              : pull.status === "observed"
+                ? "depPullObserved"
+                : pull.status === "applyTimeout"
+                  ? "depPullApplyTimeout"
+                  : pull.recoveryMerge
+                    ? "depPullRecoveryMerge"
+                    : pull.foreignMerge
+                      ? "depPullForeignMerge"
+                      : "depPullClosed",
+        )}
+      </p>
+    </section>
   );
 }
 
@@ -434,7 +467,11 @@ function HistoryRow({ j }: { j: DeploymentSummary }) {
       <tr>
         <th>
           {j.overwriteId ? (
-            t("driftOverwrite")
+            t(
+              j.overwriteId.startsWith("terraform/")
+                ? "depTerraformOverwrite"
+                : "driftOverwrite",
+            )
           ) : (
             <a
               href={deploymentLink(j.environmentId, j.version)}
@@ -485,7 +522,12 @@ function HistoryRow({ j }: { j: DeploymentSummary }) {
       {open && (
         <tr>
           <td colSpan={7}>
-            <HistoryWrites job={j} />
+            {j.overwriteId?.startsWith("terraform/") ? (
+              // A Terraform Overwrite is a pull request without writes.
+              <p>{j.error ?? j.description}</p>
+            ) : (
+              <HistoryWrites job={j} />
+            )}
           </td>
         </tr>
       )}

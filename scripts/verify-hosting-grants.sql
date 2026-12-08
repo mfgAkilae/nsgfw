@@ -33,19 +33,24 @@ select audit_runtime_is_safe(:'runtime_role') and
       ('change_set_submission','handover'),
       ('change_set_approval','invalidated_at'),('nsgfw_instance','id'),
       ('recovery_handover_resource','verified_at'),('deployed_state','confirmed_at'),
-      ('rule_expiry_notice','reason')) as needed(tbl,col)
+      ('rule_expiry_notice','reason'),('recovery_difference_decision','confirmed'),
+      ('terraform_overwrite','import_position')) as needed(tbl,col)
     where not has_column_privilege(:'runtime_role',tbl,col,'UPDATE')
   ) and not exists (
     select from (values ('recovery_handover','UPDATE'),('recovery_difference_snapshot','UPDATE'),
       ('recovery_difference_decision','INSERT'),('recovery_adopted_field','INSERT'),
-      ('peer_write_confirmation','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
+      ('peer_write_confirmation','SELECT'),('member_barrier_peer_state','SELECT'),('folder_operation','SELECT'),('folder_operation','INSERT'),('folder_operation','DELETE'),
       ('closed_folder','SELECT'),('closed_folder','INSERT'),('closed_folder','DELETE'),
       ('precheck_waiver','SELECT'),('precheck_waiver','INSERT'),('precheck_waiver','DELETE'),
       ('approved_preview','SELECT'),('approved_preview','INSERT'),
       ('scheduled_commit_notice','SELECT'),('scheduled_commit_notice','INSERT'),
       ('scheduled_commit','SELECT'),('scheduled_commit','INSERT'),
       ('scheduled_commit','UPDATE'),('scheduled_commit','DELETE'),
-      ('emergency_commit','SELECT'),('emergency_commit','INSERT')) as needed(tbl,priv)
+      ('emergency_commit','SELECT'),('emergency_commit','INSERT'),
+      ('drift_adoption','SELECT'),('drift_adoption','INSERT'),('drift_adoption','DELETE'),
+      ('terraform_commit_confirmation','SELECT'),('terraform_commit_confirmation','INSERT'),
+      ('terraform_recovery_pull','SELECT'),('terraform_recovery_pull','INSERT'),
+      ('terraform_recovery_pull','UPDATE'),('terraform_recovery_pull','DELETE')) as needed(tbl,priv)
     where not has_table_privilege(:'runtime_role',tbl,priv)
   ) as hosting_grants_ok \gset
 \if :hosting_grants_ok

@@ -55,6 +55,9 @@ const wait = z.object({
   seconds: z.int(),
   readyAt: z.string().nullable(),
   error: z.string().nullable(),
+  // Issue 245: the other Environment confirmed this network interface with
+  // another target. API replicas before it omit it.
+  reason: z.enum(["target"]).optional(),
   crossings: z.array(
     z.object({
       sourceZone: z.string(),
@@ -66,19 +69,22 @@ const wait = z.object({
     }),
   ),
 });
+const writeKind = z.enum([
+  "createNsg",
+  "updateNsg",
+  "deleteNsg",
+  "associateSubnet",
+  "createAsg",
+  "deleteAsg",
+  "updateNic",
+  // Issue 221: a member-step barrier, written by no ARM request.
+  "memberBarrier",
+]);
 const write = z.object({
   id: z.string(),
   position: z.int(),
   resourceId: z.string(),
-  kind: z.enum([
-    "createNsg",
-    "updateNsg",
-    "deleteNsg",
-    "associateSubnet",
-    "createAsg",
-    "deleteAsg",
-    "updateNic",
-  ]),
+  kind: writeKind,
   status: writeStatus,
   error: z.string().nullable(),
   attempts: z.int(),
@@ -94,6 +100,11 @@ const write = z.object({
         environmentId: z.string(),
         version: z.int(),
         resourceId: z.string(),
+        // API replicas before issue 221 omit it.
+        kind: writeKind.optional(),
+        // Issue 235: why this write holds a confirmed member-step barrier
+        // again. API replicas before it omit it.
+        reason: z.enum(["handover", "write", "drift", "target"]).optional(),
       }),
     )
     .optional(),
@@ -144,6 +155,8 @@ export const deploymentDetailSchema = summary.extend({
         rejectedByPolicy: z.boolean().optional(),
         // Merged with a head or files the step did not publish.
         foreignMerge: z.boolean().optional(),
+        // Merged during Recovery mode; the apply shows as Drift.
+        recoveryMerge: z.boolean().optional(),
       }),
     )
     .optional(),
@@ -185,9 +198,19 @@ export const driftReportSchema = z.object({
       environmentId: z.string(),
       environmentName: z.string(),
       resourceId: z.string(),
-      kind: z.enum(["nsg", "subnet"]),
+      kind: z.enum(["nsg", "subnet", "asg", "nic"]),
       deploymentMode: z.enum(["ARM", "Terraform"]),
       canResolve: z.boolean().optional(),
+      /** The network interfaces whose membership the Overwrite restores. */
+      overwrites: z.array(z.string()).optional(),
+      /** A deleted network interface that the newest Version still pins. */
+      deleted: z.boolean().optional(),
+      /** A Managed ASG adopted in place that someone else marked before the
+       * tool did: only a Handover takes it over. */
+      handover: z.boolean().optional(),
+      /** The Overwrite writes a Managed ASG that an External ASG object also
+       * references: it pauses until one of the Objects changes. */
+      asgPair: z.boolean().optional(),
       flowPreview: z
         .array(z.object({ opens: z.boolean(), flow: z.string() }))
         .optional(),
@@ -248,6 +271,37 @@ export const driftReportSchema = z.object({
     )
     .optional(),
 });
+export const terraformContractFileSchema = z.object({
+  path: z.string(),
+  root: z.string(),
+  revision: z.string().nullable(),
+  writtenAt: z.string().nullable(),
+  observedAt: z.string().nullable(),
+  checkedAt: z.string().nullable(),
+  handEdit: z
+    .object({
+      commit: z.string().nullable(),
+      author: z.string().nullable(),
+      committedAt: z.string().nullable(),
+      detectedAt: z.string(),
+      missing: z.boolean(),
+    })
+    .nullable(),
+});
+export const terraformCommitRootSchema = z.object({
+  environmentId: z.string(),
+  environmentName: z.string(),
+  root: z.string(),
+  path: z.string().nullable(),
+  reviewed: z.string().nullable(),
+  handEdit: z.boolean(),
+  drift: z.int(),
+  open: z.boolean(),
+  outsideZones: z.boolean().optional(),
+  confirmationForbidden: z.boolean().optional(),
+});
+export type TerraformContractFile = z.infer<typeof terraformContractFileSchema>;
+export type TerraformCommitRootView = z.infer<typeof terraformCommitRootSchema>;
 export type DriftDifference = z.infer<typeof driftDifference>;
 export type DriftReport = z.infer<typeof driftReportSchema>;
 export type TerraformDriftRoot = NonNullable<DriftReport["terraform"]>[number];

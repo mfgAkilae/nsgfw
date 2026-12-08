@@ -1,11 +1,12 @@
-import type { DraftPreview, PolicyRow } from "@nsgfw/engine";
+import type { PolicyRow, previewResources } from "@nsgfw/engine";
 import { useEffect, useState } from "react";
 import { useText } from "./messages.js";
 import { request } from "./session.js";
 import { formatPorts } from "./format-ports.js";
 
+// The server puts every address list of these rows in the row.
 type Preview = Pick<
-  Extract<DraftPreview, { status: "ready" }>["preview"],
+  ReturnType<typeof previewResources>,
   "nsgs" | "associations"
 >;
 interface ArmRule {

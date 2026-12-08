@@ -85,6 +85,32 @@ run "measured_instance_size" {
     )
     error_message = "The Instance must run two 4 vCPU / 8 GiB replicas with four Preview slots each, as measured for issue 128."
   }
+  assert {
+    condition     = length([for env in azurerm_container_app.instance.template[0].container[0].env : env if contains(["NSGFW_PREVIEW_DEBOUNCE_MS", "NSGFW_RULE_WRITE_LIMIT", "NSGFW_DATABASE_POOL_SIZE"], env.name)]) == 0
+    error_message = "Without preview_tuning the replicas must keep the application defaults."
+  }
+}
+run "preview_tuning" {
+  command = plan
+  variables {
+    preview_tuning = { debounce_ms = 150, rule_write_limit = 8, database_pool_size = 12 }
+  }
+  assert {
+    condition = { for env in azurerm_container_app.instance.template[0].container[0].env : env.name => env.value
+      if contains(["NSGFW_PREVIEW_DEBOUNCE_MS", "NSGFW_RULE_WRITE_LIMIT", "NSGFW_DATABASE_POOL_SIZE"], env.name) } == {
+      NSGFW_PREVIEW_DEBOUNCE_MS = "150"
+      NSGFW_RULE_WRITE_LIMIT    = "8"
+      NSGFW_DATABASE_POOL_SIZE  = "12"
+    }
+    error_message = "Each set preview_tuning value must reach the replicas."
+  }
+}
+run "preview_tuning_keeps_pool_reserve" {
+  command = plan
+  variables {
+    preview_tuning = { rule_write_limit = 7 }
+  }
+  expect_failures = [var.preview_tuning]
 }
 run "identity_and_database_boundary" {
   command = plan

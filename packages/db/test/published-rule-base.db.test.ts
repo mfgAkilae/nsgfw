@@ -94,6 +94,17 @@ it("rechecks version, current database visibility and transactional changes befo
       "044-terraform-drift",
       "045-terraform-azure-devops",
       "046-asg-auto-adopt",
+      "047-asg-membership-drift",
+      "048-preview-member-writes",
+      "049-terraform-drift-console",
+      "050-preview-settings",
+      "051-pe-dualstack-adopt",
+      "052-terraform-managed-asg",
+      "053-member-barriers",
+      "054-recovery-automerge",
+      "055-terraform-member-imports",
+      "056-preview-address-lists",
+      "057-nsg-barriers",
     ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {

@@ -6,6 +6,14 @@ import type { ArmBaseline, ArmTarget } from "@nsgfw/model/environments";
 
 export interface PrecheckResource {
   reviewedDrift?: import("@nsgfw/model/deployments").DriftDifference[];
+  /** Azure differences that the Change set adopts; nothing else may differ. */
+  adoptedDrift?: import("@nsgfw/model/deployments").DriftDifference[];
+  /** Terraform Drift that the committer confirmed: the hash of its finding. */
+  confirmedDrift?: {
+    checkpoint: unknown;
+    baseline: ArmBaseline | null;
+    hash: string;
+  };
   resourceId: string;
   environmentId: string;
   region: string | null;

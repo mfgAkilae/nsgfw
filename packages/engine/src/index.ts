@@ -27,6 +27,14 @@ export {
   type TranslationSnapshot,
 } from "./incremental.js";
 export { previewResources } from "./preview.js";
+export {
+  addressList,
+  expandPreviewNsgs,
+  storedPreview,
+  visibleAddressLists,
+  type AddressList,
+  type PreviewRow,
+} from "./preview-lists.js";
 export * from "./write-plan.js";
 export * from "./draft-preview.js";
 
@@ -75,6 +83,7 @@ export {
   MemberStepError,
   type ManagedAsgState,
   type MemberAtom,
+  type MemberFlowChange,
   type MemberStepFlow,
   type MemberStepPlan,
   type MemberStepWrite,

@@ -4,6 +4,7 @@ import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import {
   evaluateFlow,
+  expandPreviewNsgs,
   type DraftPreview,
   type EvaluationRow,
 } from "@nsgfw/engine";
@@ -36,7 +37,7 @@ function previewVerdict(
   artifact: Extract<DraftPreview, { status: "ready" }>,
   managedNsgId: string,
 ) {
-  const change = artifact.preview.nsgs.find(
+  const change = expandPreviewNsgs(artifact.preview).find(
     (n) => n.managedNsgId === managedNsgId,
   );
   if (!change) throw new Error("Missing compiled Zone NSG");

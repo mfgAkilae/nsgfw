@@ -11,6 +11,33 @@ do $$ begin
     or has_table_privilege('nsgfw_api','terraform_contract_check','INSERT,UPDATE,DELETE')
     or has_any_column_privilege('nsgfw_api','terraform_overwrite','UPDATE')
     or not has_column_privilege('nsgfw_runtime','terraform_overwrite','consumed','UPDATE')
+    or not has_column_privilege('nsgfw_runtime','terraform_overwrite','import_position','UPDATE')
+    or not has_table_privilege('nsgfw_runtime','drift_adoption','SELECT')
+    or not has_table_privilege('nsgfw_runtime','drift_adoption','DELETE')
+    or not has_table_privilege('nsgfw_api','drift_adoption','SELECT')
+    or not has_table_privilege('nsgfw_api','drift_adoption','INSERT')
+    or not has_table_privilege('nsgfw_api','drift_adoption','DELETE')
+    or not has_table_privilege('nsgfw_runtime','terraform_commit_confirmation','SELECT')
+    or not has_table_privilege('nsgfw_runtime','terraform_commit_confirmation','INSERT')
+    or not has_table_privilege('nsgfw_api','terraform_commit_confirmation','INSERT')
+    or not has_column_privilege('nsgfw_api','recovery_difference_decision','confirmed','UPDATE')
+    or not has_table_privilege('nsgfw_runtime','terraform_recovery_pull','SELECT')
+    or not has_table_privilege('nsgfw_runtime','terraform_recovery_pull','INSERT')
+    or not has_table_privilege('nsgfw_runtime','terraform_recovery_pull','UPDATE')
+    or not has_table_privilege('nsgfw_runtime','terraform_recovery_pull','DELETE')
+    or not has_table_privilege('nsgfw_api','terraform_recovery_pull','SELECT')
+    or has_table_privilege('nsgfw_api','terraform_recovery_pull','INSERT,UPDATE,DELETE')
+    -- Confirm only flips a recorded decision; adoptions and Commit confirmations are never rewritten.
+    or exists (
+      select from pg_attribute col where col.attrelid='recovery_difference_decision'::regclass
+        and col.attnum>0 and not col.attisdropped
+        and has_column_privilege('nsgfw_api',col.attrelid,col.attname,'UPDATE') <> (col.attname='confirmed')
+    )
+    or exists (
+      select from (values ('nsgfw_api'),('nsgfw_runtime')) as roles(login)
+        cross join (values ('drift_adoption'),('terraform_commit_confirmation')) as kept(tbl)
+      where has_any_column_privilege(login,tbl,'UPDATE') or has_table_privilege(login,tbl,'TRUNCATE')
+    )
     or has_column_privilege('nsgfw_api','arm_deployment','status','UPDATE')
     or has_column_privilege('nsgfw_api','arm_deployment','status','INSERT')
     or has_column_privilege('nsgfw_api','deployed_state','arm_state','INSERT')
@@ -18,6 +45,8 @@ do $$ begin
     or not has_column_privilege('nsgfw_runtime','deployed_state','confirmed_at','UPDATE')
     or not has_table_privilege('nsgfw_api','peer_write_confirmation','SELECT')
     or not has_table_privilege('nsgfw_runtime','peer_write_confirmation','SELECT')
+    or not has_table_privilege('nsgfw_api','member_barrier_peer_state','SELECT')
+    or not has_table_privilege('nsgfw_runtime','member_barrier_peer_state','SELECT')
     or not has_column_privilege('nsgfw_api','change_set_submission','handover','UPDATE')
     or not has_column_privilege('nsgfw_runtime','change_set_submission','handover','UPDATE')
     or exists (

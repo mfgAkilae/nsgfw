@@ -1,5 +1,5 @@
 import { pendingManagedAsgMembers } from "./deployment-managed-asg.js";
-import { readManagedAsgWriterScopes } from "./managed-asg.js";
+import { readManagedAsgWriterScopes, workloadCatalog } from "./managed-asg.js";
 import { previewRuleBase } from "./rule-base-validation.js";
 import { applyFacts, type InventoryProposal } from "./inventory-delta.js";
 import { applyMemberFacts } from "./member-adopt.js";
@@ -38,7 +38,12 @@ import {
   previewDeployedMembersReader,
   previewDeployedResourcesReader,
 } from "./preview-deployed-state.js";
-import { confirmedMembership } from "./deployment-members.js";
+import {
+  adoptedAsgSeeds,
+  adoptsInPlace,
+  confirmedMembership,
+  withAdoptedSeeds,
+} from "./deployment-members.js";
 import { baseline } from "./version-values.js";
 import { participant } from "./change-sets.js";
 import { folderOperations, versionFolders } from "./folder-layout.js";
@@ -127,7 +132,7 @@ export async function finishPreview(
     delete from preview_request q using current_set s
     where q.set_id=s.id and q.claim=${claim.claim} and q.revision=${claim.revision}
     returning q.set_id,q.revision
-  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,read_managed_asgs,read_asg_auto_adopt,result,summary) select set_id,revision,true,true,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
+  ) insert into change_set_preview(set_id,revision,read_zone_operations,read_history_operations,read_import_operations,read_folder_operations,read_inventory_adopt,read_external_asgs,read_managed_asgs,read_asg_auto_adopt,read_member_writes,read_member_barriers,result,summary) select set_id,revision,true,true,true,true,true,true,true,true,true,true,${JSON.stringify(artifact)}::jsonb,${JSON.stringify(previewSummary(artifact))}::jsonb
     || jsonb_build_object('readBaseVersion',(select base_version from current_set),'reviewEngine',${engineVersion}::text) from owned on conflict do nothing returning set_id`.execute(
     db,
   );
@@ -359,6 +364,26 @@ export async function loadPreviewSource(
     ? readTranslation(trx, set.tenant_id, set.base_version)
     : pinnedTranslation(trx, set.base_version));
   const policy = await readToolPaths(trx, set.tenant_id);
+  const observed = await observedPreviewState(
+    trx,
+    set.tenant_id,
+    readDeployed,
+    readMembers,
+  );
+  // The Deployment seeds an ASG adopted in place before it plans, in ARM
+  // Environments only: Terraform refuses adoption in place (#201).
+  const adoptionCatalog = adoptsInPlace(
+    [
+      ...base.addresses,
+      ...objects.flatMap((o) =>
+        o.value?.kind === "managedAsg" ? [o.value] : [],
+      ),
+    ],
+    observed.members,
+    armEnvironments(observed),
+  )
+    ? await workloadCatalog(trx, set.tenant_id, base.zones)
+    : null;
   return {
     toolPaths: reviewToolPaths(
       claim.set_id,
@@ -381,13 +406,18 @@ export async function loadPreviewSource(
     stored: pinned?.stored ?? null,
     spaceEdits,
     internalAddressSpace: pinned?.internalAddressSpace,
-    ...(await observedPreviewState(
-      trx,
-      set.tenant_id,
-      readDeployed,
-      readMembers,
-    )),
+    adoptionCatalog,
+    ...observed,
   };
+}
+
+/** The Environments that member steps run in through ARM writes. */
+function armEnvironments(state: {
+  memberEnvironments: readonly string[];
+  terraformEnvironments: readonly string[];
+}) {
+  const terraform = new Set(state.terraformEnvironments);
+  return new Set(state.memberEnvironments.filter((id) => !terraform.has(id)));
 }
 
 export async function observedPreviewState(
@@ -398,11 +428,12 @@ export async function observedPreviewState(
 ) {
   const resources = await readDeployed(trx, tenantId);
   const members = await readMembers(trx, tenantId);
-  // Member steps run in ARM Environments only (ADR 0024).
-  const steps = await sql<{ id: string }>`select id from environment
-    where tenant_id=${tenantId} and deployment_mode='ARM' order by id`.execute(
-    trx,
-  );
+  // Member steps run in both Deployment modes (ADR 0010, ADR 0024).
+  const steps = await sql<{
+    id: string;
+    terraform: boolean;
+  }>`select id,deployment_mode='Terraform' terraform from environment
+    where tenant_id=${tenantId} order by id`.execute(trx);
   const peering = await sql<{ vnets: NetworkObservation["vnets"] }>`
       select o.snapshot->'vnets' as vnets from network_observation o join environment e on e.id=o.environment_id
       where o.complete and e.tenant_id=${tenantId} order by e.id`.execute(trx);
@@ -410,6 +441,9 @@ export async function observedPreviewState(
     resources,
     members,
     memberEnvironments: steps.rows.map((r) => r.id),
+    terraformEnvironments: steps.rows.flatMap((r) =>
+      r.terraform ? [r.id] : [],
+    ),
     observedVnets: peering.rows.flatMap((r) => r.vnets),
   };
 }
@@ -551,43 +585,55 @@ export function materializePreview(source: PreviewSource): DraftInput {
       continue;
     deployed.nsgs.push(snapshotPolicy(entry.snapshot));
   }
+  const candidateInventory =
+    adoptedInventory ||
+    source.zones.some((op) => op.verb === "onboard") ||
+    objects.some((op) => op.asg_pin)
+      ? externalAsgPins(
+          pinnedInventory(
+            adoptedInventory ?? stored?.inventory,
+            baseline.zones,
+            source.zones.filter((z) => z.verb === "onboard").map((z) => z.pins),
+          ),
+          candidate.addresses,
+          objects,
+        )
+      : undefined;
+  const parsed =
+    !source.zones.length && !objects.length && !source.spaceEdits.length
+      ? {
+          ...candidate,
+          rules: rulesAgainstCatalog(baseline).parse(candidate.rules),
+        }
+      : ruleBaseSchema.parse(candidate);
+  const members = source.adoptionCatalog
+    ? withAdoptedSeeds(
+        source.members,
+        adoptedAsgSeeds(
+          parsed.addresses,
+          candidateInventory ?? stored?.inventory ?? {},
+          source.adoptionCatalog,
+          source.members,
+          armEnvironments(source),
+        ),
+      )
+    : source.members;
   return {
     ...(source.imports.length && { imports: source.imports }),
     writerScopes: source.writerScopes,
     pendingMembers: source.pendingMembers,
     memberSteps: {
       environments: source.memberEnvironments,
-      deployed: confirmedMembership(source.members),
+      deployed: confirmedMembership(members),
     },
+    terraformEnvironments: source.terraformEnvironments,
     engineReview: source.retranslationEngine ? "proposal" : "ordinary",
     toolPaths: source.toolPaths,
     baseline,
     ...(releases.length && { releaseZoneIds: releases.map((z) => z.value.id) }),
     ...(adoptedInventory && { inventoryAdopt: true }),
-    ...(adoptedInventory ||
-    source.zones.some((op) => op.verb === "onboard") ||
-    objects.some((op) => op.asg_pin)
-      ? {
-          candidateInventory: externalAsgPins(
-            pinnedInventory(
-              adoptedInventory ?? stored?.inventory,
-              baseline.zones,
-              source.zones
-                .filter((z) => z.verb === "onboard")
-                .map((z) => z.pins),
-            ),
-            candidate.addresses,
-            objects,
-          ),
-        }
-      : {}),
-    candidate:
-      !source.zones.length && !objects.length && !source.spaceEdits.length
-        ? {
-            ...candidate,
-            rules: rulesAgainstCatalog(baseline).parse(candidate.rules),
-          }
-        : ruleBaseSchema.parse(candidate),
+    ...(candidateInventory && { candidateInventory }),
+    candidate: parsed,
     stored,
     deployed,
     observedVnets,

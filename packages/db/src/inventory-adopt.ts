@@ -15,11 +15,17 @@ import { validInventoryProposal } from "./inventory-flags.js";
 import {
   applyMemberFacts,
   automaticExternalAsgs,
+  driftedManagedAsgs,
+  dualStackJoins,
   memberFacts,
   provenExternalFacts,
+  referenceAdopt,
+  referenceAdoptEnabled,
+  switchesReference,
 } from "./member-adopt.js";
 import { readToolPaths } from "./tool-paths.js";
 import { baseline } from "./rule-edits.js";
+import { dropDeletedAdoptedAsgs } from "./deployment-members.js";
 import {
   pinnedTranslation,
   loadPreviewSource,
@@ -86,6 +92,23 @@ export async function reconcileInventory(
     db,
   );
   if ((await recoveryStatus(db)).mode !== "normal") return;
+  for (const id of await dropDeletedAdoptedAsgs(
+    db,
+    environment,
+    poll.deletedAsgs ?? [],
+  ))
+    record({
+      tenantId: tenant,
+      actorId: "nsgfw",
+      actor: "nsgfw",
+      kind: "automatic",
+      action: "adoptedAsgDeleted",
+      subject: id,
+      reason:
+        "ARM shows the ASG adopted in place deleted before nsgfw marked it.",
+      result: "removed",
+      scopes: ["environment:" + environment],
+    });
   const head = await db
     .selectFrom("rule_base_version")
     .select("number")
@@ -156,6 +179,31 @@ export async function reconcileInventory(
       if (!(error instanceof RangeError)) throw error;
       checkPaths = false;
     }
+  // An External ASG whose observation changed, and a Managed ASG with open
+  // Drift, are matched by their references with members the Version does not
+  // record yet.
+  const enabled = await referenceAdoptEnabled(db);
+  const unsettled = [
+    ...changes.flatMap((f) => (f.kind === "externalAsg" ? [f.id] : [])),
+    ...(enabled ? await driftedManagedAsgs(db, tenant) : []),
+  ];
+  const references = enabled
+    ? classifyFacts(
+        { baseline: base, stored },
+        [
+          ...changes.filter((f) => switchesReference(original, f)),
+          ...dualStackJoins(original, base.addresses, changes),
+        ].filter((f) =>
+          referenceAdopt({ baseline: base, stored }, [f], unsettled),
+        ),
+      ).impactful
+    : [];
+  const referencesHold = (facts: readonly Fact[]) => {
+    const own = facts.filter((f) => references.includes(f));
+    return (
+      !own.length || referenceAdopt({ baseline: base, stored }, own, unsettled)
+    );
+  };
   // A missing selector must not hold up independent Zones in the same poll.
   // An automatic Adopt also leaves out a fact that fails validation or holds
   // a Tool path, so only that fact waits for a person.
@@ -171,7 +219,9 @@ export async function reconcileInventory(
           !next.zones.some((id) => held.has(id)) &&
           !(
             automatic &&
-            (next.findings || (checkPaths && holdsPath(next.translation)))
+            (next.findings ||
+              (checkPaths && holdsPath(next.translation)) ||
+              !referencesHold(facts))
           )
         ) {
           eligible = facts;
@@ -192,7 +242,8 @@ export async function reconcileInventory(
   }
   // The automatic Adopt cases go first and leave an Adopt that waits for
   // Approval open, so a deleted member never waits for an approver. Deleted
-  // members go ahead of changed IPs, and both ahead of External ASG members.
+  // members go ahead of changed IPs, both ahead of External ASG members, and
+  // those ahead of private endpoint switches and dual-stack members.
   const members = memberFacts(base.addresses, environment, poll);
   const external = automaticExternalAsgs(base.addresses);
   const followed = provenExternalFacts(
@@ -206,6 +257,7 @@ export async function reconcileInventory(
     followed.length
       ? classifyFacts({ baseline: base, stored }, followed).impactful
       : [],
+    references,
   ];
   const automatic = select(candidates, true);
   const proposal: InventoryProposal | undefined =
@@ -259,7 +311,15 @@ export async function reconcileInventory(
           db,
         )
       ).rows.length > 0);
-  const taken = new Set(proposal?.facts.map((f) => f.id));
+  // A stalled automatic Adopt that carries part of an observed change, such
+  // as a dual-stack member without the other changes of its ASG, no longer
+  // holds back the rest of that change.
+  const observed = [...changes, ...members];
+  const taken = new Set(
+    proposal?.facts.flatMap((f) =>
+      stalled && !observed.some((o) => isDeepStrictEqual(o, f)) ? [] : [f.id],
+    ),
+  );
   const { eligible, reviewed } =
     proposal && !stalled && !heldBack
       ? { eligible: [], reviewed: undefined }
@@ -410,7 +470,9 @@ async function prepareAdopt(
     reason: proposal.validationFindings
       ? "Observed inventory changes blocked NSG translation"
       : proposal.automatic
-        ? "Observed ASG member changes proposed for automatic adoption"
+        ? proposal.facts.some((f) => f.kind === "subnet")
+          ? "Observed inventory changes proposed for automatic adoption"
+          : "Observed ASG member changes proposed for automatic adoption"
         : "Observed inventory changes translated NSGs",
     scopes: proposal.zones.map((id) => "zone:" + id),
   });

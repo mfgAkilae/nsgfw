@@ -250,6 +250,9 @@ One network interface joining or leaving one Managed ASG: the unit in which the 
 **Member step**:
 One of the two steps in which a Deployment writes membership atoms: the first holds the atoms that only close traffic, the last holds all others, and the NSG writes they can affect come in between.
 
+**Member-step barrier**:
+A group of writes that waits for another group, stated once in the write plan: every write after the barrier waits until every write before it has succeeded, and then the Settle time. It orders and waits like one edge per pair of those writes and writes nothing to Azure. Once confirmed, it checks a network interface before it in another Environment less strictly than an edge: it does not compare that interface's target or its subscription's Environment again (ADR 0024). Between the member steps of a group of network interfaces, the first-step writes come before it and the last-step writes after it. The NSG and subnet writes that the member steps hold back stand after a barrier behind the first-step writes and before a barrier ahead of the last-step writes; when those NSGs lie in private endpoint subnets, the writes after that barrier wait the private endpoint Settle time.
+
 **Settle time**:
 The wait between a write and the write that the order puts after it, counted from the moment Azure reports the first one done. Azure can report a write done before the network enforces it, so the wait keeps a closing change ahead of the opening one.
 _Avoid_: propagation delay, cool-down

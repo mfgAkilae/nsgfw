@@ -5962,15 +5962,28 @@ it.each([
         policy.properties.provisioningState = "Succeeded";
       }
     }
+    // The writes come with the status, so a timeout names what the Deployment waits for.
     await expect
       .poll(
         async () => {
           await run();
-          return (await jobFor(id)).status;
+          const job = await jobFor(id);
+          return {
+            status: job.status,
+            error: job.error,
+            writes: await deployments
+              .selectFrom("arm_resource_write")
+              .select(["id", "status", "error"])
+              .where("environment_id", "=", id)
+              .orderBy("id")
+              .execute(),
+          };
         },
         { timeout: 7000 },
       )
-      .toBe(issue.endsWith("recovery") ? "deployed" : "failed");
+      .toMatchObject({
+        status: issue.endsWith("recovery") ? "deployed" : "failed",
+      });
     if (issue === "final drift" || issue.endsWith("recovery")) {
       expect(fake.writes).toEqual([nsg, subnet]);
       if (issue === "final drift")
@@ -8893,9 +8906,11 @@ it("checks every pinned resource and regional usage through loopback before publ
       detail: "Drift: " + south.subnet,
     });
     expect(blocked.status).toBe(409);
-    const [first, retry] = reads;
+    // The pre-check reads run in parallel; the first request is throttled and
+    // its retry follows the other reads after Retry-After.
+    const [first] = reads;
+    const retry = reads.slice(1).find((read) => read.id === first?.id);
     if (!first || !retry) throw new Error("Missing throttled read or retry.");
-    expect(first.id).toBe(retry.id);
     expect(retry.time - first.time).toBeGreaterThanOrEqual(990);
     expect(new Set(reads.map((r) => r.id))).toEqual(
       new Set([
@@ -11277,14 +11292,33 @@ it("keeps later Terraform steps at Deployed content until the observed predecess
   expect(marker(2, closingId)).toBe("1");
   expect(marker(2, openingId)).toBe("1");
   const reads = git.pullRequest.mock.calls.length;
+  const requests = git.mergeWhenAllowed.mock.calls.length;
   await checkRecovery(db, {
     ...recoveryProbe,
     tenantId,
     marker: "Terraform restore test",
   });
+  // Recovery mode opens and merges nothing; the worker only withdraws auto-merge.
+  expect(await jobs.due()).toEqual([{ id: envId, tenant_id: tenantId }]);
+  await jobs.deploy(tenantId, envId);
+  expect(git.pullRequest).toHaveBeenCalledTimes(reads + 1);
+  expect(git.cancelAutoMerge).toHaveBeenCalledWith(
+    expect.objectContaining({ name: "terraform" }),
+    2,
+  );
+  expect(git.mergeWhenAllowed).toHaveBeenCalledTimes(requests);
+  expect(pulls.size).toBe(2);
+  expect(pulls.get(2)?.state).toBe("open");
+  const withdrawals = await sql<{ subject: string; result: string }>`
+    select subject,result from audit_entry where action='withdrawAutoMerge'`.execute(
+    db,
+  );
+  expect(withdrawals.rows).toEqual([
+    { subject: pulls.get(2)?.url, result: "withdrawn" },
+  ]);
   expect(await jobs.due()).toEqual([]);
   await jobs.deploy(tenantId, envId);
-  expect(git.pullRequest).toHaveBeenCalledTimes(reads);
+  expect(git.pullRequest).toHaveBeenCalledTimes(reads + 1);
   expect(fake.writes).toEqual([]);
 }, 20_000);
 

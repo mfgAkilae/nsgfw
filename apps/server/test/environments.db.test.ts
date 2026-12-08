@@ -1435,7 +1435,13 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
       );
       return rows.length;
     });
-  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(0);
+  expect(await lease(["nsgfw.terraform_worker", "054"])).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "049"],
+      ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
   // Migration 044 still fences a worker without Overwrite stages.
   expect(
     await lease(
@@ -1443,10 +1449,84 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
       ["nsgfw.terraform_providers", "045"],
     ),
   ).toBe(0);
+  // Migration 049 fences a worker whose pre-check fails an Adopt on its Drift.
   expect(
     await lease(
       ["nsgfw.terraform_worker", "044"],
       ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(0);
+  // Migration 052 fences a worker without Terraform member steps.
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "049"],
+      ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "044"],
+      ["nsgfw.terraform_providers", "045"],
+      ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  // Migration 054 fences a worker that takes a merge from Recovery mode.
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "049"],
+      ["nsgfw.terraform_providers", "045"],
+      ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  // It keeps the provider fence of 045 and the member step fence of 052.
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "049"],
+      ["nsgfw.terraform_providers", "045"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
+  // Migration 055 fences a worker that does not import associations.
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_providers", "045"],
+      ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_providers", "045"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_providers", "045"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
     ),
   ).toBe(1);
 
@@ -1557,7 +1637,53 @@ it("onboards an Azure DevOps repository through the Tool identity and bootstraps
     db,
   );
   expect(await lease(["nsgfw.terraform_worker", "040c"])).toBe(0);
-  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(1);
+  expect(await lease(["nsgfw.terraform_worker", "044"])).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "044"],
+      ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  expect(await lease(["nsgfw.terraform_worker", "049"])).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "049"],
+      ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "049"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
+  expect(await lease(["nsgfw.terraform_worker", "054"])).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_providers", "045"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_members", "052"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(0);
+  expect(
+    await lease(
+      ["nsgfw.terraform_worker", "054"],
+      ["nsgfw.terraform_members", "052"],
+      ["nsgfw.terraform_imports", "055"],
+    ),
+  ).toBe(1);
 });
 
 it("keeps Azure DevOps onboarding off until the migration owner enables it and leaves existing Azure DevOps Environments editable", async () => {

@@ -55,3 +55,37 @@ it.each(["en", "de"] as const)(
     expect(holding).not.toContain("west-nsg");
   },
 );
+
+it.each(["en", "de"] as const)(
+  "explains a wait for a network interface that the other Environment confirmed with another target in %s",
+  (locale) => {
+    const markup = renderToStaticMarkup(
+      createElement(IntlProvider, {
+        locale,
+        messages: messages[locale],
+        timeZone: "UTC",
+        children: createElement(WaitReason, {
+          wait: {
+            resourceId: "vm-p1",
+            version: 2,
+            kind: "succeeded",
+            seconds: 0,
+            readyAt: null,
+            error: null,
+            reason: "target",
+            crossings: [],
+          },
+        }),
+      }),
+    );
+    expect(markup).toContain("V2 · vm-p1");
+    expect(markup).toContain(
+      locale === "en"
+        ? "with another target than planned here"
+        : "mit einem anderen Target bestätigt als hier geplant",
+    );
+    expect(markup).not.toContain(
+      locale === "en" ? "confirmed readback" : "bestätigten Readback",
+    );
+  },
+);

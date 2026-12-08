@@ -490,6 +490,75 @@ it("shows only the edit in the ordinary Preview and queues its Commit behind the
   ).toMatchObject({ source: ["::c000:208"], priority: 971 });
 }, 45000);
 
+it("asks the manual Commit of a Re-translation to confirm a hand-edited Terraform root module", async () => {
+  const { admin } = await historicalVersion();
+  await app.inject({
+    method: "PUT",
+    url: "/api/instance/approval",
+    cookies: admin,
+    headers: { origin },
+    payload: { level: "none" },
+  });
+  await prepareRetranslation(db, tenantId);
+  await expect
+    .poll(() => proposal(admin), { timeout: 15000 })
+    .toMatchObject({
+      proposalCommit: { token: expect.any(String) as unknown },
+    });
+  const row = await openProposal(admin);
+  // The Environment deploys through Terraform, and someone edited its Data contract file.
+  await db
+    .updateTable("environment")
+    .set({
+      deployment_mode: "Terraform",
+      terraform_bootstrapped: true,
+      terraform_bootstrap_state: JSON.stringify({
+        completed: [subscriptionId],
+      }),
+      terraform_settings: JSON.stringify({
+        owner: "test",
+        name: "terraform",
+        baseBranch: "main",
+        pathPattern: ".",
+        autoMerge: true,
+        contractVersion: 1,
+        applyTimeoutMinutes: 120,
+      }),
+    })
+    .where("id", "=", envId)
+    .execute();
+  await sql`insert into terraform_contract_file(environment_id,path,root,revision,written,written_at,observed,
+      edit_commit,edit_author,edit_committed_at,edit_resources,detected_at,checked_at)
+    values(${envId},'nsgfw.contract.json','.','v1-step0','{}',now(),'{"edited":true}',${"c".repeat(40)},'j.doe',now(),
+      ${JSON.stringify([fixtureZone.managedNsgId.toLowerCase()])}::jsonb,now(),now())`.execute(
+    db,
+  );
+
+  // The editor who commits the proposal reads its touched root modules.
+  const roots = await app.inject({
+    url: `/api/change-sets/${row.id}/previews/${String(row.revision)}/terraform`,
+    cookies: admin,
+  });
+  expect(roots.statusCode, roots.body).toBe(200);
+  const [root] = roots.json<{ reviewed: string; root: string }[]>();
+  expect(root).toMatchObject({ root: ".", handEdit: true, open: true });
+  const publish = {
+    setId: row.id,
+    revision: row.revision,
+    ...manualPublication(row),
+  };
+  const refused = await post(app, admin, publish);
+  expect(refused.statusCode).toBe(409);
+  expect(refused.json()).toEqual({ reason: "terraformConfirmationRequired" });
+  const committed = await post(app, admin, {
+    ...publish,
+    terraformConfirmations: [
+      { environmentId: envId, root: ".", reviewed: root?.reviewed ?? "" },
+    ],
+  });
+  expect(committed.statusCode, committed.body).toBe(201);
+}, 30000);
+
 it("automatically publishes the approved tool Change set once after Recovery reopens", async () => {
   const { admin } = await historicalVersion();
   await prepareRetranslation(db, tenantId);

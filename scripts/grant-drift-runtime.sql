@@ -9,7 +9,11 @@ select to_regclass('security_layer_read') is not null as security_layers \gset
 select to_regclass('terraform_contract_file') is not null as terraform_drift \gset
 revoke all on drift_check, resource_drift from public, :"runtime_role";
 revoke all on drift_overwrite from public, :"runtime_role";
+select exists(select from information_schema.columns where table_name='drift_overwrite' and column_name='members' and table_schema=current_schema()) as overwrite_members \gset
 grant select(id,environment_id,resource_id,automatic,requested_at,actor_name,version,consumed,scopes), insert(environment_id,version,resource_id,baseline,differences,scopes,actor_name,actor,recovery_confirmed,automatic,replaces) on drift_overwrite to :"runtime_role";
+\if :overwrite_members
+grant insert(members) on drift_overwrite to :"runtime_role";
+\endif
 grant select on drift_check, resource_drift to :"runtime_role";
 \if :security_layers
 revoke all on security_layer_read from public, :"runtime_role";
@@ -36,7 +40,7 @@ grant insert, update, delete on security_layer_read to :"runtime_role";
 \endif
 \if :terraform_drift
 grant insert, update, delete on terraform_contract_check, terraform_contract_file to :"runtime_role";
-grant update(consumed,position,error) on terraform_overwrite to :"runtime_role";
+grant update(consumed,position,error,import_position) on terraform_overwrite to :"runtime_role";
 \endif
 \else
 do $$ begin raise exception 'Drift worker needs the ARM checkpoint UPDATE grant'; end $$;

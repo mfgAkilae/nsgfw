@@ -34,15 +34,20 @@ import {
 } from "./deployed-arm-checkpoint.js";
 import {
   armWriteWaits,
+  confirmMemberBarriers,
+  failureEndsWork,
+  heldMemberBarriers,
+  memberBarrier,
   onlyPeerWork,
+  peerTargetMoved,
   pendingPeerReplan,
-  writeWaitQuery,
 } from "./arm-write-waits.js";
 
 import { regionalWriteBudget } from "./write-budget.js";
 import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
 import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
 import { memberStepsRequired } from "./deployment-managed-asg.js";
+import { adoptionKept } from "./terraform-drift.js";
 
 type Db = Kysely<Database>;
 export interface ArmWorkerClock {
@@ -66,6 +71,12 @@ export interface ArmWrite {
   overwriteActor?: AccessActor | null;
   recoveryActor?: (AccessActor & { recoverySince?: string }) | null;
   overwrite?: DriftDifference[] | null;
+  /** Azure differences that the Version's Adopt takes; nothing else may differ. */
+  adopted?: DriftDifference[] | null;
+  /** The reviewed Deployed checkpoint, and whether this write completes the
+   * Overwrite. A membership Overwrite closes before it opens (ADR 0024). */
+  overwriteBaseline?: ArmBaseline | null;
+  overwriteFinal?: boolean;
   superseded: boolean;
   expired: boolean;
   readOnlyProbe?: boolean;
@@ -127,17 +138,34 @@ type Execute = (
   start: (region?: string | null) => Promise<WritePermit>,
   succeeded: () => Promise<void>,
 ) => Promise<WriteResult>;
-export async function dueArmDeployments(db: Db, tenant: string) {
-  const { rows } = await sql<{
+/** The waiting Deployments of the tenant, in Environments whose lease no
+ * other worker holds, found first (offset 0 keeps that step apart): a filter
+ * within the scan of the Environments was counted once for each Deployment
+ * of each Environment (issue 235). */
+const waitingDeployments = (
+  tenant: string,
+) => sql`(select d.* from arm_deployment d
+  join environment e on e.id=d.environment_id
+  where e.tenant_id=${tenant} and e.deployment_mode='ARM' and d.status='waiting'
+    and not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp())
+  offset 0) d`;
+const replanDue = (tenant: string) => sql`(d.replan_hold is not null
+  or d.plan_version < (select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}))`;
+
+/** The ARM Environments of the tenant that have work for a worker, apart
+ * from waiting Deployments that only the peer lease check can make due
+ * (peerLeaseChecksQuery). */
+export function dueArmDeploymentsQuery(tenant: string) {
+  return sql<{
     id: string;
     tenant_id: string;
-  }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and e.deployment_mode='ARM' and
+  }>`with waiting as materialized (
+      select d.environment_id from ${waitingDeployments(tenant)} where not ${pendingPeerReplan} and ${replanDue(tenant)}
+    ) select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and e.deployment_mode='ARM' and
     not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
     (exists(select from arm_deployment d where d.environment_id=e.id and d.status in ('queued','running') and (d.precheck_due_at is null or d.precheck_due_at<=clock_timestamp()))
     or exists(select from drift_overwrite q where q.environment_id=e.id and not q.consumed)
-    or exists(select from arm_deployment d where d.environment_id=e.id and d.status='waiting' and not ${pendingPeerReplan}
-      and (d.replan_hold is not null or d.plan_version < (select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=e.tenant_id)
-        or not ${onlyPeerWork(tenant)}))
+    or e.id in (select environment_id from waiting)
     or exists(select from arm_deployment d join arm_resource_write w using(environment_id,version)
       where d.environment_id=e.id and d.status='failed' and w.status='uncertain'
       and not exists(select from arm_deployment n where n.environment_id=e.id and n.version>d.version)
@@ -146,10 +174,64 @@ export async function dueArmDeployments(db: Db, tenant: string) {
     or exists(select from arm_deployment_retry r where r.environment_id=e.id)
     or exists(select from arm_deployment d where d.environment_id=e.id and d.status='failed' and d.error=${memberStepsRequired}
       and not d.member_steps_planned and not exists(select from arm_deployment n where n.environment_id=e.id and n.version>d.version))
-    or exists(select from arm_resource_write w where w.environment_id=e.id and (w.status='inflight' or (w.status='pending' and w.id like 'overwrite/%')))) order by e.id`.execute(
-    db,
+    or exists(select from arm_resource_write w where w.environment_id=e.id and (w.status='inflight' or (w.status='pending' and w.id like 'overwrite/%')))) order by e.id`;
+}
+/** The waiting Deployments that only the peer lease check can make due:
+ * neither a replan nor a newer Version is due for them. */
+export function peerLeaseChecksQuery(tenant: string) {
+  return sql<{
+    id: string;
+    version: number;
+  }>`select d.environment_id as id,d.version from ${waitingDeployments(tenant)}
+    where not ${pendingPeerReplan} and ${replanDue(tenant)} is not true order by d.environment_id,d.version`;
+}
+
+/** Whether waiting Deployment (environmentId, version) has work of its own,
+ * one statement for each such Deployment. The check costs about as much as
+ * reading the writes of the Deployment, and in one statement for all waiting
+ * Deployments the plan cost added up over all their writes: from about
+ * 10,000 waiting writes PostgreSQL compiled it with JIT on every tick, 2.8 s
+ * for 100 Deployments of 2,000 writes each (issue 250). */
+export function localWorkQuery(
+  tenant: string,
+  environmentId: string,
+  version: number,
+) {
+  return sql<{
+    due: boolean;
+  }>`select not ${onlyPeerWork(tenant)} as due from arm_deployment d
+    join environment e on e.id=d.environment_id
+    where (d.environment_id,d.version)=(${environmentId},${version})
+      and d.status='waiting' and e.tenant_id=${tenant} and e.deployment_mode='ARM'`;
+}
+
+export async function dueArmDeployments(db: Db, tenant: string) {
+  const { rows } = await dueArmDeploymentsQuery(tenant).execute(db);
+  const { rows: moved } = await peerTargetMovedQuery(tenant).execute(db);
+  const due = new Map([...rows, ...moved].map((e) => [e.id, e]));
+  const { rows: checks } = await peerLeaseChecksQuery(tenant).execute(db);
+  for (const { id, version } of checks) {
+    if (due.has(id)) continue;
+    const {
+      rows: [work],
+    } = await localWorkQuery(tenant, id, version).execute(db);
+    if (work?.due) due.set(id, { id, tenant_id: tenant });
+  }
+  return [...due.values()].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   );
-  return rows;
+}
+/** The ARM Environments of the tenant with a waiting Deployment that plans
+ * again for another target in another Environment (issue 245). A query of
+ * its own: inside the correlated OR of dueArmDeployments, the check raised
+ * the plan cost past jit_above_cost. */
+export function peerTargetMovedQuery(tenant: string) {
+  return sql<{
+    id: string;
+    tenant_id: string;
+  }>`select e.id,e.tenant_id from environment e where e.tenant_id=${tenant} and e.deployment_mode='ARM' and
+    not exists(select from arm_environment_lease l where l.environment_id=e.id and l.owner is not null and l.expires_at>clock_timestamp()) and
+    exists(select from arm_deployment d where d.environment_id=e.id and d.status='waiting' and not ${pendingPeerReplan} and ${peerTargetMoved})`;
 }
 // A recovery worker can encounter a plan materialized before migration 022.
 const writeRegion = sql<
@@ -157,6 +239,13 @@ const writeRegion = sql<
 >`coalesce(w.region, w.target->>'location', s.arm_state->>'location',
   (select p->>'region' from version_translation v, lateral jsonb_array_elements(v.inventory->'subnets') p
    where w.kind='associateSubnet' and v.version=w.version and lower(p->>'id')=lower(w.resource_id) limit 1))`;
+// The exact Azure differences that the Adopt of the write's Version takes.
+const adoptedDifferences = sql<
+  DriftDifference[] | null
+>`(select jsonb_agg(a.difference)
+  from drift_adoption a join version_commit c on c.set_id=a.set_id
+  where c.number=w.version and a.environment_id=w.environment_id and lower(a.resource_id)=lower(w.resource_id)
+    and ${adoptionKept(sql<number>`c.revision`)})`;
 
 async function checkDeploymentStart(
   db: Db,
@@ -166,12 +255,16 @@ async function checkDeploymentStart(
   check: StartCheck,
 ) {
   // Reconcile old in-flight intents before checking the remaining pending plan.
+  // Member steps of a membership Overwrite plan from the Deployed NSGs, so
+  // stage 2 waits until they are done.
   const gate = await sql<{
     version: number;
   }>`select version from arm_deployment d
     where environment_id=${env} and status='running' and not prechecked
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
-      and w.status='inflight') and (precheck_due_at is null or precheck_due_at<=clock_timestamp()) order by version desc limit 1`.execute(
+      and w.status='inflight') and (precheck_due_at is null or precheck_due_at<=clock_timestamp())
+    and not exists(select from arm_resource_write o where o.environment_id=d.environment_id and o.id like 'overwrite/%'
+      and o.kind in ('createAsg','deleteAsg','updateNic') and o.status in ('pending','inflight')) order by version desc limit 1`.execute(
     db,
   );
   const job = gate.rows[0];
@@ -180,12 +273,12 @@ async function checkDeploymentStart(
   // Stage 2 compares regular plan writes with their Deployed State. An
   // Overwrite checks its confirmed drift and current ETag at dispatch.
   const { rows: writes } = await sql<
-    Pick<ArmWrite, "resource_id" | "region" | "kind" | "target"> & {
+    Pick<ArmWrite, "resource_id" | "region" | "kind" | "target" | "adopted"> & {
       related: { resourceId: string; previous: ArmBaseline | null } | null;
       arm_state: ArmTarget | null;
       value: Parameters<typeof deployedBaseline>[1];
     }
-  >`select w.resource_id,${writeRegion} region,w.kind,w.target,coalesce(w.member_baseline,s.arm_state) arm_state,
+  >`select w.resource_id,${writeRegion} region,w.kind,w.target,coalesce(w.member_baseline,s.arm_state) arm_state,${adoptedDifferences} adopted,
     case when w.kind not in ('createAsg','deleteAsg','updateNic') then s.value end as value,
     case when s.value ? 'importSource' then jsonb_build_object('resourceId',s.value->>'importSource','previous',
       (select n.value->'importBaseline' from deployed_state n where n.environment_id=w.environment_id and n.kind='nsg' and lower(n.resource_id)=lower(s.value->>'importSource')))
@@ -194,7 +287,7 @@ async function checkDeploymentStart(
     end related
       from arm_resource_write w left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
       where w.environment_id=${env} and w.version=${job.version}
-        and w.status='pending' and w.id not like 'overwrite/%' and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
+        and w.status='pending' and w.id not like 'overwrite/%' and w.kind<>${memberBarrier} and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
         -- The first member step checks the Deployed membership of a network interface.
         and not (w.id like 'nic2:%' and exists(select from arm_resource_write first where first.version=w.version and first.id='nic1:'||substr(w.id,6)))
         order by w.position`.execute(db);
@@ -210,6 +303,7 @@ async function checkDeploymentStart(
             target: w.target,
             previous: deployedBaseline(w.arm_state, w.value),
             ...(w.related && { related: w.related }),
+            ...(w.adopted && { adoptedDrift: w.adopted }),
           })),
           { stage: "deployment", version: job.version, environmentId: env },
         )
@@ -230,7 +324,7 @@ async function checkDeploymentStart(
     const failure =
       typeof decision === "object" && decision ? decision.failure : decision;
     const result =
-      await sql<DeploymentChange>`update arm_deployment set inventory_skipped=array(select id from arm_resource_write where environment_id=${env} and version=${job.version} and status='pending' and id not like 'overwrite/%' and not(lower(resource_id)=any(${writes.map((w) => w.resource_id.toLowerCase())}::text[]))),precheck_due_at=null,prechecked=${failure === null},status=${failure === null ? "running" : "failed"},error=${failure}
+      await sql<DeploymentChange>`update arm_deployment set inventory_skipped=array(select id from arm_resource_write where environment_id=${env} and version=${job.version} and status='pending' and id not like 'overwrite/%' and kind<>${memberBarrier} and not(lower(resource_id)=any(${writes.map((w) => w.resource_id.toLowerCase())}::text[]))),precheck_due_at=null,prechecked=${failure === null},status=${failure === null ? "running" : "failed"},error=${failure}
         where environment_id=${env} and version=${job.version} and status='running' and not exists
         (select from arm_deployment where environment_id=${env} and version>${job.version})
         returning environment_id,version,status,error`.execute(trx);
@@ -314,27 +408,50 @@ async function runWrites(
       imported_nsg: boolean;
       legacy_policy: PlanPolicy | null;
     }
-  >`select q.differences as overwrite,q.actor as "overwriteActor",case when q.recovery_confirmed then q.actor end as "recoveryActor",w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
+  >`select coalesce(r.differences,q.differences) as overwrite,coalesce(r.baseline,q.baseline) as "overwriteBaseline",
+    q.id is not null and not exists(select from arm_resource_write later where later.environment_id=w.environment_id and later.version=w.version
+      and later.position>w.position and lower(later.resource_id)=lower(w.resource_id) and (later.id='overwrite/'||q.id or later.id like 'overwrite/'||q.id||'/%')) as "overwriteFinal",q.actor as "overwriteActor",case when q.recovery_confirmed then q.actor end as "recoveryActor",w.id,w.version,w.resource_id,${writeRegion} region,w.kind,w.target,w.status,w.accepted,w.recovering,
     w.rechecked_for>w.version and d.status='running' and not exists(select from arm_deployment next where next.environment_id=w.environment_id and next.version>w.version) as "readOnlyProbe",d.prechecked,w.operation,w.attempts,w.engine_value,w.scopes,coalesce(w.retry_started_at<=clock_timestamp()-interval '30 minutes',false) expired, d.status='superseded' or exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version) as superseded,
     coalesce(s.kind='subnet' and s.value ? 'importSource', false) imported_subnet,
     coalesce(s.kind='nsg' and s.arm_state is null and s.value ? 'importBaseline' and w.target->>'kind'='nsg',false) imported_nsg,
     case when s.kind='nsg' and s.arm_state is null and not(s.value ? 'importBaseline') then s.value end as legacy_policy,s.resource_id as previous_id,s.resource_id is not null as has_prior,
     case when w.kind in ('createAsg','deleteAsg','updateNic') then w.member_baseline
-      else coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) end as previous
+      else coalesce(s.arm_state,s.value->'importBaseline',case when s.kind='subnet' then jsonb_build_object('kind','subnet','nsgId',s.value->'nsgId') end) end as previous,
+    ${adoptedDifferences} adopted
     from arm_resource_write w join arm_deployment d using(environment_id,version)
-    left join drift_overwrite q on w.id='overwrite/'||q.id and q.environment_id=w.environment_id
+    left join drift_overwrite q on (w.id='overwrite/'||q.id or w.id like 'overwrite/'||q.id||'/%') and q.environment_id=w.environment_id
+    left join lateral(select m->'baseline' baseline,m->'differences' differences from jsonb_array_elements(coalesce(q.members,'[]'::jsonb)) m
+      where lower(m->>'resourceId')=lower(w.resource_id) limit 1) r on true
     left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
     where w.environment_id=${env} and (w.status='inflight' or not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in (lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))) and (not ${recoveryOnly} or q.recovery_confirmed) and (w.status='inflight' or (w.status='pending' and ((d.status='running' and d.prechecked) or q.id is not null)))
     and (w.due_at<=clock_timestamp() or (w.status='inflight' and not w.accepted and exists(select from arm_deployment n where n.environment_id=w.environment_id and n.version>w.version))) order by version,position`.execute(
     db,
   );
+  // The send permit reads the barriers again for its write.
+  const held = await heldMemberBarriers(db, tenant, env);
   for (const step of rows) {
     // Dependencies may be completed by another Environment between two writes.
     if (
       step.status === "pending" &&
-      (await armWriteWaits(db, tenant, env, step.version, [step.id])).length
+      (
+        await armWriteWaits(
+          db,
+          tenant,
+          env,
+          step.version,
+          [step.id],
+          false,
+          held,
+        )
+      ).length
     )
       continue;
+    if (step.kind === memberBarrier) {
+      await checkpoint(
+        confirmMemberBarriers(tenant, env, step.version, [step.id]),
+      );
+      continue;
+    }
     const where = sql`version=${step.version} and id=${step.id}`;
     const event = (status: string, error?: string): DeploymentChange => ({
       environment_id: env,
@@ -388,7 +505,8 @@ async function runWrites(
       const newer =
         await sql`select from arm_deployment where environment_id=${env} and version>${step.version}
           union all select from recovery_handover h where h.environment_id=${env} and h.copied_through>=${step.version}
-          and not exists(select from drift_overwrite q where q.environment_id=h.environment_id and 'overwrite/'||q.id=${step.id} and q.requested_at>=h.confirmed_at) limit 1`.execute(
+          and not exists(select from drift_overwrite q where q.environment_id=h.environment_id
+            and (${step.id}='overwrite/'||q.id or ${step.id} like 'overwrite/'||q.id||'/%') and q.requested_at>=h.confirmed_at) limit 1`.execute(
           trx,
         );
       if (newer.rows.length) return "superseded" as const;
@@ -654,10 +772,6 @@ async function runWrites(
             : ("ARM retry timed out. " + (outcome.reason ?? "")).trim()
           : outcome.reason;
       if (outcome.status === "confirmed") {
-        if (step.overwrite)
-          await sql`delete from resource_drift where environment_id=${env} and resource_id=${step.resource_id} and baseline=${JSON.stringify(step.target)}::jsonb and differences=${JSON.stringify(step.overwrite)}::jsonb`.execute(
-            trx,
-          );
         const kind = step.kind === "associateSubnet" ? "subnet" : "nsg";
         const member =
           step.kind === "updateNic"
@@ -665,9 +779,25 @@ async function runWrites(
             : step.kind === "createAsg" || step.kind === "deleteAsg"
               ? "asg"
               : null;
+        if (step.overwrite && !member)
+          await sql`delete from resource_drift where environment_id=${env} and resource_id=${step.resource_id} and baseline=${JSON.stringify(step.target)}::jsonb and differences=${JSON.stringify(step.overwrite)}::jsonb`.execute(
+            trx,
+          );
+        // The last member step restores the reviewed Deployed membership.
+        // The Deployed row keeps its value; its confirmation starts peer Settle.
+        if (member && step.overwrite) {
+          if (step.overwriteFinal) {
+            await sql`delete from resource_drift where environment_id=${env} and kind=${member} and resource_id=${step.resource_id.toLowerCase()}
+              and baseline=${JSON.stringify(step.overwriteBaseline)}::jsonb`.execute(
+              trx,
+            );
+            await sql`update deployed_member set confirmed_at=clock_timestamp() where environment_id=${env} and kind=${member}
+              and lower(resource_id)=lower(${step.resource_id})`.execute(trx);
+          }
+        }
         // A network interface that left every Managed ASG keeps its row. A
         // wait in another Environment confirms the empty membership by it.
-        if (member && step.target)
+        else if (member && step.target)
           await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
             values(${env},${member},${step.resource_id},${JSON.stringify(step.engine_value)}::jsonb,${JSON.stringify(step.target)}::jsonb,clock_timestamp())
             on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
@@ -719,40 +849,7 @@ async function runWrites(
     });
   }
   if (recoveryOnly) return;
-  // A failure ends the local Deployment after independent work has finished.
-  // Descendants stay pending; a retry of their predecessor can release them.
-  const pendingWaits = writeWaitQuery(
-    tenant,
-    env,
-    sql`failed_job.version`,
-    sql`array(select pending.id from arm_resource_write pending where pending.environment_id=${env}
-        and pending.version=failed_job.version and pending.status='pending')`,
-  );
-  const { rows: ready } = await sql<{
-    version: number;
-    failure: string | null;
-    expired: boolean;
-  }>`with recursive failures(version,id) as (
-      select w.version,w.id from arm_resource_write w join arm_deployment d using(environment_id,version)
-      where w.environment_id=${env} and d.status='running' and w.status in ('failed','uncertain')
-    ), blocked(version,id) as (
-      select version,id from failures
-      union select failed_job.version,barrier."writeId" from (select distinct version from failures) failed_job
-        cross join lateral (${pendingWaits}) barrier where barrier."peerEnvironment" is not null and barrier."readyAt" is null
-      union select w.version,w.id from blocked b join arm_resource_write w on w.version=b.version
-        and w.environment_id=${env} and w.status='pending'
-        and exists(select from jsonb_to_recordset(w.dependencies) dep(id text,version int)
-          where dep.id=b.id and coalesce(dep.version,w.version)=b.version)
-    ) select version,
-    (select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
-      and w.status in ('failed','uncertain') order by w.position limit 1) failure,
-    verify_started_at < clock_timestamp()-interval '30 minutes' expired from arm_deployment d
-    where environment_id=${env} and status='running' and ${hasDeploymentPlan} and prechecked and coalesce(verify_due_at,now())<=clock_timestamp()
-    and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
-    and (w.status='inflight' or (w.status='pending' and not exists(
-      select from blocked b where (b.version,b.id)=(w.version,w.id)))) )`.execute(
-    db,
-  );
+  const { rows: ready } = await endedDeploymentsQuery(tenant, env).execute(db);
   for (const job of ready) {
     let result: WriteResult = job.failure
       ? { status: "failed", reason: job.failure }
@@ -766,7 +863,7 @@ async function runWrites(
         select s.resource_id,${deployedArmCheckpoint} as checkpoint from deployed_state s
         where s.environment_id=${env} and ${managedDeployedResource}
         union all select resource_id,arm_state from deployed_member where environment_id=${env} and value->'asgs' is distinct from '[]'::jsonb
-        union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed'`.execute(
+        union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed' and kind<>${memberBarrier}`.execute(
         db,
       );
       for (const item of targets) {
@@ -814,6 +911,23 @@ async function runWrites(
   });
   await checkpoint(sql`update arm_deployment set settle_sweep_active=false
     where environment_id=${env} and settle_sweep_active`);
+}
+/** The running Deployments of the Environment whose writes have ended, with
+ * the first failure. A failure ends the local Deployment after independent
+ * work has finished. Descendants stay pending; a retry of their predecessor
+ * can release them. */
+export function endedDeploymentsQuery(tenant: string, env: string) {
+  return sql<{
+    version: number;
+    failure: string | null;
+    expired: boolean;
+  }>`select version,
+    (select coalesce(w.error,'ARM write failed.') from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
+      and w.status in ('failed','uncertain') order by w.position limit 1) failure,
+    verify_started_at < clock_timestamp()-interval '30 minutes' expired from arm_deployment d
+    where environment_id=${env} and status='running' and ${hasDeploymentPlan} and prechecked and coalesce(verify_due_at,now())<=clock_timestamp()
+    and (not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
+      and w.status in ('pending','inflight')) or ${failureEndsWork(tenant)})`;
 }
 export async function runArmDeployment(
   db: Db,
