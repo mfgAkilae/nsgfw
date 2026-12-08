@@ -459,7 +459,7 @@ export function Review({
           </ol>
           {"preview" in artifact && (
             <>
-              {artifact.preview.managedAsgs?.length && (
+              {!!artifact.preview.managedAsgs?.length && (
                 <section>
                   <h3>{t("managedGroups")}</h3>
                   <p>{t("managedExecutionHold")}</p>
