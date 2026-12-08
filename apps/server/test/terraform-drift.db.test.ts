@@ -1373,6 +1373,41 @@ it("records one restore entry per hand edit when the provider checks before the 
   ]);
 }, 60_000);
 
+// The worker records the restore after the provider requests, in the step's
+// transaction. A transient provider error after the pull request opened rolls
+// the entry back; the next run finds that pull request without beforeCreate.
+it("records the restore of a hand edit when the step transaction rolls back after the pull request opened", async () => {
+  const scenario = await deployed();
+  const { git, pulls, terraform, drift, owner } = scenario;
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-automatic-3", "Automatic", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await automatic(2);
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await terraform.deploy(tenantId, envId);
+  git.pullRequest.mockRejectedValueOnce(
+    new Error("GitHub request failed (502)"),
+  );
+  await terraform.deploy(tenantId, envId).catch(() => {});
+  expect(pulls.size).toBe(2);
+  expect(await audit("restoreUnconfirmedHandEdit")).toEqual([]);
+  // The failed run keeps its lease until it expires.
+  await sql`update arm_environment_lease set expires_at=now() where environment_id=${envId}`.execute(
+    db,
+  );
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(await audit("restoreUnconfirmedHandEdit")).toEqual([
+    { subject: "V2 · " + path, result: "restored", actorId: "nsgfw" },
+  ]);
+  await terraform.deploy(tenantId, envId);
+  expect(await audit("restoreUnconfirmedHandEdit")).toHaveLength(1);
+}, 60_000);
+
 // The audit append lock (advisory 1314080582/65) is held
 // to commit. It must not be held while the worker waits for GitHub or Azure DevOps,
 // or every sign-in and mutation of the Instance waits for that request.
@@ -1410,6 +1445,42 @@ it("does not hold the global audit append lock across the provider's pull reques
   await terraform.deploy(tenantId, envId);
   expect(pulls.size).toBe(2);
   expect(heldDuringRequest).toEqual([false]);
+}, 60_000);
+
+// After the provider opens the pull request, the same step reads it back
+// (pullRequest) and may close it. The restore entry must not hold the audit
+// append lock across these requests either.
+it("does not hold the global audit append lock while the step reads back the pull request it opened", async () => {
+  const scenario = await deployed();
+  const { git, pulls, terraform, drift, owner } = scenario;
+  const fixturePull = git.pullRequest.getMockImplementation();
+  if (!fixturePull) throw new Error("Missing fixture pullRequest");
+  const heldDuringRequest: boolean[] = [];
+  git.pullRequest.mockImplementation(async (repo, number) => {
+    // The provider now sends its HTTP request. Look from another session.
+    const { rows } = await sql<{ held: boolean }>`select exists(
+      select from pg_locks where locktype='advisory' and classid=1314080582
+      and objid=65 and granted) as held`.execute(db);
+    heldDuringRequest.push(rows[0]?.held ?? false);
+    return fixturePull(repo, number);
+  });
+  await drift.observe(tenantId, envId);
+  const draft = await edit(owner, "tf-automatic-4", "Automatic", "create", {
+    action: "allow",
+  });
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  await automatic(2);
+  handEdit(scenario, (contract) => {
+    nsgEntry(contract).flushConnection = true;
+  });
+  await terraform.deploy(tenantId, envId);
+  await terraform.deploy(tenantId, envId);
+  expect(pulls.size).toBe(2);
+  expect(await audit("restoreUnconfirmedHandEdit")).toEqual([
+    { subject: "V2 · " + path, result: "restored", actorId: "nsgfw" },
+  ]);
+  expect(heldDuringRequest.length).toBeGreaterThan(0);
+  expect(heldDuringRequest.every((held) => !held)).toBe(true);
 }, 60_000);
 
 it("shows a Zone reader only that a root module has findings outside their Zones, in the Commit dialog and the Deployment history", async () => {

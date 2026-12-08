@@ -1027,6 +1027,31 @@ async function precheck(
   return unconfirmed.automatic ? unconfirmed.paths : [];
 }
 
+/** The hand edits on the base branch that an automatic Version restores without a confirmation. */
+async function unconfirmedRestores(
+  db: Db,
+  tenant: string,
+  env: string,
+  git: RepositoryReader,
+  stage: Pick<Stage, "version" | "files">,
+) {
+  const edits = await liveContractEdits(
+    db,
+    tenant,
+    env,
+    git,
+    Object.keys(stage.files),
+  );
+  if (!edits) return [];
+  const unconfirmed = await terraformUnconfirmedEdits(
+    db,
+    env,
+    stage.version,
+    edits,
+  );
+  return unconfirmed.automatic ? unconfirmed.paths : [];
+}
+
 async function foreignMerge(
   settings: TerraformSettings,
   git: Pick<RepositoryWriter, "changedFiles">,
@@ -1303,12 +1328,12 @@ export async function terraformStep(
     String(active.version) +
     "/step-" +
     String(active.position);
+  // The provider checks before the branch and again before the pull request.
+  // Record the restore once, after the last provider request of this step, so
+  // the audit lock is not held across them.
+  let restored: readonly string[] | undefined;
   if (!pull) {
     const stage = active;
-    // The provider checks before the branch and again before the pull request.
-    // Record the restore once, after the provider requests, so the audit lock
-    // is not held across them.
-    let restored: readonly string[] = [];
     try {
       pull = await git.publish(settings, {
         branch,
@@ -1352,9 +1377,19 @@ export async function terraformStep(
         where environment_id=${env} and version=${active.version}`.execute(trx);
       return;
     }
-    await auditRestoredHandEdits(trx, tenant, env, stage.version, restored);
+    // A pull request that a rolled-back run opened comes back without
+    // beforeCreate, and that run's restore entry rolled back with it.
+    if (pull && !restored)
+      restored = await unconfirmedRestores(trx, tenant, env, git, stage);
   }
   if (!pull) {
+    await auditRestoredHandEdits(
+      trx,
+      tenant,
+      env,
+      active.version,
+      restored ?? [],
+    );
     if (!superseded) throw new Error("Terraform step has no pull request");
     await sql`update terraform_stage set status='closed' where environment_id=${env}
       and version=${active.version} and position=${active.position}`.execute(
@@ -1415,6 +1450,13 @@ export async function terraformStep(
       ? { ...observed, recoveryMerge: true }
       : observed
     : { ...observed, headSha: expectedHead };
+  await auditRestoredHandEdits(
+    trx,
+    tenant,
+    env,
+    active.version,
+    restored ?? [],
+  );
   // opened_at records a charged admission. Keep pure closing PRs out of
   // the window without adding metadata to the observation watcher's receipt.
   const chargeWindow =
