@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { sameIpFamily } from "./ip-literal.js";
+import { ipv6 } from "./ipv6-pattern.js";
 import { networkPrefix } from "./schemas.js";
 
-const host = z.ipv4().or(z.ipv6());
+const host = z.ipv4().or(ipv6());
 const endpoint = (address: z.ZodType<string>) =>
   z
     .strictObject({
