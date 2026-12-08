@@ -39,14 +39,14 @@ export function changedFlows(
         if (existing.has(ruleId) || breaks.length)
           for (const [i, old] of before.entries()) {
             if (after.access === old.row.access) continue;
+            // The swapped deny can also land on the NSG of another onboarded
+            // Zone and close a flow that Zone's legacy NSG allowed there.
             const cycle = breaks.find((c) => {
               const allow = origins.get(c.allowRuleId);
-              return (
-                allow?.zoneId === zoneId &&
-                allow.direction === direction &&
-                allow.nsgRuleId === old.row.id &&
-                old.origin.kind === "custom"
-              );
+              if (!allow || old.origin.kind !== "custom") return false;
+              return allow.zoneId === zoneId && allow.direction === direction
+                ? allow.nsgRuleId === old.row.id
+                : true;
             });
             if (!cycle && !existing.has(ruleId)) continue;
             const key = JSON.stringify([ruleId, old.origin]);
@@ -77,7 +77,7 @@ export function changedFlows(
                 intersection,
                 ...cycle,
                 zoneId,
-                nsgId: origin.nsgId,
+                nsgId: nsgIds.get(zoneId) ?? origin.nsgId,
                 direction,
                 witness,
               });

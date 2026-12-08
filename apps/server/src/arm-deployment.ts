@@ -180,6 +180,7 @@ async function deliver(
   step: ArmWrite,
   start: (region?: string | null) => Promise<WritePermit>,
   succeeded: () => Promise<void>,
+  recheck?: () => Promise<WriteResult | undefined>,
 ): Promise<WriteResult> {
   try {
     // A membership Overwrite writes member steps from the reviewed Azure
@@ -434,6 +435,22 @@ async function deliver(
         reason: "Recovery gate closed",
       };
     if (error instanceof DispatchHeld) return error.outcome;
+    // A 403 in the middle of a Deployment runs the permission check once more;
+    // only a right that is still missing makes the error permanent.
+    if (error instanceof ArmFailure && error.authorizationFailed && recheck) {
+      const denied = await recheck();
+      if (!denied)
+        return {
+          status: "retry",
+          delay: 1000,
+          rejected: true,
+          resolved: true,
+          reason: error.message,
+        };
+      if (denied.status === "retry")
+        return { ...denied, rejected: true, resolved: true };
+      return { status: "failed", reason: error.message, resolved: true };
+    }
     if (error instanceof ArmFailure && error.retryMs === undefined)
       return {
         status: "failed",
@@ -586,7 +603,10 @@ export function armDeploymentJobs(
               throw error;
             }
           }
-          return deliver(db, tenant, env, arm, step, start, succeeded);
+          return deliver(db, tenant, env, arm, step, start, succeeded, () => {
+            checked.clear();
+            return access(step.resource_id, step.kind);
+          });
         },
         async (id, target) => {
           try {

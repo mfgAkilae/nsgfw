@@ -327,6 +327,24 @@ export function openDatabase(
   pool.on("error", () => {
     console.error("PostgreSQL closed an idle connection.");
   });
+  // A checked-out client has no pool listener, so an error between its
+  // queries (failover, terminated session) would end the process. Its next
+  // query fails instead, and the pool drops it on release.
+  pool.on("connect", (client) => {
+    client.on("error", () => undefined);
+    // After query_timeout pg still waits for the lost reply and queues every
+    // later query behind it. End the client so the pool drops it on release.
+    const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+    client.query = ((...args: unknown[]) => {
+      const result = query(...args);
+      if (result instanceof Promise)
+        result.catch((error: unknown) => {
+          if (error instanceof Error && error.message === "Query read timeout")
+            void client.end().catch(() => undefined);
+        });
+      return result;
+    }) as typeof client.query;
+  });
   const db = new Kysely<Database>({
     dialect: new PostgresDialect({
       pool,
@@ -345,6 +363,14 @@ export function openDatabase(
         );
         await connection.executeQuery(
           CompiledQuery.raw("set nsgfw.preview_list_reader = '056'"),
+        );
+        // A session whose client vanished without a reset keeps its row
+        // locks until TCP gives up (about two hours by default). Probe it so
+        // a dead Deployment lease holder's locks go before its 45 s lease ends.
+        await connection.executeQuery(
+          CompiledQuery.raw(
+            "select set_config('tcp_keepalives_idle','15',false), set_config('tcp_keepalives_interval','5',false), set_config('tcp_keepalives_count','3',false)",
+          ),
         );
         if (previewDebounceMs !== undefined)
           await connection.executeQuery(

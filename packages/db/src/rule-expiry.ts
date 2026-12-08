@@ -778,6 +778,8 @@ export async function claimExpiryProposal(
       )
     ).rows[0];
     if (!proposal) return 404;
+    // A tool proposal needs a human editor, as for Inventory Adopts.
+    if ("kind" in actor && actor.kind === "servicePrincipal") return 403;
     const own = proposal.owner === user;
     if (!proposal.live)
       return own || hasRole(grants, "editor", ["instance"]) ? 409 : 404;

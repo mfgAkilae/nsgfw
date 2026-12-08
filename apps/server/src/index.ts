@@ -23,6 +23,12 @@ import type { FastifyInstance } from "fastify";
 import { readConfig, readToolPathsConfig, StartupError } from "./config.js";
 
 export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
+  // Node runs as PID 1 in the image, where Linux ignores SIGTERM without a
+  // handler. Until the runtime is up, a stop ends the process; PostgreSQL
+  // rolls back an open migration.
+  const early = () => process.exit(143);
+  process.once("SIGTERM", early);
+  process.once("SIGINT", early);
   const config = readConfig(process.argv.slice(2), process.env);
   const db =
     config.role === "migrate"
@@ -403,6 +409,8 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
       process.exitCode = 1;
     });
   }
+  process.off("SIGTERM", early);
+  process.off("SIGINT", early);
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);
 }

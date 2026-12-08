@@ -1305,18 +1305,24 @@ export async function terraformStep(
     String(active.position);
   if (!pull) {
     const stage = active;
+    // The provider checks before the branch and again before the pull request.
+    // Record the restore once, after the provider requests, so the audit lock
+    // is not held across them.
+    let restored: readonly string[] = [];
     try {
       pull = await git.publish(settings, {
         branch,
         recoverOnly: superseded,
         // The merge gate reads the files again; the opening records the restore.
         beforeCreate: async () => {
-          await auditRestoredHandEdits(
+          restored = await precheck(
             trx,
             tenant,
             env,
-            stage.version,
-            await precheck(trx, tenant, env, settings, git, stage, armReader),
+            settings,
+            git,
+            stage,
+            armReader,
           );
         },
         title:
@@ -1346,6 +1352,7 @@ export async function terraformStep(
         where environment_id=${env} and version=${active.version}`.execute(trx);
       return;
     }
+    await auditRestoredHandEdits(trx, tenant, env, stage.version, restored);
   }
   if (!pull) {
     if (!superseded) throw new Error("Terraform step has no pull request");
