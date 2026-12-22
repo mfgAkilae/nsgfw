@@ -73,6 +73,16 @@ async function folderAction(cookies: Cookies, payload: object) {
   expect(result.statusCode, result.body).toBe(200);
   return result.json<RuleWorkspace>();
 }
+async function discard(cookies: Cookies) {
+  const result = await app.inject({
+    method: "DELETE",
+    url: "/api/change-sets/current",
+    cookies,
+    headers: { origin },
+    payload: { token: (await workspace(cookies)).token },
+  });
+  expect(result.statusCode, result.body).toBe(204);
+}
 async function ruleAction(cookies: Cookies, payload: object) {
   const { token } = await workspace(cookies);
   const result = await call(cookies, "POST", "/api/rules/actions", {
@@ -193,14 +203,7 @@ it("widens the view after an allowed Revert no further than an ordinary edit", a
   };
   await edit(scoped, "shared", "Shared one", "edit", shared, false);
   const ordinary = await view();
-  const discarded = await app.inject({
-    method: "DELETE",
-    url: "/api/change-sets/current",
-    cookies: scoped,
-    headers: { origin },
-    payload: { token: (await workspace(scoped)).token },
-  });
-  expect(discarded.statusCode, discarded.body).toBe(204);
+  await discard(scoped);
   const plan = await call(scoped, "GET", "/api/versions/2/revert");
   expect(plan.statusCode, plan.body).toBe(200);
   expect(plan.body).not.toContain("Hidden Folder");
@@ -396,6 +399,44 @@ it("neither counts nor edits hidden Folders that only shift with their Rules", a
       { id: second, name: "Hidden Two", position: 2 },
     ],
   });
+}, 60_000);
+
+it("restores the order of a readable Rule past hidden Rules, and refuses to move those", async () => {
+  const { owner, scoped } = await people();
+  await edit(owner, "one", "One", "create", hidden, false);
+  await edit(owner, "two", "Two", "create", hidden, false);
+  await edit(owner, "own", "Own", "create", {}, false);
+  await publish(owner);
+  await ruleAction(owner, {
+    verb: "move",
+    ids: ["own"],
+    target: "one",
+    side: "before",
+  });
+  await publish(owner);
+  const plan = await call(scoped, "GET", "/api/versions/1/restore");
+  expect(plan.statusCode, plan.body).toBe(200);
+  expect(plan.json()).toMatchObject({ edits: 1 });
+  const restored = await call(scoped, "POST", "/api/versions/1/restore", {
+    head: 2,
+    zoneIds: [],
+  });
+  expect(restored.statusCode, restored.body).toBe(201);
+  const { setId } = restored.json<{ setId: string }>();
+  const { rows } = await sql`select verb,rule_id,previous_id
+    from rule_operation where set_id=${setId}`.execute(db);
+  expect(rows).toEqual([{ verb: "move", rule_id: "own", previous_id: "two" }]);
+  await discard(scoped);
+
+  await ruleAction(owner, {
+    verb: "move",
+    ids: ["two"],
+    target: "one",
+    side: "before",
+  });
+  await publish(owner);
+  for (const path of ["1/restore", "2/restore"])
+    await expectRefused(scoped, path, 3);
 }, 60_000);
 
 /** Record Version 1 with the translation facts of Version 0. */

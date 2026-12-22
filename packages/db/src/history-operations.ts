@@ -96,10 +96,47 @@ function revertOrder(
   return ordered;
 }
 
+/** The Rules a Restore leaves in place: as many as possible that the person
+ * cannot read, since the draft must not move those, then as many as possible. */
+function rulesInPlace(
+  latest: Rule[],
+  target: Rule[],
+  readable: (rule: Rule) => boolean,
+) {
+  const positions = new Map(latest.map((rule, index) => [rule.id, index]));
+  // The heaviest increasing run of positions. `best` is a Fenwick tree with the
+  // heaviest run that ends at or before a position.
+  type Run = { weight: number; id: string; previous: Run | undefined };
+  const best: (Run | undefined)[] = [];
+  let heaviest: Run | undefined;
+  for (const rule of target) {
+    const position = positions.get(rule.id);
+    if (position === undefined) continue;
+    let previous: Run | undefined;
+    for (let i = position; i > 0; i -= i & -i) {
+      const run = best[i];
+      if (run && run.weight > (previous?.weight ?? 0)) previous = run;
+    }
+    const run = {
+      weight:
+        (previous?.weight ?? 0) + (readable(rule) ? 1 : latest.length + 1),
+      id: rule.id,
+      previous,
+    };
+    for (let i = position + 1; i <= latest.length; i += i & -i)
+      if (run.weight > (best[i]?.weight ?? 0)) best[i] = run;
+    if (run.weight > (heaviest?.weight ?? 0)) heaviest = run;
+  }
+  const kept = new Set<string>();
+  for (let run = heaviest; run; run = run.previous) kept.add(run.id);
+  return kept;
+}
+
 export function historyRules(
   latest: Rule[],
   target: Rule[],
   committed?: { values: Rule[]; touched: Set<string>; placements: Set<string> },
+  readable: (rule: Rule) => boolean = () => true,
 ) {
   const operations: Operation[] = [];
   const changes = valueChanges(latest, target, committed);
@@ -115,8 +152,8 @@ export function historyRules(
     if (value) current.set(id, value);
     else current.delete(id);
   }
-  // Walk the target order once. Relink only restored or explicitly moved
-  // Rules; intervening Commits keep the order of every other surviving Rule.
+  // Walk the target order once. Relink only restored, explicitly moved or, for
+  // a Restore, misplaced Rules; every other surviving Rule keeps its place.
   const prev = new Map<string, string | null>(),
     next = new Map<string | null, string | null>();
   let anchor: string | null = null;
@@ -152,13 +189,18 @@ export function historyRules(
         ...order.flatMap((r) => [r, ...(insertions.get(r.id) ?? [])]),
       ];
   }
+  const inPlace = committed
+    ? undefined
+    : rulesInPlace(latest, target, readable);
   anchor = null;
   for (const rule of order) {
     const id = rule.id;
     const existing = current.get(id);
     if (
       !existing ||
-      ((!committed || committed.placements.has(id)) && prev.get(id) !== anchor)
+      (inPlace
+        ? !inPlace.has(id)
+        : committed?.placements.has(id) && prev.get(id) !== anchor)
     ) {
       if (existing) {
         const previous = prev.get(id) ?? null,

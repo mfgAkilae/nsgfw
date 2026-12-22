@@ -680,6 +680,55 @@ it("reverts both the name and header position changed by a Restore", async () =>
   );
 }, 35_000);
 
+it("keeps a Folder that a Restore moved back in its place during Rebase", async () => {
+  const owner = await session(randomUUID());
+  const other = await session(randomUUID());
+  const publish = async (cookies: Cookies) => {
+    await readyPreview(cookies);
+    const result = await post(
+      app,
+      cookies,
+      commitRequest(await workspace(cookies)),
+    );
+    expect(result.statusCode, result.body).toBe(201);
+  };
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  for (const id of ["A", "B", "C", "D", "E"])
+    await edit(owner, id, id, "create", { enabled: false }, false);
+  const { folders } = await action(owner, {
+    action: "create",
+    name: "Moved",
+    before: { kind: "rule", id: "A" },
+  });
+  const id = folders?.[0]?.id;
+  await action(owner, {
+    action: "place",
+    ids: ["A", "B"],
+    folderId: id,
+  });
+  await publish(owner);
+  const first = await workspace(owner);
+  await action(owner, { action: "move", id });
+  await publish(owner);
+
+  const restore = await request(owner, "/api/versions/1/restore", {
+    head: 2,
+    zoneIds: [],
+  });
+  expect(restore.statusCode, restore.body).toBe(201);
+  await edit(other, "E", "Unrelated", "edit", { enabled: false }, false);
+  await publish(other);
+  const rebased = await workspace(owner);
+  expect(rebased.rules.map((rule) => rule.id)).toEqual(
+    first.rules.map((rule) => rule.id),
+  );
+  expect(rebased.folders).toEqual(first.folders);
+  expect(rebased.ruleFolders).toEqual(first.ruleFolders);
+}, 35_000);
+
 it("reverts a Folder rename and keeps the Folder from a newer Version", async () => {
   const owner = await session(randomUUID());
   const first = await action(owner, { action: "create", name: "Original" });

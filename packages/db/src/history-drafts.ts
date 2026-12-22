@@ -88,6 +88,7 @@ async function historyPlan(
   head: number,
   inverse: CommitSource | undefined,
   folderDecisions?: NonNullable<HistorySelection["folders"]>,
+  readable?: ReadonlySet<string>,
 ) {
   const retained = inverse && (await retainedEdits(trx, inverse));
   const keys = retained?.keys;
@@ -105,6 +106,7 @@ async function historyPlan(
           placements: retained.placements,
         }
       : undefined,
+    (rule) => !readable || readable.has(rule.id),
   );
   // A later Commit may have moved a Rule without changing its value.
   // Removing a later-moved Rule would also erase its independent placement.
@@ -264,7 +266,7 @@ async function restoreFolders(
 /** Record the Folder of each created or moved Rule, as an edit in the console
  * does: the Folder of a Rule at the edge of a run does not follow from its
  * neighbours. Only what these placements leave open becomes a Folder edit. */
-function placeInFolders(
+export function placeInFolders(
   current: { rules: Rule[]; layout: FolderLayout },
   operations: Operation[],
   target: FolderLayout,
@@ -282,7 +284,7 @@ function placeInFolders(
   const moved = new Set(
     operations.filter((op) => op.verb === "move").map((op) => op.value.id),
   );
-  return folderHistoryEdits(placed, target, moved);
+  return folderHistoryEdits(current.layout, placed, target, moved);
 }
 
 /** The Commit moved Rules but changed no Folder, so each Rule keeps the Folder
@@ -306,6 +308,7 @@ function keepFolders(
 }
 
 function folderHistoryEdits(
+  latest: FolderLayout,
   current: FolderLayout,
   target: FolderLayout,
   movedRules: ReadonlySet<string>,
@@ -332,10 +335,15 @@ function folderHistoryEdits(
       const newMembers = afterMembers.get(id) ?? [];
       // A Folder follows a member that stays in its place. Its new position
       // then only counts the rows above it, and is no move of the Folder.
+      // A Folder whose kept members all move goes with them. Rebase needs that
+      // move, or it would put the Rules back where the Folder stands.
       const follows = newMembers.some(
         (rule) => current.membership[rule] === id && !movedRules.has(rule),
       );
-      const moved = !follows && prior?.position !== next?.position;
+      const moved =
+        !follows &&
+        (prior?.position !== next?.position ||
+          newMembers.some((rule) => latest.membership[rule] === id));
       if (
         prior?.name === next?.name &&
         !moved &&
@@ -658,15 +666,6 @@ export async function historyDraft(
         (action === "restore" && version === head)
       )
         return { status: 409, body: { reason: "noChanges" } } as const;
-      const plan = await historyPlan(
-        trx,
-        version,
-        head,
-        inverse,
-        selection?.folders ?? {},
-      );
-      const { rules, objects, zoneChanges, zones, subnets, internalSpace } =
-        plan;
       const visibility = instance
         ? undefined
         : {
@@ -679,6 +678,16 @@ export async function historyDraft(
               inverse?.base_version ?? version,
             ),
           };
+      const plan = await historyPlan(
+        trx,
+        version,
+        head,
+        inverse,
+        selection?.folders ?? {},
+        visibility?.before.rules,
+      );
+      const { rules, objects, zoneChanges, zones, subnets, internalSpace } =
+        plan;
       const created = new Set(
         rules.filter((op) => op.verb === "create").map((op) => op.value.id),
       );
