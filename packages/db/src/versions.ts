@@ -604,7 +604,13 @@ export async function publishVersion(
     trx,
   );
   for (const set of toolReviews.rows)
-    await invalidateRebasedApprovals(trx, set.tenant_id, set.id, set.revision);
+    await invalidateRebasedApprovals(
+      trx,
+      set.tenant_id,
+      set.id,
+      set.revision,
+      record,
+    );
   for (const person of selections)
     await selectRemainingDraft(trx, {
       tenant: person.tenant_id,
@@ -1629,7 +1635,13 @@ async function publishReviewedVersion(
         .set({ revision })
         .where("id", "=", request.setId)
         .execute();
-      await invalidateRebasedApprovals(trx, tenantId, request.setId, revision);
+      await invalidateRebasedApprovals(
+        trx,
+        tenantId,
+        request.setId,
+        revision,
+        record,
+      );
       await trx
         .updateTable("current_change_set")
         .set({ token: sql<string>`gen_random_uuid()` })

@@ -5,9 +5,12 @@ import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
 import {
   address,
   allowCommit,
+  approvalKey,
   db,
   edit,
   envId,
+  options,
+  origin,
   post,
   restartServer,
   root,
@@ -15,10 +18,13 @@ import {
   session,
   subscriptionId,
   tenantId,
+  zone,
   app,
+  type Cookies,
 } from "./publication-fixture.js";
 import {
   openDatabase,
+  publishScheduledCommits,
   refreshServiceTagCatalog,
   runArmDeployment,
   type ArmWrite,
@@ -175,3 +181,123 @@ it("commits through the split API login and deploys through the split worker log
   expect(job.rows).toEqual([{ status: "deployed", error: null }]);
   expect(sent.length).toBeGreaterThan(0);
 }, 60000);
+
+it.each(["API", "worker"] as const)(
+  "reports a schedule that a Rebase through the split %s login drops",
+  async (login) => {
+    const { apiDb, workerDb } = await composeRoles();
+    await restartServer("app", { db: apiDb });
+    await sql`update instance_commit_policy set sharing_enabled=true`.execute(
+      db,
+    );
+    const ownerId = randomUUID(),
+      schedulerId = randomUUID();
+    const owner = await session(ownerId),
+      scheduler = await session(schedulerId),
+      other = await session(randomUUID()),
+      reviewer = await session(randomUUID());
+    const call = async (
+      cookies: Cookies,
+      method: "GET" | "POST" | "PUT",
+      path: string,
+      payload?: object,
+    ) => {
+      const response = await app.inject({
+        method,
+        url: "/api/" + path,
+        cookies,
+        headers: { origin },
+        ...(payload && { payload }),
+      });
+      expect(response.statusCode, response.body).toBeLessThan(300);
+      return response;
+    };
+    const manage = async (cookies: Cookies, path: string, fields = {}) => {
+      const { token } = (await call(cookies, "GET", "change-sets")).json<{
+        token: string;
+      }>();
+      await call(cookies, "PUT", "change-sets/" + path, { token, ...fields });
+    };
+    const current = async (cookies: Cookies) =>
+      (await call(cookies, "GET", "change-sets/current/preview")).json<{
+        token: string;
+        schedule?: { id: string };
+      }>();
+    const schedule = async (
+      cookies: Cookies,
+      draft: Awaited<ReturnType<typeof edit>>,
+    ) =>
+      call(cookies, "POST", "versions/schedule", {
+        ...draft,
+        token: (await current(cookies)).token,
+        schedule: { at: new Date(Date.now() + 3600000).toISOString() },
+      });
+    const review = async (
+      author: Cookies,
+      { setId, revision, description }: Awaited<ReturnType<typeof edit>>,
+    ) => {
+      const path = "change-sets/" + setId;
+      await manage(author, setId + "/details", { description, ticket: "" });
+      await call(author, "POST", path + "/decision", {
+        revision,
+        decision: "submit",
+      });
+      await call(reviewer, "POST", path + "/decision", {
+        revision,
+        decision: "approve",
+        approvalKey: await approvalKey(reviewer, "/api/" + path, revision, app),
+      });
+    };
+
+    const draft = await edit(owner, "pending", "Pending", "create");
+    await review(owner, draft);
+    await manage(owner, draft.setId + "/co-editors/" + schedulerId);
+    await manage(scheduler, draft.setId + "/current");
+    await schedule(scheduler, draft);
+    expect((await current(owner)).schedule).toBeDefined();
+
+    // The other Commit changes the reviewed NSG content of the same Zone.
+    const remote = await edit(other, "remote", "Remote", "create", {
+      action: "allow",
+      destination: [zone.id],
+    });
+    await review(other, remote);
+    if (login === "API") {
+      const { token } = await current(other);
+      const published = await post(app, other, { ...remote, token });
+      expect(published.statusCode, published.body).toBe(201);
+    } else {
+      await schedule(other, remote);
+      await sql`update scheduled_commit set due_at=clock_timestamp() where set_id=${remote.setId}`.execute(
+        db,
+      );
+      await publishScheduledCommits(
+        workerDb,
+        { tenantId, paths: options.paths },
+        () => Promise.resolve(null),
+      );
+    }
+    const committed = await sql<{
+      set_id: string;
+    }>`select set_id from version_commit where set_id is not null`.execute(db);
+    expect(committed.rows).toEqual([{ set_id: remote.setId }]);
+
+    expect((await current(owner)).schedule).toBeUndefined();
+    for (const [cookies, expected] of [
+      [owner, [{ setId: draft.setId, reason: "approvalRequired" }]],
+      [scheduler, [{ setId: draft.setId, reason: "approvalRequired" }]],
+      [other, []],
+    ] as const)
+      expect(
+        (await call(cookies, "GET", "change-sets/schedule-notices")).json(),
+      ).toMatchObject(expected);
+    const audit =
+      await sql`select "actorId",reason,result from audit_entry where action='scheduledCommitFailed'`.execute(
+        db,
+      );
+    expect(audit.rows).toEqual([
+      { actorId: schedulerId, reason: "approvalRequired", result: "failed" },
+    ]);
+  },
+  60_000,
+);

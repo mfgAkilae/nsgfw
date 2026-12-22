@@ -1094,7 +1094,13 @@ export async function rebaseOpenSets(
         await rebaseCandidate(db, set, head, inventory),
       );
     await advanceDraft(db, set, version);
-    await invalidateRebasedApprovals(db, set.tenant_id, set.id, set.revision);
+    await invalidateRebasedApprovals(
+      db,
+      set.tenant_id,
+      set.id,
+      set.revision,
+      audit,
+    );
     const conflicts = await conflictsFor(db, set.id);
     const ruleIds = new Set([
       ...rules.map((r) => r.rule_id),
