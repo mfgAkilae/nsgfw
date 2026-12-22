@@ -8,6 +8,7 @@ import {
   deployedBaseline,
   environmentCatalog,
   pendingHandoverMarkers,
+  readableMember,
   type openDatabase,
 } from "@nsgfw/db";
 import { withCurrentMarker } from "./recovery-handover.js";
@@ -79,7 +80,7 @@ export async function recoveryDifferences(
       baseline: Parameters<typeof deployedBaseline>[0];
       value: Parameters<typeof deployedBaseline>[1];
     }>`select resource_id,arm_state baseline,value from deployed_state where environment_id=${e.id} and kind='nsg' and coalesce(value->>'managed','true')<>'false'
-      union all select resource_id,arm_state,null from deployed_member where environment_id=${e.id} and kind='asg'`.execute(
+      union all select resource_id,arm_state,null from deployed_member m where environment_id=${e.id} and kind='asg' and ${readableMember("m")}`.execute(
       db,
     );
     const {

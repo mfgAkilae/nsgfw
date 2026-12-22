@@ -2961,6 +2961,36 @@ it("leaves a scale-set interface that ARM mode once counted as Deployed out of t
   ).toEqual([]);
 }, 60000);
 
+it("keeps a Managed ASG of a subscription that left in the contract of a shared root module and deploys the others", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  const left = asgId("left").replace(subscriptionId, randomUUID());
+  const value = {
+    id: left,
+    environmentId: envId,
+    vnetId: left.replace(/applicationsecuritygroups.*/, "virtualnetworks/left"),
+    location: "eastus",
+  };
+  const state = {
+    kind: "asg",
+    location: "eastus",
+    tags: { "nsgfw-managed-by": randomUUID(), "nsgfw-version": "0" },
+  };
+  await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+    values(${envId},'asg',${left},${JSON.stringify(value)}::jsonb,${JSON.stringify(state)}::jsonb,clock_timestamp())`.execute(
+    db,
+  );
+  await publish(1, v1);
+  const contract = await run.step();
+  expect(Object.keys(contract.asgs)).toContain(left);
+  await run.deploy(1, 2);
+  const { rows } =
+    await sql`select from arm_resource_write where lower(resource_id)=${left}`.execute(
+      db,
+    );
+  expect(rows).toEqual([]);
+}, 60000);
+
 /** The committer of the Version confirms the reviewed Drift of the root. */
 async function confirmRoot(version: number, resourceIds: string[]) {
   const { root } = await driftRoot(await session(randomUUID()));

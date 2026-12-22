@@ -462,8 +462,11 @@ export function materializePreview(source: PreviewSource): DraftInput {
   const zones = replayZones(published.zones, source.zones);
   // The pins on both sides name the Environment that writes them now, so a
   // re-home shows no change of membership.
+  const deployedAsgs = source.members.flatMap((r) =>
+    r.kind === "asg" ? [r.value] : [],
+  );
   const pins = (addresses: typeof published.addresses) =>
-    currentPins(addresses, zones, source.subscriptions);
+    currentPins(addresses, zones, source.subscriptions, deployedAsgs);
   const { addresses } = pins(published.addresses);
   const baseline =
     addresses === published.addresses ? published : { ...published, addresses };

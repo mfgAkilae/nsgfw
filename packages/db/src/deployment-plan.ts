@@ -168,13 +168,16 @@ async function deploymentInputs(
       .where(sql<boolean>`value->>'kind'='managedAsg'`)
       .execute()
   ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
+  const membership = await deployedMembership(trx, tenant);
   const { addresses, released } = currentPins(
     pins,
     zones,
-    pins.length ? await subscriptionOwners(trx, tenant) : [],
+    pins.length || membership.asgs.length
+      ? await subscriptionOwners(trx, tenant)
+      : [],
+    membership.asgs,
   );
   const asgMembers = pinnedAsgMembers(stored.inventory, addresses);
-  const membership = await deployedMembership(trx, tenant);
   const adopted = new Map(
     membership.adopted.map((a) => [a.value.id.toLowerCase(), a.baseline]),
   );

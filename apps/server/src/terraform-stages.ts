@@ -39,6 +39,7 @@ import {
   memberBarrier,
   scaleSetNicRow,
   publicationLock,
+  readableMember,
   RecoveryWriteHeld,
   terraformAcceptedDrift,
   terraformContractPath,
@@ -92,14 +93,18 @@ interface MemberRow {
   resource_id: string;
   value: ManagedAsgState | MemberNic;
   arm_state: ArmTarget;
+  readable: boolean;
 }
 /** Managed ASGs and memberships the tool confirmed in the Environment (ADR
- * 0024). No root writes a scale-set interface. */
+ * 0024). No root writes a scale-set interface. The contract keeps those whose
+ * subscription left, because dropping them would destroy them, but nothing
+ * can compare them with Azure. */
 async function deployedMembers(db: Db, env: string) {
-  const { rows } = await sql<MemberRow>`select kind,resource_id,value,arm_state
-    from deployed_member where environment_id=${env} and not ${scaleSetNicRow(sql`resource_id`)} order by kind,resource_id`.execute(
-    db,
-  );
+  const { rows } =
+    await sql<MemberRow>`select kind,resource_id,value,arm_state,${readableMember("m")} readable
+    from deployed_member m where environment_id=${env} and not ${scaleSetNicRow(sql`resource_id`)} order by kind,resource_id`.execute(
+      db,
+    );
   return rows;
 }
 /** Membership the tool confirmed in the roots. Every apply of a root writes
@@ -114,6 +119,7 @@ export async function rootMembers(
   for (const row of await deployedMembers(db, env)) {
     const id = row.resource_id.toLowerCase();
     if (
+      row.readable &&
       roots.has(terraformRoot(settings.pathPattern, id.split("/")[2] ?? "")) &&
       (row.kind === "asg" || (row.value as MemberNic).asgs.length)
     )
@@ -848,6 +854,7 @@ export async function stageBaselines(
   // pre-check covers them too (ADR 0010).
   for (const row of await deployedMembers(db, env))
     if (
+      row.readable &&
       inRoot(row.resource_id) &&
       (row.kind === "asg" || (row.value as MemberNic).asgs.length)
     )

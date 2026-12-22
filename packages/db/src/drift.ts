@@ -49,6 +49,7 @@ import {
   type MemberDrift,
   type MemberFacts,
 } from "./member-drift.js";
+import { readableMember } from "./deployment-members.js";
 import { scaleSetNic } from "./scale-set.js";
 import { targetMembership } from "@nsgfw/engine";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
@@ -216,7 +217,7 @@ async function watchList(
         and (status in ('inflight','uncertain') or (status='pending' and id like 'overwrite/%') or retry_started_at>=${since} or confirmed_at>=${since})
       group by lower(resource_id)
     ), rows as (
-      select lower(m.resource_id) id,m.kind,${memberCheckpoint} baseline,m.value member from deployed_member m where m.environment_id=${env}
+      select lower(m.resource_id) id,m.kind,${memberCheckpoint} baseline,m.value member from deployed_member m where m.environment_id=${env} and ${readableMember("m")}
       union all select d.resource_id,d.kind,${nicCheckpoint(sql`d.environment_id`, sql`null::jsonb`, sql`d.member->>'vnetId'`)},d.member from resource_drift d
         where d.environment_id=${env} and d.kind='nic' and not exists(select from deployed_member m
           where m.environment_id=d.environment_id and m.kind='nic' and lower(m.resource_id)=d.resource_id)

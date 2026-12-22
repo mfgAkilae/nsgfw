@@ -3105,9 +3105,7 @@ it.each(["forget", "rehome"] as const)(
         db,
       );
     await db.transaction().execute((trx) => releaseLeftMembers(trx));
-    expect(await memberRows()).toEqual(
-      destination ? membersOf(destination) : [],
-    );
+    expect(await memberRows()).toEqual(membersOf(destination ?? envId));
   },
   60000,
 );
@@ -3354,43 +3352,173 @@ async function removeZones() {
   );
 }
 
-it("releases Managed ASGs and memberships in a VNet without an active Zone once their subscription left, in any verified read", async () => {
-  const { drift } = await leftMembers();
+/** A Version that keeps the Objects while the VNet has no active Zone. */
+const withoutZones = (addresses: AddressObject[]): TranslationSnapshot => ({
+  ...v1,
+  base: { ...v1.base, zones: [], addresses },
+  nsgs: [],
+});
+async function memberWrites(after: number) {
+  return (
+    await sql<{ kind: string; id: string }>`select kind,lower(resource_id) id
+      from arm_resource_write where version>${after} and kind in ('createAsg','deleteAsg','updateNic') order by position`.execute(
+      db,
+    )
+  ).rows;
+}
+
+it("keeps the Managed ASGs of a VNet without an active Zone after their subscription left, out of the way of the old Environment and ready for a return", async () => {
+  const { fake, jobs, drift, sent } = await leftMembers();
   await removeZones();
-  const kept = async () => {
-    expect(await memberRows()).toEqual(membersOf(envId));
-    expect(await drifts()).toHaveLength(1);
-  };
-  // An incomplete read and an unreadable Environment prove nothing.
-  await readInventory(false);
-  await kept();
+  // An unreadable Environment and an open write prove nothing.
   await sql`update environment set inventory='unreadable' where id=${envId}`.execute(
     db,
   );
   await readInventory();
   await db.transaction().execute((trx) => releaseLeftMembers(trx));
-  await kept();
+  expect(await drifts()).toHaveLength(1);
   await sql`update environment set inventory='verified' where id=${envId}`.execute(
     db,
   );
-  // A membership write that Azure can still take holds its VNet.
   await sql`update arm_resource_write set status='uncertain' where environment_id=${envId} and version=1 and lower(resource_id)=${nicId("vm-web1")}`.execute(
     db,
   );
   await readInventory();
-  await kept();
+  expect(await drifts()).toHaveLength(1);
   await sql`update arm_resource_write set status='confirmed' where environment_id=${envId} and status='uncertain'`.execute(
     db,
   );
-  expect(await reconcile(drift, envId)).toEqual([
-    { unavailable: true, reconciled: false },
-  ]);
+  // Nobody can resolve this Drift, but the checkpoints stay.
+  await readInventory(false);
+  expect(await drifts()).toHaveLength(1);
   await readInventory();
-  expect(await memberRows()).toEqual([]);
   expect(await drifts()).toEqual([]);
+  expect(await memberRows()).toEqual(membersOf(envId));
   expect(await reconcile(drift, envId)).toEqual([
     { unavailable: false, reconciled: true },
   ]);
+
+  await sql`update instance_recovery set since=now()`.execute(db);
+  expect(
+    await recoveryDifferences(
+      db,
+      tenantId,
+      [{ scope: "instance", role: "admin" }],
+      () => Promise.resolve([]),
+    ),
+  ).toEqual([]);
+  await sql`update instance_recovery set since=null`.execute(db);
+
+  // Neither the plan nor the final readback touches them, with their pins
+  // and without.
+  sent.length = 0;
+  await publish(2, withoutZones(v1.base.addresses));
+  await deploy(jobs, 2, "deployed");
+  await publish(3, withoutZones([]));
+  await deploy(jobs, 3, "deployed");
+  expect(await memberWrites(1)).toEqual([]);
+  expect(sent).toEqual([]);
+
+  // Back in the Environment, the tool writes them against its checkpoints.
+  await sql`insert into environment_member(environment_id,resource) values(${envId},${"/subscriptions/" + subscriptionId})`.execute(
+    db,
+  );
+  nic(fake, "vm-web2").set(asgId("batch"));
+  await publish(4, withoutZones([object("admins", ["vm-web1"])]));
+  await deploy(jobs, 4, "deployed");
+  expect(await memberWrites(1)).toEqual([
+    { kind: "updateNic", id: nicId("vm-web2") },
+    { kind: "deleteAsg", id: asgId("batch") },
+  ]);
+}, 60000);
+
+it("moves the Managed ASGs of a VNet without an active Zone to the Environment that now holds the subscription", async () => {
+  const destination = randomUUID();
+  const { fake, jobs, sent } = await leftMembers(destination);
+  const nsgs = await db.selectFrom("deployed_state").selectAll().execute();
+  await removeZones();
+  const mode = (value: "ARM" | "Terraform") =>
+    sql`update environment set deployment_mode=${value},terraform_settings=${
+      value === "ARM"
+        ? null
+        : JSON.stringify({
+            owner: "test",
+            name: "terraform",
+            baseBranch: "main",
+            pathPattern: ".",
+            autoMerge: false,
+            contractVersion: 1,
+            applyTimeoutMinutes: 120,
+          })
+    }::jsonb where id=${destination}`.execute(db);
+  // Another Deployment mode cannot take them over without a Zone.
+  await mode("Terraform");
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(envId));
+  await mode("ARM");
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(destination));
+  nic(fake, "vm-web2").set(asgId("batch"));
+
+  sent.length = 0;
+  const deployThere = async (number: number) => {
+    await sql`insert into arm_deployment(environment_id,version) values(${destination},${number}) on conflict do nothing`.execute(
+      db,
+    );
+    await expect
+      .poll(
+        async () => {
+          await jobs.deploy(tenantId, destination);
+          return (
+            await sql`select status,error from arm_deployment where environment_id=${destination} and version=${number}`.execute(
+              db,
+            )
+          ).rows;
+        },
+        { timeout: 25000, interval: 100 },
+      )
+      .toEqual([{ status: "deployed", error: null }]);
+  };
+  // The pins still name the old Environment. The tool writes a changed
+  // Object in the new one, with a Zone of the VNet and without.
+  const addresses = [
+    object("admins", ["vm-web1", "vm-web2"]),
+    object("batch", ["vm-web2"]),
+  ];
+  await publish(2, withoutZones(addresses));
+  await deployThere(2);
+  expect(await memberWrites(1)).toEqual([
+    { kind: "updateNic", id: nicId("vm-web2") },
+  ]);
+  for (const n of nsgs)
+    await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
+      values(${destination},${n.kind},${n.resource_id},${JSON.stringify(n.value)}::jsonb,${n.arm_state && JSON.stringify(n.arm_state)}::jsonb)`.execute(
+      db,
+    );
+  await publish(3, {
+    ...v1,
+    base: {
+      ...v1.base,
+      zones: [zone, data].map((z) => ({ ...z, environmentId: destination })),
+      addresses,
+    },
+  });
+  await deployThere(3);
+  expect(await memberWrites(2)).toEqual([]);
+}, 60000);
+
+it("releases only the Managed ASGs of the VNet whose last flagged Zone someone forgot", async () => {
+  await leftMembers();
+  const other = zone.vnetId.toLowerCase() + "-other";
+  await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state)
+    values(${envId},'asg',${asgId("other")},${JSON.stringify({ id: asgId("other"), environmentId: envId, vnetId: other, location: "eastus" })}::jsonb,
+      ${JSON.stringify({ kind: "asg", location: "eastus", tags: {} })}::jsonb)`.execute(
+    db,
+  );
+  await resolveFlags(2, [zone, data], []);
+  expect(
+    (await sql`select resource_id id from deployed_member`.execute(db)).rows,
+  ).toEqual([{ id: asgId("other") }]);
 }, 60000);
 
 it("keeps the Managed ASGs of a VNet while one of its Zones is flagged, in the old Environment or in the one it moved to", async () => {
