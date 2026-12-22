@@ -34,6 +34,11 @@ for (const de of [false, true])
         .click();
       await dialog.getByLabel("Name", { exact: true }).fill("DNS");
       const source = dialog.getByLabel("Source", { exact: true });
+      // Enter in the Object search must not add the unfinished Rule.
+      const objectSearch = dialog.getByRole("searchbox").first();
+      await objectSearch.fill("Resolver");
+      await objectSearch.press("Enter");
+      await objectSearch.fill("");
       await source.selectOption({ label: "Resolver" });
       await dialog.getByRole("button", { name: "Resolver" }).click();
       const objectPanel = page.getByRole("dialog", {
@@ -218,6 +223,8 @@ test("Object editor switches automatic adoption of ASG member changes", async ({
   await dialog
     .getByRole("combobox", { name: "Object type" })
     .selectOption("managedAsg");
+  // Enter in the workload search must not save the unfinished Object.
+  await dialog.getByRole("searchbox").press("Enter");
   const toggle = dialog.getByRole("checkbox", {
     name: "Adopt member changes automatically",
   });

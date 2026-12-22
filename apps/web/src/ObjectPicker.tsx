@@ -41,6 +41,10 @@ export function ObjectPicker({
         onChange={(e) => {
           setSearch(e.target.value);
         }}
+        onKeyDown={(e) => {
+          // Enter would submit the form around the search.
+          if (e.key === "Enter") e.preventDefault();
+        }}
       />
       <select
         {...control}

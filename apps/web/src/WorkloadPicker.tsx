@@ -80,6 +80,10 @@ export function WorkloadPicker({
           onChange={(e) => {
             setQuery(e.target.value);
           }}
+          onKeyDown={(e) => {
+            // Enter would submit the form around the search.
+            if (e.key === "Enter") e.preventDefault();
+          }}
         />
       </label>
       {state === "error" && <p role="alert">{t("editFailure")}</p>}
