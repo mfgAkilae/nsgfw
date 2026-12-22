@@ -13,8 +13,9 @@ second stage grants the Tool identity its Azure roles in each Environment.
   [5. Entra](#5-finish-the-entra-setup) ·
   [6. Environment access](#6-grant-azure-access-per-environment) ·
   [7. Check](#7-check-ingress-sign-in-and-health)
-- Operate: [Upgrade](#upgrade) · [Recover the database](#recover-the-database) ·
-  [Size](#size)
+- Operate: [Upgrade](#upgrade) ·
+  [Go back](#go-back-to-the-previous-release) · [GitHub App](#github-app) ·
+  [Recover the database](#recover-the-database) · [Size](#size)
 - [Troubleshooting](#troubleshooting)
 
 ## What the installer creates
@@ -261,6 +262,7 @@ set of valid values.
 | `shared_role_definition_ids`       | no                               | `{"Reader":"…","Writer":"…","ASG Writer":"…","Flow Reader":"…"}` | Reuse the four roles of another installation instead of defining them. Use that installation's `role_definition_ids` output. Exactly one state owns the definitions. |
 | `grant_graph_permissions`          | no, `false`                      | `true`                                                           | Grant the Graph application permissions during apply. Needs a privileged directory role for the runner.                                                              |
 | `alert_mail`                       | no                               | `{"sender":"nsgfw@example.com","smtp_host":"relay.example.com"}` | Sender mailbox and optional SMTP relay (`smtp_port` defaults to 587). `smtp_password_secret` names a Key Vault secret.                                               |
+| `github_app`                       | no                               | `{"app_id":"…","key_secret_uri":"https://…"}`                    | GitHub App for Terraform Environments on GitHub. See [GitHub App](#github-app).                                                                                      |
 | `preview_tuning`                   | no, `{}`                         | `{"rule_write_limit":4}`                                         | Preview debounce, Rule write admission and database pool size per replica. See [Size](#size).                                                                        |
 | `restore`, `previous_restores`     | no                               | see [Recover the database](#recover-the-database)                | Point-in-time recovery into a new server.                                                                                                                            |
 
@@ -465,10 +467,67 @@ describes the three network perspectives and the reports it requires.
 
    Check in the plan that the Container App and migration job move to the exact
    digest in `$release/infra/installation/release.auto.tfvars.json` before you
-   type `yes`. Terraform runs a new migration execution and the serving grants
-   before it deploys the new revision.
+   type `yes`. The plan must not change `zone` of a PostgreSQL server or
+   `identifier_uris` of the Entra application. Azure and a separate resource
+   set them, and the module leaves them alone. Terraform runs a new migration
+   execution and the serving grants before it deploys the new revision.
 
 5. Repeat the checks from [step 7](#7-check-ingress-sign-in-and-health).
+
+### Go back to the previous release
+
+The older image starts on the database of the newer release: its migration job
+adds nothing and succeeds. Read the
+[steps and limits](../../docs/runbooks/backup-recovery-exit.md#go-back-to-the-previous-release)
+first. They say which older archives can do this, and when an older worker
+serves no Deployment.
+
+1. Use the `release-<sha>` directory of the older archive with your
+   `backend.tf` files in place, so that it works on the same Terraform state.
+2. Run the installer of that directory with the same inputs, as in the
+   [Upgrade](#upgrade). Terraform warns about inputs that the older release
+   does not know and ignores them.
+3. In the plan, the Container App and the migration job must move to the older
+   digest. Do not apply a plan that deletes the PostgreSQL server, the Key
+   Vault or the Entra application.
+4. Repeat the checks from [step 7](#7-check-ingress-sign-in-and-health).
+
+If the migration job fails, Terraform stops before it changes the Container
+App, and the newer revision keeps running. The migration job then points to
+the older image, so run the newer installer again.
+
+### GitHub App
+
+Terraform Environments on GitHub need the App ID and the private key of one
+[GitHub App](../../docs/operations-reference.md#terraform-environments-on-github).
+Azure DevOps needs neither.
+
+1. Store the App's private key (PEM) as a secret in the Key Vault `<name>`. The
+   vault has no public access, so do this from a host on the VNet, with a role
+   that may write secrets, such as _Key Vault Secrets Officer_:
+
+   ```bash
+   az keyvault secret set --vault-name <instance-name> --name github-app-key --file <private-key>.pem
+   ```
+
+   The Tool identity can already read it. For a secret in another vault, give
+   the Tool identity _Key Vault Secrets User_ there and make sure the Container
+   Apps subnet reaches that vault.
+
+2. Add the input to `instance.tfvars.json`:
+
+   ```json
+   {
+     "github_app": {
+       "app_id": "<app-id>",
+       "key_secret_uri": "https://<instance-name>.vault.azure.net/secrets/github-app-key"
+     }
+   }
+   ```
+
+3. Run the [installer](#4-run-the-installer) again. It deploys a revision with
+   `NSGFW_GITHUB_APP_ID` and `NSGFW_GITHUB_APP_KEY_SECRET`. Do not set the two
+   on the Container App by hand: the next run removes them.
 
 ### Recover the database
 
@@ -620,9 +679,11 @@ still above the 2 s target. Raising the admission had no measurable effect.
 | `Supply specific IPv4 CIDRs for public ingress.`                                            | `public_ingress_cidrs` contains `/0` or an invalid CIDR.                                                                 | List specific IPv4 CIDRs, or `[]` for private ingress.                                                                             |
 | `Use a management group or subscription resource ID.`                                       | Wrong `role_definition_scope` format.                                                                                    | `/providers/Microsoft.Management/managementGroups/<id>` or `/subscriptions/<id>`.                                                  |
 | `Supply the four distinct ARM role definition IDs from the owning installation.`            | `shared_role_definition_ids` is incomplete or repeats an ID.                                                             | Copy the owner's `role_definition_ids` output unchanged.                                                                           |
+| `Set the App ID and the HTTPS Key Vault secret URI of the private key together.`            | A `github_app` value is empty, or the URI is no Key Vault secret URI.                                                    | See [GitHub App](#github-app).                                                                                                     |
 | `Use a debounce of 0 to 2000 ms, …`                                                         | A `preview_tuning` value is out of range, or the pool keeps fewer than 4 spare connections.                              | See [Size](#size).                                                                                                                 |
 | `psql` fails during `terraform_data.db_logins`                                              | The host cannot resolve the private DNS name or reach TCP 5432, or you are not `database_admin`.                         | Run from a host on the VNet. Sign in to `az` as the database administrator or a member of that group.                              |
-| `Migration execution … ended with status …`                                                 | The migration job failed.                                                                                                | `az containerapp job execution list -n <instance-name>-migrate -g <resource-group> -o table`, then read its logs in Log Analytics. |
+| Error that `zone` can only be changed when exchanged with the standby zone                  | An archive that does not ignore the zone Azure assigned tries to clear it.                                               | Run the installer of a newer archive.                                                                                              |
+| `Migration execution … ended with status …`                                                 | The migration job failed. Its log names the migration and the cause.                                                     | `az containerapp job execution list -n <instance-name>-migrate -g <resource-group> -o table`, then read its logs in Log Analytics. |
 | `Timed out waiting for migration execution …`                                               | The execution ran longer than 10 minutes.                                                                                | Check the execution as above, then run the installer again.                                                                        |
 | `Use a unique Environment filename ending in .tfvars.json`                                  | The Environment filename has other characters or is `default.tfvars.json`.                                               | Rename it, for example `production.tfvars.json`.                                                                                   |
 | `Write scopes must be the Environment scope or a subscription or resource group within it.` | A `writer_scopes` or `asg_writer_scopes` entry lies outside `environment_scopes`.                                        | Narrow the scope.                                                                                                                  |

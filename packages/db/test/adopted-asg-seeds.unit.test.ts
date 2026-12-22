@@ -4,6 +4,7 @@ import {
   adoptedAsgSeeds,
   adoptsInPlace,
   confirmedMembership,
+  currentPins,
   withAdoptedSeeds,
   type HeldMemberRow,
 } from "../src/deployment-members.js";
@@ -265,4 +266,51 @@ it("seeds nothing outside ARM Environments", () => {
   expect(
     adoptedAsgSeeds(addresses, inventory, catalog(), held, new Set()),
   ).toEqual([]);
+});
+
+it("releases a Deployed ASG of a subscription that left until its new Environment holds or pins it", () => {
+  const asg = {
+    id: legacy,
+    environmentId: env,
+    vnetId: vnet,
+    location: "eastus",
+  };
+  const pins = (
+    owner: string | undefined,
+    pinned: string[],
+    deployed: string = env,
+  ) => {
+    const { addresses: current, released } = currentPins(
+      [
+        {
+          kind: "managedAsg",
+          id: "legacy-hosts",
+          name: "Legacy",
+          workloads: pinned.map((environmentId) => ({
+            ...workload("app-1"),
+            environmentId,
+          })),
+        },
+      ],
+      [],
+      owner ? [{ id: "s", environmentId: owner }] : [],
+      [{ ...asg, environmentId: deployed }],
+    );
+    return {
+      pins: current.flatMap((o) =>
+        o.kind === "managedAsg" ? o.workloads.map((w) => w.environmentId) : [],
+      ),
+      released: [...released],
+    };
+  };
+  expect(pins(env, [env])).toEqual({ pins: [env], released: [] });
+  expect(pins(undefined, [env])).toEqual({ pins: [env], released: [legacy] });
+  expect(pins(undefined, [])).toEqual({ pins: [], released: [legacy] });
+  // Another Environment holds the subscription, but not the row yet.
+  expect(pins("new", [env])).toEqual({ pins: [env], released: [legacy] });
+  expect(pins("new", [env, "new"])).toEqual({
+    pins: ["new", "new"],
+    released: [],
+  });
+  expect(pins("new", [env], "new")).toEqual({ pins: ["new"], released: [] });
 });

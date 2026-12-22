@@ -423,6 +423,111 @@ it("cancels auto-complete and closes a step someone pushed to, and fails one Azu
   expect((await view()).confirmedWrites).toBe(0);
 }, 60000);
 
+/** The worker creates a step's pull request, and the provider then fails one
+ * read, so the run rolls back without the receipt. Someone pushes to the
+ * branch before the next run. */
+async function unrecordedStep() {
+  const { devops, git } = await azureDevOpsEnvironment();
+  const deployment = await commitTerraformVersion();
+  const { get } = azureView((commit, path) => devops.file(commit, path));
+  devops.policies.push({
+    isEnabled: true,
+    isBlocking: true,
+    type: { id: reviewerPolicy },
+    settings: { minimumApproverCount: 1 },
+  });
+  devops.control.policiesSatisfied = false;
+  const worker = terraformGithubJobs(db, tenantId, git, { get });
+  const run = async () => {
+    await sql`update arm_environment_lease set expires_at=statement_timestamp() where environment_id=${envId}`.execute(
+      db,
+    );
+    await worker.deploy(tenantId, envId);
+  };
+  devops.control.fail = (request) =>
+    devops.pulls.size === 1 && request.method === "GET" ? 503 : undefined;
+  await expect(
+    (async () => {
+      for (let i = 0; i < 5; i++) await run();
+    })(),
+  ).rejects.toThrow("503");
+  devops.control.fail = () => undefined;
+  const pull = devops.pulls.get(1);
+  if (!pull) throw new Error("Missing step pull request");
+  const branch = pull.sourceRefName.slice("refs/heads/".length);
+  devops.pushAs(branch, "extra.tf", "# reviewer\n");
+  return { ...deployment, devops, run, pull, branch };
+}
+
+it("closes a step whose branch someone changed before nsgfw stored its pull request, and lets a Retry open a new one", async () => {
+  const { view, retry, devops, run, pull } = await unrecordedStep();
+  await run();
+  expect(pull.status).toBe("abandoned");
+  expect(await view()).toMatchObject({
+    status: "failed",
+    error: "Terraform pull request branch changed after publication.",
+    terraformPullRequests: [
+      { number: 1, status: "closed", foreignMerge: false },
+    ],
+  });
+  await retry();
+  for (let i = 0; i < 5 && devops.pulls.size < 2; i++) await run();
+  expect(devops.pulls.get(2)).toMatchObject({ status: "active" });
+  expect(await view()).toMatchObject({ status: "running" });
+}, 60000);
+
+it("fails a step that merged with someone's commit before nsgfw stored its pull request as a foreign merge", async () => {
+  const { view, devops, run, branch } = await unrecordedStep();
+  devops.control.policiesSatisfied = true;
+  devops.complete(1);
+  expect(devops.files("main")).toContain("extra.tf");
+  await run();
+  expect(await view()).toMatchObject({
+    status: "failed",
+    error: "Terraform pull request merged with an unexpected head.",
+    terraformPullRequests: [
+      { number: 1, status: "closed", foreignMerge: true },
+    ],
+  });
+  const { rows } = await sql<{
+    head: string;
+  }>`select pull->>'headSha' head from terraform_stage where environment_id=${envId}`.execute(
+    db,
+  );
+  expect(rows).toEqual([{ head: devops.head(branch) }]);
+}, 60000);
+
+it("fails a step whose branch holds someone's commit and no pull request", async () => {
+  const { view, retry, devops, run, pull } = await unrecordedStep();
+  // As if the worker had stopped between the branch and the pull request.
+  devops.pulls.delete(pull.pullRequestId);
+  await run();
+  expect(await view()).toMatchObject({
+    status: "failed",
+    error: "The deployment branch contains unexpected changes",
+    terraformPullRequests: [],
+  });
+  await retry();
+  for (let i = 0; i < 5 && !devops.pulls.size; i++) await run();
+  expect([...devops.pulls.values()]).toMatchObject([
+    { sourceRefName: "refs/heads/nsgfw/" + envId + "/v1/step-1" },
+  ]);
+}, 60000);
+
+it("lets a newer Version supersede a step whose branch someone changed before nsgfw stored its pull request", async () => {
+  const { devops, run, pull } = await unrecordedStep();
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const draft = await edit(owner, "newer", "Newer", "create");
+  expect((await post(app, owner, draft)).statusCode).toBe(201);
+  for (let i = 0; i < 6 && devops.pulls.size < 2; i++) await run();
+  expect(pull.status).toBe("abandoned");
+  expect(devops.pulls.get(2)).toMatchObject({
+    status: "active",
+    sourceRefName: "refs/heads/nsgfw/" + envId + "/v2/step-0",
+  });
+}, 60000);
+
 it("fails a step whose Azure DevOps merge commit changes files outside the step", async () => {
   const { devops, git } = await azureDevOpsEnvironment();
   const { view } = await commitTerraformVersion();

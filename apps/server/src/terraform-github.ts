@@ -5,6 +5,7 @@ import { sql } from "kysely";
 import { renderDataContracts } from "@nsgfw/contract";
 import {
   azureDevOps,
+  ForeignBranch,
   githubApp,
   gitProviders,
   repositoryProvider,
@@ -19,13 +20,15 @@ import {
   prepareDeployment,
   publicationLock,
   RecoveryWriteHeld,
+  terraformContractHash,
+  terraformContractPath,
   withDeploymentLease,
   withRecoveryWrite,
   type openDatabase,
   type TerraformBootstrapState,
   type TerraformBootstrapReceipt,
 } from "@nsgfw/db";
-import { terraformStep } from "./terraform-stages.js";
+import { confirmLateStages, terraformStep } from "./terraform-stages.js";
 import { withdrawAutoMerge, withdrawalsDue } from "./terraform-recovery.js";
 import {
   TerraformMembershipChanged,
@@ -201,7 +204,7 @@ export function terraformGithubJobs(
               !git.providers.includes(repositoryProvider(settings)))
           )
             return;
-          const runStep = async (deadlineOnly = false) => {
+          const guarded = async <T>(run: (trx: Db) => Promise<T>) => {
             try {
               return await withRecoveryWrite(
                 conn,
@@ -209,15 +212,7 @@ export function terraformGithubJobs(
                 async (_resource, trx) => {
                   await publicationLock.execute(trx);
                   await guard(trx);
-                  return terraformStep(
-                    trx,
-                    tenant,
-                    id,
-                    settings,
-                    git,
-                    arm,
-                    deadlineOnly,
-                  );
+                  return run(trx);
                 },
                 id,
               );
@@ -225,6 +220,10 @@ export function terraformGithubJobs(
               if (!(error instanceof RecoveryWriteHeld)) throw error;
             }
           };
+          const runStep = (deadlineOnly = false) =>
+            guarded((trx) =>
+              terraformStep(trx, tenant, id, settings, git, arm, deadlineOnly),
+            );
           const current = await conn
             .selectFrom("environment")
             .select(["terraform_bootstrap_state", "terraform_bootstrap_pr"])
@@ -271,7 +270,12 @@ export function terraformGithubJobs(
               !active?.active &&
               (await recoveryStatus(conn)).mode === "normal" &&
               (await terraformPlanNeeded(conn, id))
-            )
+            ) {
+              // The plan and the step's files both start from the Deployed
+              // state, so a late apply has to be in it first.
+              await guarded((trx) =>
+                confirmLateStages(trx, tenant, id, settings, arm),
+              );
               await prepareDeployment(
                 conn,
                 tenant,
@@ -279,6 +283,7 @@ export function terraformGithubJobs(
                 guard,
                 new Date(0).toISOString(),
               );
+            }
             await runStep();
             return;
           }
@@ -339,6 +344,70 @@ async function retireLegacyBootstrap(
   }
 }
 
+const hclPath = (root: string) => (root === "." ? "" : root + "/") + "nsgfw.tf";
+
+/** Whether a Data contract surely holds no NSG, association, ASG or
+ * membership. One that does not parse can still hold them. */
+function emptyContract(bytes: string) {
+  const holds = (value: unknown): boolean =>
+    typeof value !== "object" ||
+    value === null ||
+    Object.values(value).some(holds);
+  try {
+    const data: unknown = JSON.parse(bytes);
+    return (
+      typeof data === "object" &&
+      data !== null &&
+      !Array.isArray(data) &&
+      !Object.values(data).some(
+        (value) => typeof value === "object" && value !== null && holds(value),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The nsgfw files that a merged bootstrap lacks, or its empty Data contract
+ * with other bytes and still empty. The operator may replace the default HCL
+ * and add files to the root. An empty Data contract must never replace one
+ * that holds resources, because the apply would destroy them. So a contract
+ * that was there before the bootstrap, or that got its resources on the
+ * branch, stays, and the Drift poll reports it as a hand edit. */
+async function missingBootstrapFiles(
+  git: Pick<RepositoryWriter, "readFile">,
+  intent: NonNullable<TerraformBootstrapState["intent"]>,
+  // Empty when someone changed the branch before nsgfw stored its commit.
+  bootstrapSha: string,
+  mergeSha: string | undefined,
+) {
+  const missing: string[] = [];
+  const roots = new Set(
+    intent.subscriptions.map((sub) => terraformRoot(intent.pathPattern, sub)),
+  );
+  for (const root of roots) {
+    const read = async (path: string, sha: string | undefined) =>
+      sha ? git.readFile(intent.repository, path, sha) : null;
+    if ((await read(hclPath(root), mergeSha)) === null)
+      missing.push(hclPath(root));
+    const contract = terraformContractPath(root);
+    const written = intent.files[contract];
+    if (written === undefined) continue;
+    // The base branch can change between the intent and the commit.
+    const committed = await read(contract, bootstrapSha);
+    const expected =
+      committed === null
+        ? intent.contracts?.[contract]
+        : terraformContractHash(committed);
+    if (expected !== undefined && expected !== terraformContractHash(written))
+      continue;
+    const merged = await read(contract, mergeSha);
+    if (merged === null || (merged !== written && emptyContract(merged)))
+      missing.push(contract);
+  }
+  return missing.sort();
+}
+
 async function bootstrap(
   conn: Db,
   tenant: string,
@@ -375,14 +444,8 @@ async function bootstrap(
           .selectFrom("nsgfw_instance")
           .select("id")
           .executeTakeFirstOrThrow();
-        const files = {
-          ...Object.fromEntries(
-            roots.map((root) => [
-              root === "." ? "nsgfw.tf" : root + "/nsgfw.tf",
-              hcl,
-            ]),
-          ),
-          ...renderDataContracts({
+        const rendered = Object.entries(
+          renderDataContracts({
             instanceId: instance.id,
             engineVersion: "bootstrap",
             revision: "bootstrap",
@@ -394,15 +457,42 @@ async function bootstrap(
               asgMemberships: [],
             })),
           }),
-        };
+        );
+        const files = new Map([
+          ...roots.map((root) => [hclPath(root), hcl] as const),
+          ...rendered,
+        ]);
         const repository = terraformRepository(settings);
+        // A bootstrap adds only files that the base branch lacks. After a
+        // rejected one it also replaces the Data contracts that one left
+        // changed, but only empty ones.
+        const { rejected } = state;
+        const contracts: Record<string, string> = {};
+        const replaces: Record<string, string> = {};
+        for (const [path, written] of rendered) {
+          const prior = await git.readFile(repository, path);
+          const replaced =
+            prior !== null &&
+            rejected?.files.includes(path) === true &&
+            emptyContract(prior);
+          if (replaced) replaces[path] = prior;
+          contracts[path] = terraformContractHash(
+            prior === null || replaced ? written : prior,
+          );
+        }
         const branch = [
           "nsgfw",
           id,
           "bootstrap",
           createHash("sha256")
             .update(
-              JSON.stringify([repository, subscriptions, settings.pathPattern]),
+              JSON.stringify([
+                repository,
+                subscriptions,
+                settings.pathPattern,
+                // The rejected pull request still owns its branch name.
+                ...(rejected ? [rejected.number] : []),
+              ]),
             )
             .digest("hex")
             .slice(0, 16),
@@ -414,7 +504,9 @@ async function bootstrap(
             subscriptions,
             pathPattern: settings.pathPattern,
             branch,
-            files,
+            files: Object.fromEntries(files),
+            contracts,
+            ...(Object.keys(replaces).length && { replaces }),
           },
         };
         await trx
@@ -447,14 +539,26 @@ async function bootstrap(
           (sub) => !membership.subscriptions.includes(sub),
         ) ?? false;
       const hadReceipt = Boolean(pull);
+      let missing: string[] = [];
       if (!pull && intent)
-        pull = await git.publish(repository, {
-          branch: intent.branch,
-          title: "Bootstrap nsgfw Terraform",
-          files: new Map(Object.entries(intent.files)),
-          addOnly: true,
-          recoverOnly: departed,
-        });
+        pull = await git
+          .publish(repository, {
+            branch: intent.branch,
+            title: "Bootstrap nsgfw Terraform",
+            files: new Map(Object.entries(intent.files)),
+            addOnly: true,
+            ...(intent.replaces && {
+              replaces: new Map(Object.entries(intent.replaces)),
+            }),
+            recoverOnly: departed,
+          })
+          .catch((error: unknown) => {
+            // Without a head of nsgfw nothing merges the pull request by itself,
+            // and a merge has to hold the files of nsgfw.
+            if (error instanceof ForeignBranch && error.pull)
+              return { ...error.pull, headSha: "" };
+            throw error;
+          });
       if (pull) {
         let observed = await git.pullRequest(repository, pull.number);
         if (observed.state === "open" && departed) {
@@ -468,13 +572,39 @@ async function bootstrap(
         ) {
           await git.mergeWhenAllowed(repository, observed.number, pull.headSha);
         }
-        if (observed.state === "merged" && observed.headSha !== pull.headSha)
-          throw new Error(
-            "Bootstrap pull request merged with an unexpected head",
+        // Someone else's commits are welcome in the bootstrap, for example the
+        // backend, as long as the merge holds the files of nsgfw.
+        if (
+          intent &&
+          !departed &&
+          observed.state === "merged" &&
+          observed.headSha !== pull.headSha
+        )
+          missing = await missingBootstrapFiles(
+            git,
+            intent,
+            pull.headSha,
+            observed.mergeSha,
           );
         pull = { ...observed, headSha: pull.headSha };
       }
-      if (
+      if (pull && intent && missing.length)
+        // The next bootstrap covers only the roots that lack a file.
+        state = {
+          completed: [
+            ...new Set([
+              ...state.completed,
+              ...intent.subscriptions.filter((sub) => {
+                const root = terraformRoot(intent.pathPattern, sub);
+                return ![hclPath(root), terraformContractPath(root)].some(
+                  (path) => missing.includes(path),
+                );
+              }),
+            ]),
+          ].sort(),
+          rejected: { number: pull.number, url: pull.url, files: missing },
+        };
+      else if (
         intent &&
         (!pull ||
           pull.state === "merged" ||

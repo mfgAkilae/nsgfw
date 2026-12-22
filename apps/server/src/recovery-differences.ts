@@ -7,8 +7,11 @@ import {
   driftReport,
   deployedBaseline,
   environmentCatalog,
+  pendingHandoverMarkers,
+  readableMember,
   type openDatabase,
 } from "@nsgfw/db";
+import { withCurrentMarker } from "./recovery-handover.js";
 import { sql } from "kysely";
 import type { ArmBaseline } from "@nsgfw/model/environments";
 
@@ -67,6 +70,7 @@ export async function recoveryDifferences(
   const components = new Set(
     ruleIds.map((r) => r.id.replace(/[A-Z_]/g, (c) => "_" + c.toLowerCase())),
   );
+  const markers = await pendingHandoverMarkers(db, tenant);
   const differences: RecoveryDifference[] = [];
   for (const { environment: e } of environments) {
     if (e.check.inventory !== "verified")
@@ -76,7 +80,7 @@ export async function recoveryDifferences(
       baseline: Parameters<typeof deployedBaseline>[0];
       value: Parameters<typeof deployedBaseline>[1];
     }>`select resource_id,arm_state baseline,value from deployed_state where environment_id=${e.id} and kind='nsg' and coalesce(value->>'managed','true')<>'false'
-      union all select resource_id,arm_state,null from deployed_member where environment_id=${e.id} and kind='asg'`.execute(
+      union all select resource_id,arm_state,null from deployed_member m where environment_id=${e.id} and kind='asg' and ${readableMember("m")}`.execute(
       db,
     );
     const {
@@ -98,7 +102,7 @@ export async function recoveryDifferences(
     const live = new Map(
       (await observe(e.subscriptionIds)).map((row) => [
         String(row.id).toLowerCase(),
-        row,
+        withCurrentMarker(markers, String(row.id), row),
       ]),
     );
     const { rows: decisions } = await sql<{

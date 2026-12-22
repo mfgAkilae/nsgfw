@@ -285,6 +285,14 @@ export const environmentView = environmentFields.extend({
       url: z.url(),
       headSha: z.string(),
       state: z.string(),
+      /** An earlier bootstrap merged without these files. */
+      rejected: z
+        .object({
+          number: z.int(),
+          url: z.url(),
+          files: z.array(z.string()),
+        })
+        .optional(),
     })
     .optional(),
   repositoryAllowsAutoMerge: z.boolean().optional(),

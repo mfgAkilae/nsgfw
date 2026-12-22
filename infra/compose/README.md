@@ -342,6 +342,29 @@ does not change the PostgreSQL login.
 6. Check `docker compose ps -a` as in [step 5](#5-start-and-check). `migrate`
    and `grants` run again against the retained volume.
 
+### Go back to the previous release
+
+The older image starts on the database of the newer release: its `migrate`
+adds nothing and exits 0. Read the
+[steps and limits](../../docs/runbooks/backup-recovery-exit.md#go-back-to-the-previous-release)
+first. They say which older archives can do this, and when an older worker
+serves no Deployment.
+
+1. Back up the database.
+2. Run `docker compose down` in the current Compose directory. Without `-v`,
+   so that the `data` volume stays.
+3. Change into the Compose directory of the older archive. Its `.env` still
+   pins the older image. Carry over settings you changed since the Upgrade,
+   but not `NSGFW_IMAGE`. If you no longer have the directory, set it up from
+   the older archive as in steps 3 and 4 of the [Upgrade](#upgrade).
+4. Run `docker compose up -d --wait --wait-timeout 120` and check
+   `docker compose ps -a` as in [step 5](#5-start-and-check).
+5. `docker compose logs migrate` shows
+   `The database is newer than this image, no migration ran.`
+
+If `migrate` shows `Exited (1)`, run `docker compose down` there and start the
+newer archive again.
+
 ### Rotate the Tool certificate
 
 1. Create a new certificate and key:
@@ -383,6 +406,8 @@ Read a job's output with `docker compose logs migrate grants`.
 | `db` restarts and its log names `db.key`                                                                                                | PostgreSQL cannot read its key, or the key is readable by others.                                    | `chown -R 70:70 "$S/db-tls"` and `chmod 0600 "$S/db-tls/db.key"`.                                                                                          |
 | First start: `db` log shows `Database passwords must be lowercase hex.`                                                                 | A password file holds something other than lowercase hex.                                            | Recreate the files as in [step 2.1](#21-directories-and-database-passwords) and remove the volume of the failed first start with `docker compose down -v`. |
 | `migrate` or `grants` shows `Exited (1)`                                                                                                | See its log. Common causes: an unreadable password file, a wrong CA, a certificate without `DNS:db`. | Check the ACLs from [step 2.5](#25-ownership-and-acls) and the certificate from [step 2.2](#22-postgresql-certificate-authority-and-server-certificate).   |
+| `migrate` log: `Database migration … failed: …`                                                                                         | The message names the migration and the database's error. This run kept no migration.                | Fix the named cause and run `docker compose up -d --wait` again.                                                                                           |
+| `migrate` log: `… previously executed migration … is missing`                                                                           | A build that is no later release of this archive migrated the database.                              | Install the archive that last ran on this database, or a later one.                                                                                        |
 | `migrate`, `api` or `worker` log: `Database password must be lowercase hex.`                                                            | The container's password file is empty, unreadable or not hex.                                       | Check the file and its `u:1000:r` ACL.                                                                                                                     |
 | `api` or `worker` exits with `… must be a GUID.`, `PUBLIC_ORIGIN must be an HTTPS origin.` or `ACCESS_CONTACT is required for sign-in.` | Invalid value in `.env`.                                                                             | Correct the value as in [step 4](#4-fill-in-env).                                                                                                          |
 | `api` or `worker` exits with `NSGFW_TOOL_PATHS must contain a nonempty JSON array of Tool path flows.`                                  | Invalid JSON or quoting.                                                                             | Put the array on one line in single quotes.                                                                                                                |

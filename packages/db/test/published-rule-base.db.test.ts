@@ -105,6 +105,8 @@ it("rechecks version, current database visibility and transactional changes befo
       "055-terraform-member-imports",
       "056-preview-address-lists",
       "057-nsg-barriers",
+      "059-left-members",
+      "060-handover-markers",
     ]);
     const restricted = (version: number) =>
       db.transaction().execute(async (trx) => {

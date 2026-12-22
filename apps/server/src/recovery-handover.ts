@@ -1,6 +1,53 @@
 import { sql } from "kysely";
-import { auditTransaction, type openDatabase } from "@nsgfw/db";
+import {
+  auditTransaction,
+  pendingHandoverMarkers,
+  type HandoverMarkers,
+  type openDatabase,
+} from "@nsgfw/db";
 import type { deploymentArm } from "@nsgfw/azure";
+
+/** The resource with the current marker in place of a previous one that the
+ * next pull request replaces. Every other marker stays as Azure shows it. */
+export function withCurrentMarker<T extends { tags?: unknown }>(
+  markers: HandoverMarkers,
+  id: string,
+  resource: T,
+): T {
+  const marker = markers.get(id.toLowerCase());
+  if (!marker || !resource.tags || typeof resource.tags !== "object")
+    return resource;
+  return {
+    ...resource,
+    tags: Object.fromEntries(
+      Object.entries(resource.tags).map(([name, value]: [string, unknown]) => [
+        name,
+        name.toLowerCase() === "nsgfw-managed-by" &&
+        typeof value === "string" &&
+        marker.previous.includes(value)
+          ? marker.current
+          : value,
+      ]),
+    ),
+  };
+}
+
+/** The ARM reads of Drift and pre-checks: between the Handover of a Terraform
+ * Environment and the apply that writes the new Instance ID, the old marker
+ * is no Drift (ADR 0019). */
+export async function handoverReader<
+  T extends Pick<ReturnType<typeof deploymentArm>, "get">,
+>(db: ReturnType<typeof openDatabase>, tenant: string, arm: T): Promise<T> {
+  const markers = await pendingHandoverMarkers(db, tenant);
+  if (!markers.size) return arm;
+  return {
+    ...arm,
+    async get(id: string) {
+      const live = await arm.get(id);
+      return live && withCurrentMarker(markers, id, live);
+    },
+  };
+}
 
 export async function applyHandover(
   db: ReturnType<typeof openDatabase>,
@@ -10,6 +57,14 @@ export async function applyHandover(
   observe: (subscriptions: string[]) => Promise<Record<string, unknown>[]>,
   arm: Pick<ReturnType<typeof deploymentArm>, "handover">,
 ) {
+  // The approval already confirmed the Handover of a Terraform Environment.
+  const released =
+    await sql`select from recovery_handover h join environment e on e.id=h.environment_id
+    where e.id=${environmentId} and e.tenant_id=${tenant} and e.deployment_mode='Terraform'
+    and h.new_instance=${instanceId} and h.confirmed_at is not null`.execute(
+      db,
+    );
+  if (released.rows.length) return;
   await auditTransaction(db, async (trx, record) => {
     const {
       rows: [approval],

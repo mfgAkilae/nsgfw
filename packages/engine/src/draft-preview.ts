@@ -255,7 +255,12 @@ export interface DraftInput {
   writerScopes?: readonly string[];
   pendingMembers?: readonly ManagedAsgBoundaryMember[];
   /** Confirmed membership and the Environments that run member steps. */
-  memberSteps?: { environments: readonly string[]; deployed: MemberState };
+  memberSteps?: {
+    environments: readonly string[];
+    deployed: MemberState;
+    /** Managed ASGs whose subscription left their Environment. */
+    released?: readonly string[];
+  };
   /** Environments whose repository pipeline writes them (ADR 0010). */
   terraformEnvironments?: readonly string[];
   releaseZoneIds?: readonly string[];
@@ -578,6 +583,7 @@ function draftPreview(
         snapshot.inventory,
         new Set(input.memberSteps.environments),
         asgs,
+        new Set(input.memberSteps.released),
       );
     for (const m of members) if (!asgs.has(m.asg)) asgs.set(m.asg, []);
     if (

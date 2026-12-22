@@ -1400,6 +1400,7 @@ async function publishReviewedVersion(
       !isDeepStrictEqual(writerScopes, source.writerScopes) ||
       !isDeepStrictEqual(observed.resources, source.resources) ||
       !isDeepStrictEqual(observed.members, source.members) ||
+      !isDeepStrictEqual(observed.subscriptions, source.subscriptions) ||
       !isDeepStrictEqual(
         observed.memberEnvironments,
         source.memberEnvironments,

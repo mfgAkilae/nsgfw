@@ -23,6 +23,9 @@ export interface TerraformBootstrapReceipt {
 
 export interface TerraformBootstrapState {
   completed: string[];
+  /** The last bootstrap pull request, merged without these files of nsgfw or
+   * with another Data contract. */
+  rejected?: { number: number; url: string; files: string[] };
   intent?: {
     repository: Pick<
       TerraformSettings,
@@ -32,6 +35,13 @@ export interface TerraformBootstrapState {
     pathPattern: string;
     branch: string;
     files: Record<string, string>;
+    /** The empty Data contracts that a rejected bootstrap left, with their
+     * bytes. Only these are written over. */
+    replaces?: Record<string, string>;
+    /** Hash of each Data contract that the bootstrap commit holds: the
+     * written one, or one that the base branch already had. Absent in an
+     * intent of an earlier version. */
+    contracts?: Record<string, string>;
   };
 }
 
@@ -126,7 +136,12 @@ export async function environmentCatalog(
       deploymentMode: row.deployment_mode,
       asgPattern: row.asg_pattern,
       ...(row.terraform_bootstrap_pr && {
-        terraformBootstrap: row.terraform_bootstrap_pr,
+        terraformBootstrap: {
+          ...row.terraform_bootstrap_pr,
+          ...(row.terraform_bootstrap_state?.rejected && {
+            rejected: row.terraform_bootstrap_state.rejected,
+          }),
+        },
       }),
       ...(row.terraform_settings && { terraform: row.terraform_settings }),
       ...(row.repository_allows_auto_merge !== null && {

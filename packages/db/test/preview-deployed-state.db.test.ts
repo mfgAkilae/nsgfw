@@ -60,6 +60,9 @@ it.each(relations)(
         kind text not null, resource_id text not null, arm_state jsonb, value jsonb not null,
         primary key(environment_id,kind,resource_id)
       )`.execute(db);
+      await sql`create table environment_member (resource text primary key, environment_id text not null)`.execute(
+        db,
+      );
       await sql`create table network_observation (
       environment_id text primary key references environment(id), complete boolean not null, snapshot jsonb not null
     )`.execute(db);
@@ -173,7 +176,7 @@ it.each(relations)(
 
       await sql`create role ${role}`.execute(root);
       await sql`grant usage on schema ${sql.id(schema)} to ${role}`.execute(db);
-      await sql`grant select on environment,network_observation,${other} to ${role}`.execute(
+      await sql`grant select on environment,environment_member,network_observation,${other} to ${role}`.execute(
         db,
       );
       await sql`grant select (environment_id,kind,resource_id,arm_state,value) on ${table} to ${role}`.execute(

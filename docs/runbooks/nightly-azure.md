@@ -37,6 +37,10 @@ IDs. Once the roles exist the installations can be maintained independently. The
 revisions, environments and named job executions. Record the accepted
 installation outputs in the protected Environment.
 
+After each install, and after a restore, run `plan` a second time with the same
+inputs. It must show no change to the PostgreSQL servers or the Entra
+application. The mocked plans start from an empty state and cannot check this.
+
 | Protected setting | Private Instance | Filtered public Instance |
 | --- | --- | --- |
 | Resource group | `NSGFW_TEST_RESOURCE_GROUP` | `NSGFW_HOSTING_PUBLIC_RESOURCE_GROUP` |

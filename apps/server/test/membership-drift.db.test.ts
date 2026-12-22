@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
 import {
+  pendingHandoverMarkers,
   runDriftCheck,
   saveNetworkRead,
   sharedReadBudget,
+  verifyHandoverMarkers,
   type DriftReader,
 } from "@nsgfw/db";
 import {
@@ -41,6 +43,9 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { memberDriftBaseline } from "../../../packages/db/src/member-drift.js";
+import { up as transferMarkers } from "../../../packages/db/src/migrations/060-handover-markers.js";
+import { up as releaseLeftMembers } from "../../../packages/db/src/migrations/059-left-members.js";
+import { applyHandover } from "../src/recovery-handover.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { recoveryDifferences } from "../src/recovery-differences.js";
@@ -61,6 +66,8 @@ import {
   tenantId,
   zone,
 } from "./publication-fixture.js";
+
+import { copyInstance } from "./recovery-fixture.js";
 
 type HttpClient = NonNullable<Parameters<typeof azureRead>[2]>;
 const actor = { id: randomUUID(), name: "Membership Drift fixture" };
@@ -166,14 +173,18 @@ const v1 = version(
   ],
 );
 
-async function publish(number: number, snapshot: TranslationSnapshot) {
+async function publish(
+  number: number,
+  snapshot: TranslationSnapshot,
+  previous = number - 1,
+) {
   const setId = randomUUID();
   await db.transaction().execute(async (trx) => {
     await publicationLock.execute(trx);
     await sql`insert into user_preferences(tenant_id,object_id) values(${tenantId},${actor.id}) on conflict do nothing`.execute(
       trx,
     );
-    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${number - 1},1)`.execute(
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${previous},1)`.execute(
       trx,
     );
     await publishVersion(
@@ -2914,4 +2925,627 @@ it("refuses to dispatch an accepted membership Overwrite once an External ASG ob
   expect(
     (await sql`select consumed from drift_overwrite`.execute(db)).rows,
   ).toEqual([{ consumed: true }]);
+}, 60000);
+
+/** The fixture subscription leaves the Environment, which keeps another one.
+ * A destination is a second Environment that now holds the subscription. */
+async function leaveSubscription(destination?: string) {
+  const left = "/subscriptions/" + subscriptionId;
+  if (destination) {
+    const old = await db
+      .selectFrom("environment")
+      .selectAll()
+      .where("id", "=", envId)
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("environment")
+      .values({
+        ...old,
+        id: destination,
+        name: "Destination",
+        scope: JSON.stringify(old.scope),
+        terraform_settings:
+          old.terraform_settings &&
+          JSON.stringify({ ...old.terraform_settings, name: "destination" }),
+      })
+      .execute();
+    await sql`update environment_member set environment_id=${destination} where environment_id=${envId} and resource=${left}`.execute(
+      db,
+    );
+  } else
+    await sql`delete from environment_member where environment_id=${envId} and resource=${left}`.execute(
+      db,
+    );
+  await sql`insert into environment_member(environment_id,resource) values(${envId},${"/subscriptions/" + randomUUID()})`.execute(
+    db,
+  );
+  await sql`update environment set inventory='verified'`.execute(db);
+}
+/** Publish a Version that forgets or re-homes the given flagged Zones. The
+ * pins of the Managed ASGs still name the old Environment, as an older
+ * replica publishes them. */
+async function resolveFlags(
+  number: number,
+  resolved: Zone[],
+  remaining: Zone[],
+  destination?: string,
+  previous = number - 1,
+) {
+  const setId = randomUUID();
+  const kept = [
+    ...remaining,
+    ...(destination
+      ? resolved.map((z) => ({ ...z, environmentId: destination }))
+      : []),
+  ];
+  const snapshot: TranslationSnapshot = {
+    ...v1,
+    base: { ...v1.base, zones: kept },
+    nsgs: v1.nsgs.filter((n) => kept.some((z) => z.id === n.zoneId)),
+  };
+  await db.transaction().execute(async (trx) => {
+    await publicationLock.execute(trx);
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${previous},${resolved.length})`.execute(
+      trx,
+    );
+    for (const [i, z] of resolved.entries())
+      await sql`insert into zone_operation(set_id,revision,zone_id,author_tenant,author_id,verb,value,pins)
+        values(${setId},${i + 1},${z.id},${tenantId},${actor.id},${destination ? "edit" : "remove"},
+        ${JSON.stringify(destination ? { ...z, environmentId: destination } : z)}::jsonb,
+        ${JSON.stringify({ resolution: { action: destination ? "rehome" : "forget", source: envId, ...(destination && { destination }) } })}::jsonb)`.execute(
+        trx,
+      );
+    await publishVersion(
+      trx,
+      number,
+      actor,
+      { setId, revision: resolved.length, token: "test", description: "Flags" },
+      ruleBaseValues(snapshot.base),
+      [
+        ...translationValues(snapshot),
+        { kind: "setting", id: "settleSeconds", value: 1 },
+      ],
+      "0".repeat(64),
+      snapshot,
+      () => {},
+    );
+  });
+}
+async function memberRows() {
+  return (
+    await sql<{
+      environment: string;
+      kind: string;
+      owner: string;
+    }>`select environment_id environment,kind,value->>'environmentId' owner from deployed_member order by kind,resource_id`.execute(
+      db,
+    )
+  ).rows;
+}
+const membersOf = (environment: string) =>
+  ["asg", "asg", "nic", "nic"].map((kind) => ({
+    environment,
+    kind,
+    owner: environment,
+  }));
+async function reconcile(drift: Estate["drift"], environment: string) {
+  await sql`update drift_check set polled_through=now(),reconciled_through=now()-interval '2 days'`.execute(
+    db,
+  );
+  await drift.observe(tenantId, environment);
+  return (
+    await sql`select unavailable,reconciled_through>now()-interval '1 day' reconciled from drift_check where environment_id=${environment}`.execute(
+      db,
+    )
+  ).rows;
+}
+
+it.each(["forget", "rehome"] as const)(
+  "%s of the last flagged Zone of a VNet takes its Managed ASGs, memberships and their Drift out of the old Environment",
+  async (action) => {
+    const { fake, jobs, drift, sent } = await estate();
+    await publish(1, v1);
+    await deploy(jobs, 1, "deployed");
+    await drift.observe(tenantId, envId);
+    nic(fake, "vm-web2").set(asgId("batch"), asgId("admins"));
+    await poll(drift, fake, nicId("vm-web2"));
+    expect(await drifts()).toHaveLength(1);
+    const destination = action === "rehome" ? randomUUID() : undefined;
+    await leaveSubscription(destination);
+
+    // The other Zone of the VNet is still flagged: its rows have to wait.
+    await resolveFlags(2, [zone], [data]);
+    expect(await memberRows()).toEqual(membersOf(envId));
+    expect(await drifts()).toHaveLength(1);
+
+    sent.length = 0;
+    await resolveFlags(3, [data], [], destination);
+    expect(await memberRows()).toEqual(
+      destination ? membersOf(destination) : [],
+    );
+    const { rows: open } = await sql<{
+      environment: string;
+      owner: string;
+    }>`select environment_id environment,member->>'environmentId' owner from resource_drift`.execute(
+      db,
+    );
+    expect(open).toEqual(
+      destination ? [{ environment: destination, owner: destination }] : [],
+    );
+
+    // The Commit queues the old Environment, which no longer writes there.
+    await sql`insert into arm_deployment(environment_id,version) values(${envId},3) on conflict do nothing`.execute(
+      db,
+    );
+    await deploy(jobs, 3, "deployed");
+    expect(await reconcile(drift, envId)).toEqual([
+      { unavailable: false, reconciled: true },
+    ]);
+    if (destination) {
+      nic(fake, "vm-web2").set(asgId("batch"));
+      expect(await reconcile(drift, destination)).toEqual([
+        { unavailable: false, reconciled: true },
+      ]);
+      await jobs.deploy(tenantId, destination);
+    }
+    expect(sent).toEqual([]);
+    expect(
+      (
+        await sql`select kind,resource_id from arm_resource_write where version>1 and kind in ('createAsg','deleteAsg','updateNic')`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([]);
+
+    // An installation that resolved its flags before migration 059.
+    await sql`delete from deployed_member`.execute(db);
+    for (const row of deployedMembers(envId))
+      await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state)
+        values(${envId},${row.kind},${row.id},${JSON.stringify(row.value)}::jsonb,${JSON.stringify(row.state)}::jsonb)`.execute(
+        db,
+      );
+    await db.transaction().execute((trx) => releaseLeftMembers(trx));
+    expect(await memberRows()).toEqual(membersOf(destination ?? envId));
+  },
+  60000,
+);
+function deployedMembers(environmentId: string) {
+  const vnetId = zone.vnetId.toLowerCase();
+  return [
+    ...["admins", "batch"].map((name) => ({
+      kind: "asg",
+      id: asgId(name),
+      value: { id: asgId(name), environmentId, vnetId, location: "eastus" },
+      state: { kind: "asg", location: "eastus", tags: {} },
+    })),
+    ...[
+      ["vm-web1", "admins"],
+      ["vm-web2", "batch"],
+    ].map(([name = "", asg = ""]) => ({
+      kind: "nic",
+      id: nicId(name),
+      value: {
+        nicId: nicId(name),
+        environmentId,
+        vnetId,
+        ips: [ips[name]],
+        asgs: [asgId(asg)],
+        region: "eastus",
+      },
+      state: { kind: "nic", asgs: [asgId(asg)], managed: [asgId(asg)] },
+    })),
+  ];
+}
+
+/** A copied database whose admin confirms the Handover of the Environment. */
+async function copyAndHandOver(
+  fake: Estate["fake"],
+  beforeConfirm = () => Promise.resolve(),
+) {
+  const { previous, current, confirm } = await copyInstance();
+  await beforeConfirm();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  type Tagged = { id: string; etag: string; tags?: Record<string, string> };
+  const tagged = () =>
+    ([...fake.resources.values()] as Tagged[]).filter(
+      (r) => r.tags?.["nsgfw-managed-by"],
+    );
+  await applyHandover(
+    db,
+    tenantId,
+    envId,
+    current,
+    () => Promise.resolve(tagged() as unknown as Record<string, unknown>[]),
+    {
+      handover: async (id, before, after, gate) => {
+        const resource = tagged().find((r) => r.id.toLowerCase() === id);
+        expect(resource?.tags?.["nsgfw-managed-by"]).toBe(before);
+        await gate(() => {
+          if (resource) {
+            resource.tags = { ...resource.tags, "nsgfw-managed-by": after };
+            resource.etag = '"handover"';
+          }
+          return Promise.resolve(undefined as never);
+        });
+      },
+    },
+  );
+  return {
+    previous,
+    current,
+    ids: tagged().map((r) => r.id),
+    owners: () => [
+      ...new Set(tagged().map((r) => r.tags?.["nsgfw-managed-by"])),
+    ],
+  };
+}
+
+it("takes the marker of Managed ASGs over with a confirmed Handover, so they show no Drift and later Deployments succeed", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  const { previous, current, ids, owners } = await copyAndHandOver(fake);
+  expect(ids).toContain(asgId("admins"));
+  expect(owners()).toEqual([current]);
+  await poll(drift, fake, ...ids);
+  expect(await drifts()).toEqual([]);
+  await publish(10002, v1, 1);
+  await sql`insert into arm_deployment(environment_id,version) values(${envId},10002) on conflict do nothing`.execute(
+    db,
+  );
+  await deploy(jobs, 10002, "deployed");
+
+  // An installation that confirmed its Handover before migration 060. The
+  // poll reported the ASGs, and someone deleted a member of one of them.
+  await sql`update deployed_member set arm_state=jsonb_set(arm_state,'{tags,nsgfw-managed-by}',to_jsonb(${previous}::text)) where kind='asg'`.execute(
+    db,
+  );
+  await poll(drift, fake, ...ids);
+  expect((await drifts()).map((d) => d.differences)).toEqual(
+    ["admins", "batch"].map(() => [
+      {
+        field: "tags/nsgfw-managed-by",
+        deployed: JSON.stringify(previous),
+        azure: JSON.stringify(current),
+      },
+    ]),
+  );
+  const version = {
+    field: "tags/nsgfw-version",
+    deployed: '"1"',
+    azure: '"7"',
+  };
+  await sql`update resource_drift set differences=differences||${JSON.stringify([version])}::jsonb where resource_id=${asgId("batch")}`.execute(
+    db,
+  );
+  await db.transaction().execute((trx) => transferMarkers(trx));
+  expect(await drifts()).toEqual([
+    { kind: "asg", resource_id: asgId("batch"), differences: [version] },
+  ]);
+  expect(
+    (
+      await sql`select distinct m.arm_state#>>'{tags,nsgfw-managed-by}' marker from deployed_member m where kind='asg'`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ marker: current }]);
+  // The remaining finding still belongs to the current checkpoint.
+  expect((await report(await session(randomUUID()))).resources).toMatchObject([
+    { resourceId: asgId("batch"), canResolve: true },
+  ]);
+}, 60000);
+
+it("takes over a marker that an earlier Copy left when the Handover of the next Copy was still open at the upgrade", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  const oldest = await copyAndHandOver(fake);
+  // Before migration 060 the first Handover left the ASG checkpoints alone,
+  // and the poll reported them.
+  await sql`update deployed_member set arm_state=jsonb_set(arm_state,'{tags,nsgfw-managed-by}',to_jsonb(${oldest.previous}::text)) where kind='asg'`.execute(
+    db,
+  );
+  await poll(drift, fake, ...oldest.ids);
+  expect(await drifts()).toHaveLength(2);
+  const { current, ids, owners } = await copyAndHandOver(fake, () =>
+    db.transaction().execute((trx) => transferMarkers(trx)),
+  );
+  expect(owners()).toEqual([current]);
+  expect(
+    (
+      await sql`select distinct arm_state#>>'{tags,nsgfw-managed-by}' marker from deployed_member where kind='asg'`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ marker: current }]);
+  await poll(drift, fake, ...ids);
+  expect(await drifts()).toEqual([]);
+}, 60000);
+
+it("keeps accepting the old marker of NSGs and Managed ASGs that a re-home takes to another Terraform Environment", async () => {
+  const { jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  await sql`update deployed_state set arm_state=jsonb_set(arm_state,'{tags,nsgfw-managed-by}',to_jsonb((select id::text from nsgfw_instance)))
+    where environment_id=${envId} and kind='nsg'`.execute(db);
+  await sql`update environment set deployment_mode='Terraform',terraform_bootstrapped=true,
+    terraform_settings=${JSON.stringify({
+      owner: "test",
+      name: "terraform",
+      baseBranch: "main",
+      pathPattern: ".",
+      autoMerge: false,
+      contractVersion: 1,
+      applyTimeoutMinutes: 120,
+    })}::jsonb where id=${envId}`.execute(db);
+  const { previous, current, confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  const ids = [
+    asgId("admins"),
+    asgId("batch"),
+    data.managedNsgId.toLowerCase(),
+    zone.managedNsgId.toLowerCase(),
+  ].sort();
+  const accepted = async () =>
+    [...(await pendingHandoverMarkers(db, tenantId))].sort(([a], [b]) =>
+      a < b ? -1 : 1,
+    );
+  const markers = ids.map((id) => [id, { current, previous: [previous] }]);
+  expect(await accepted()).toEqual(markers);
+
+  const destination = randomUUID();
+  await leaveSubscription(destination);
+  await resolveFlags(10002, [zone], [data], destination, 1);
+  await resolveFlags(10003, [data], [], destination, 10002);
+  expect(await memberRows()).toEqual(membersOf(destination));
+  expect(await accepted()).toEqual(markers);
+  // The destination's next pull request replaces the old marker for good.
+  await verifyHandoverMarkers(db, destination, ids);
+  expect(await accepted()).toEqual([]);
+}, 60000);
+
+/** A read of the network inventory of the old Environment. */
+async function readInventory(complete = true) {
+  const { revision } = await db
+    .selectFrom("environment")
+    .select("revision")
+    .where("id", "=", envId)
+    .executeTakeFirstOrThrow();
+  await saveNetworkRead(
+    db,
+    envId,
+    revision,
+    complete
+      ? {
+          ...(await estateNetwork()),
+          subnets: [],
+          vnets: [],
+          networkInterfaces: [],
+          externalAsgs: [],
+        }
+      : null,
+  );
+}
+/** Managed ASGs with members in the VNet, whose subscription then leaves. */
+async function leftMembers(destination?: string) {
+  const e = await estate();
+  await publish(1, v1);
+  await deploy(e.jobs, 1, "deployed");
+  await e.drift.observe(tenantId, envId);
+  nic(e.fake, "vm-web2").set(asgId("batch"), asgId("admins"));
+  await poll(e.drift, e.fake, nicId("vm-web2"));
+  expect(await drifts()).toHaveLength(1);
+  await leaveSubscription(destination);
+  return e;
+}
+/** The VNet has no active Zone, so no flag asks anyone to resolve it. */
+async function removeZones() {
+  await sql`delete from rule_base_value where kind='zone'`.execute(db);
+  await sql`delete from deployed_state where environment_id=${envId}`.execute(
+    db,
+  );
+  expect((await sql`select from inventory_zone_flag`.execute(db)).rows).toEqual(
+    [],
+  );
+}
+
+/** A Version that keeps the Objects while the VNet has no active Zone. */
+const withoutZones = (addresses: AddressObject[]): TranslationSnapshot => ({
+  ...v1,
+  base: { ...v1.base, zones: [], addresses },
+  nsgs: [],
+});
+async function memberWrites(after: number) {
+  return (
+    await sql<{ kind: string; id: string }>`select kind,lower(resource_id) id
+      from arm_resource_write where version>${after} and kind in ('createAsg','deleteAsg','updateNic') order by position`.execute(
+      db,
+    )
+  ).rows;
+}
+
+it("keeps the Managed ASGs of a VNet without an active Zone after their subscription left, out of the way of the old Environment and ready for a return", async () => {
+  const { fake, jobs, drift, sent } = await leftMembers();
+  await removeZones();
+  // An unreadable Environment and an open write prove nothing.
+  await sql`update environment set inventory='unreadable' where id=${envId}`.execute(
+    db,
+  );
+  await readInventory();
+  await db.transaction().execute((trx) => releaseLeftMembers(trx));
+  expect(await drifts()).toHaveLength(1);
+  await sql`update environment set inventory='verified' where id=${envId}`.execute(
+    db,
+  );
+  await sql`update arm_resource_write set status='uncertain' where environment_id=${envId} and version=1 and lower(resource_id)=${nicId("vm-web1")}`.execute(
+    db,
+  );
+  await readInventory();
+  expect(await drifts()).toHaveLength(1);
+  await sql`update arm_resource_write set status='confirmed' where environment_id=${envId} and status='uncertain'`.execute(
+    db,
+  );
+  // Nobody can resolve this Drift, but the checkpoints stay.
+  await readInventory(false);
+  expect(await drifts()).toHaveLength(1);
+  await readInventory();
+  expect(await drifts()).toEqual([]);
+  expect(await memberRows()).toEqual(membersOf(envId));
+  expect(await reconcile(drift, envId)).toEqual([
+    { unavailable: false, reconciled: true },
+  ]);
+
+  await sql`update instance_recovery set since=now()`.execute(db);
+  expect(
+    await recoveryDifferences(
+      db,
+      tenantId,
+      [{ scope: "instance", role: "admin" }],
+      () => Promise.resolve([]),
+    ),
+  ).toEqual([]);
+  await sql`update instance_recovery set since=null`.execute(db);
+
+  // Neither the plan nor the final readback touches them, with their pins
+  // and without.
+  sent.length = 0;
+  await publish(2, withoutZones(v1.base.addresses));
+  await deploy(jobs, 2, "deployed");
+  await publish(3, withoutZones([]));
+  await deploy(jobs, 3, "deployed");
+  expect(await memberWrites(1)).toEqual([]);
+  expect(sent).toEqual([]);
+
+  // Back in the Environment, the tool writes them against its checkpoints.
+  await sql`insert into environment_member(environment_id,resource) values(${envId},${"/subscriptions/" + subscriptionId})`.execute(
+    db,
+  );
+  nic(fake, "vm-web2").set(asgId("batch"));
+  await publish(4, withoutZones([object("admins", ["vm-web1"])]));
+  await deploy(jobs, 4, "deployed");
+  expect(await memberWrites(1)).toEqual([
+    { kind: "updateNic", id: nicId("vm-web2") },
+    { kind: "deleteAsg", id: asgId("batch") },
+  ]);
+}, 60000);
+
+it("moves the Managed ASGs of a VNet without an active Zone to the Environment that now holds the subscription", async () => {
+  const destination = randomUUID();
+  const { fake, jobs, sent } = await leftMembers(destination);
+  const nsgs = await db.selectFrom("deployed_state").selectAll().execute();
+  await removeZones();
+  const mode = (value: "ARM" | "Terraform") =>
+    sql`update environment set deployment_mode=${value},terraform_settings=${
+      value === "ARM"
+        ? null
+        : JSON.stringify({
+            owner: "test",
+            name: "terraform",
+            baseBranch: "main",
+            pathPattern: ".",
+            autoMerge: false,
+            contractVersion: 1,
+            applyTimeoutMinutes: 120,
+          })
+    }::jsonb where id=${destination}`.execute(db);
+  // Another Deployment mode cannot take them over without a Zone.
+  await mode("Terraform");
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(envId));
+  await mode("ARM");
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(destination));
+  nic(fake, "vm-web2").set(asgId("batch"));
+
+  sent.length = 0;
+  const deployThere = async (number: number) => {
+    await sql`insert into arm_deployment(environment_id,version) values(${destination},${number}) on conflict do nothing`.execute(
+      db,
+    );
+    await expect
+      .poll(
+        async () => {
+          await jobs.deploy(tenantId, destination);
+          return (
+            await sql`select status,error from arm_deployment where environment_id=${destination} and version=${number}`.execute(
+              db,
+            )
+          ).rows;
+        },
+        { timeout: 25000, interval: 100 },
+      )
+      .toEqual([{ status: "deployed", error: null }]);
+  };
+  // The pins still name the old Environment. The tool writes a changed
+  // Object in the new one, with a Zone of the VNet and without.
+  const addresses = [
+    object("admins", ["vm-web1", "vm-web2"]),
+    object("batch", ["vm-web2"]),
+  ];
+  await publish(2, withoutZones(addresses));
+  await deployThere(2);
+  expect(await memberWrites(1)).toEqual([
+    { kind: "updateNic", id: nicId("vm-web2") },
+  ]);
+  for (const n of nsgs)
+    await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state)
+      values(${destination},${n.kind},${n.resource_id},${JSON.stringify(n.value)}::jsonb,${n.arm_state && JSON.stringify(n.arm_state)}::jsonb)`.execute(
+      db,
+    );
+  await publish(3, {
+    ...v1,
+    base: {
+      ...v1.base,
+      zones: [zone, data].map((z) => ({ ...z, environmentId: destination })),
+      addresses,
+    },
+  });
+  await deployThere(3);
+  expect(await memberWrites(2)).toEqual([]);
+}, 60000);
+
+it("releases only the Managed ASGs of the VNet whose last flagged Zone someone forgot", async () => {
+  await leftMembers();
+  const other = zone.vnetId.toLowerCase() + "-other";
+  await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state)
+    values(${envId},'asg',${asgId("other")},${JSON.stringify({ id: asgId("other"), environmentId: envId, vnetId: other, location: "eastus" })}::jsonb,
+      ${JSON.stringify({ kind: "asg", location: "eastus", tags: {} })}::jsonb)`.execute(
+    db,
+  );
+  await resolveFlags(2, [zone, data], []);
+  expect(
+    (await sql`select resource_id id from deployed_member`.execute(db)).rows,
+  ).toEqual([{ id: asgId("other") }]);
+}, 60000);
+
+it("keeps the Managed ASGs of a VNet while one of its Zones is flagged, in the old Environment or in the one it moved to", async () => {
+  const destination = randomUUID();
+  await leftMembers(destination);
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(envId));
+  // The Zones moved before migration 059, and the subscription then left
+  // that Environment as well.
+  await sql`update rule_base_value set value=jsonb_set(value,'{environmentId}',to_jsonb(${destination}::text)) where kind='zone' and end_version is null`.execute(
+    db,
+  );
+  const member = sql`resource=${"/subscriptions/" + subscriptionId}`;
+  await sql`delete from environment_member where ${member}`.execute(db);
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(envId));
+  await sql`insert into environment_member(environment_id,resource) values(${destination},${"/subscriptions/" + subscriptionId})`.execute(
+    db,
+  );
+  await sql`update environment set inventory='unreadable' where id=${destination}`.execute(
+    db,
+  );
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(envId));
+  await sql`update environment set inventory='verified' where id=${destination}`.execute(
+    db,
+  );
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(destination));
 }, 60000);

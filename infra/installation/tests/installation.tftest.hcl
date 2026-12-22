@@ -112,6 +112,44 @@ run "preview_tuning_keeps_pool_reserve" {
   }
   expect_failures = [var.preview_tuning]
 }
+run "github_app_settings" {
+  command = plan
+  variables {
+    github_app = {
+      app_id         = "123456"
+      key_secret_uri = "https://nsgfw-install.vault.azure.net/secrets/github-app-key"
+    }
+  }
+  assert {
+    condition = { for env in azurerm_container_app.instance.template[0].container[0].env : env.name => env.value
+      if startswith(env.name, "NSGFW_GITHUB_") } == {
+      NSGFW_GITHUB_APP_ID         = "123456"
+      NSGFW_GITHUB_APP_KEY_SECRET = "https://nsgfw-install.vault.azure.net/secrets/github-app-key"
+    }
+    error_message = "Both GitHub App settings must reach the replicas."
+  }
+}
+run "github_app_is_optional" {
+  command = plan
+  assert {
+    condition     = length([for env in azurerm_container_app.instance.template[0].container[0].env : env if startswith(env.name, "NSGFW_GITHUB_")]) == 0
+    error_message = "Without github_app the replicas must get neither setting."
+  }
+}
+run "github_app_requires_app_id" {
+  command = plan
+  variables {
+    github_app = { app_id = "", key_secret_uri = "https://nsgfw-install.vault.azure.net/secrets/github-app-key" }
+  }
+  expect_failures = [var.github_app]
+}
+run "github_app_requires_key_vault_uri" {
+  command = plan
+  variables {
+    github_app = { app_id = "123456", key_secret_uri = "github-app-key" }
+  }
+  expect_failures = [var.github_app]
+}
 run "identity_and_database_boundary" {
   command = plan
   variables {

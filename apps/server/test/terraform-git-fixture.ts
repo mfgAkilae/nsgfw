@@ -6,6 +6,7 @@ export function terraformGitFixture() {
   const revisions = new Map<string, ReadonlyMap<string, string>>();
   const branches = new Map<string, number>();
   const commits = new Map<string, FileCommit>();
+  const parents = new Map<string, ReadonlyMap<string, string>>();
   const git = {
     allowsAutoMerge: vi.fn(() => Promise.resolve(false)),
     readFile: vi.fn<RepositoryWriter["readFile"]>((repo, path, revision) =>
@@ -17,11 +18,19 @@ export function terraformGitFixture() {
     lastCommit: vi.fn<NonNullable<RepositoryWriter["lastCommit"]>>(
       (_repo, path) => Promise.resolve(commits.get(path) ?? null),
     ),
-    publish: vi.fn<RepositoryWriter["publish"]>(async (_repo, change) => {
+    publish: vi.fn<RepositoryWriter["publish"]>(async (repo, change) => {
       const existing = branches.get(change.branch);
       const prior = existing && pulls.get(existing);
       if (prior) return { ...prior };
       if (change.recoverOnly) return null;
+      const base = revisions.get(repo.baseBranch) ?? new Map<string, string>();
+      const written = [...change.files].filter(
+        ([path]) =>
+          !change.addOnly ||
+          !base.has(path) ||
+          base.get(path) === change.replaces?.get(path),
+      );
+      if (change.addOnly && !written.length) return null;
       await change.beforeCreate?.();
       const number = pulls.size + 1;
       const pull: PullRequest = {
@@ -31,7 +40,10 @@ export function terraformGitFixture() {
         state: "open",
         mergeSha: "merge-" + String(number),
       };
-      revisions.set("merge-" + String(number), new Map(change.files));
+      const files = new Map([...base, ...written]);
+      revisions.set("head-" + String(number), files);
+      revisions.set("merge-" + String(number), files);
+      parents.set("merge-" + String(number), base);
       pulls.set(number, pull);
       branches.set(change.branch, number);
       return { ...pull };
@@ -41,9 +53,15 @@ export function terraformGitFixture() {
       if (!pull) throw new Error("Missing fake pull request");
       return Promise.resolve({ ...pull });
     }),
-    changedFiles: vi.fn<RepositoryWriter["changedFiles"]>((_repo, revision) =>
-      Promise.resolve([...(revisions.get(revision)?.keys() ?? [])].sort()),
-    ),
+    changedFiles: vi.fn<RepositoryWriter["changedFiles"]>((_repo, revision) => {
+      const before = parents.get(revision);
+      const after = revisions.get(revision);
+      return Promise.resolve(
+        [...new Set([...(before?.keys() ?? []), ...(after?.keys() ?? [])])]
+          .filter((path) => before?.get(path) !== after?.get(path))
+          .sort(),
+      );
+    }),
     cancelAutoMerge: vi.fn(() => Promise.resolve()),
     close: vi.fn<RepositoryWriter["close"]>((_repo, number) => {
       const pull = pulls.get(number);

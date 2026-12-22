@@ -87,6 +87,8 @@ resource "azurerm_role_assignment" "secret_reader" {
 }
 
 resource "azurerm_postgresql_flexible_server" "instance" {
+  # Azure picks the zone. The provider would plan to clear it, and fail.
+  lifecycle { ignore_changes = [zone] }
   name                          = var.name
   resource_group_name           = var.resource_group_name
   location                      = var.location
@@ -109,7 +111,10 @@ resource "azurerm_postgresql_flexible_server" "restored" {
   create_mode                       = "PointInTimeRestore"
   source_server_id                  = local.restore_generations[count.index].source_server_id
   point_in_time_restore_time_in_utc = local.restore_generations[count.index].time_utc
-  lifecycle { prevent_destroy = true }
+  lifecycle {
+    prevent_destroy = true
+    ignore_changes  = [zone]
+  }
   resource_group_name           = var.resource_group_name
   location                      = var.location
   version                       = "17"

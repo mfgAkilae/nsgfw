@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { githubApp } from "@nsgfw/git";
+import { ForeignBranch, githubApp } from "@nsgfw/git";
 import { keyVaultSecrets } from "../src/terraform-github.js";
 
 const json = (value: unknown) => Promise.resolve(Response.json(value));
@@ -98,7 +98,7 @@ it("uses the configured Key Vault reference and a repo-scoped installation token
       });
     }
     if (url.pathname === "/repos/test/terraform/pulls/1/merge") {
-      expect(mergeable).toBe("clean");
+      expect(["clean", "unstable"]).toContain(mergeable);
       expect(init?.method).toBe("PUT");
       expect(sentBody(init)).toEqual({
         sha: "expected",
@@ -138,6 +138,22 @@ it("uses the configured Key Vault reference and a repo-scoped installation token
   ).toEqual(["/repos/test/terraform/pulls/1", "/repos/test/terraform"]);
   mergeable = "clean";
   await git.mergeWhenAllowed(repo, 1, "expected");
+  // Only an optional check is pending or failed. GitHub refuses auto-merge for
+  // a pull request that can merge now.
+  mergeable = "unstable";
+  for (autoMerge of [false, true]) {
+    const unstable = github.mock.calls.length;
+    await git.mergeWhenAllowed(repo, 1, "expected");
+    expect(
+      github.mock.calls
+        .slice(unstable)
+        .map(([url]) => new URL(href(url)).pathname),
+    ).toEqual([
+      "/repos/test/terraform/pulls/1",
+      "/repos/test/terraform",
+      "/repos/test/terraform/pulls/1/merge",
+    ]);
+  }
   expect(vault).toHaveBeenCalledTimes(1);
 });
 
@@ -232,6 +248,159 @@ it("checks Drift after Git object preparation and again before PR creation on br
   induceDrift = false;
   await expect(attempt()).resolves.toMatchObject({ number: 1 });
   expect({ refs, pulls }).toEqual({ refs: 1, pulls: 1 });
+});
+
+it("replaces an existing bootstrap file only while it holds the expected bytes", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const repo = { owner: "test", name: "terraform", baseBranch: "main" };
+  const origin = "/repos/test/terraform/";
+  const blob = (content: string) =>
+    createHash("sha1")
+      .update("blob " + String(content.length) + "\0" + content)
+      .digest("hex");
+  const base: Record<string, string> = {
+    "a.json": "{}",
+    "b.json": '{"nsgs":{"x":{}}}',
+    "c.json": "{}",
+  };
+  const trees: unknown[] = [];
+  const provider = vi.fn<typeof fetch>((input, init) => {
+    const path = new URL(href(input)).pathname;
+    if (path === origin + "installation") return json({ id: 1 });
+    if (path.endsWith("/access_tokens"))
+      return json({
+        token: "installation",
+        expires_at: "2034-01-01T00:00:00Z",
+      });
+    if (path === origin + "pulls")
+      return json(
+        init?.method === "POST"
+          ? {
+              number: 1,
+              state: "open",
+              html_url: "https://example.test/1",
+              head: { sha: "head" },
+            }
+          : [],
+      );
+    if (path === origin + "git/ref/heads/main")
+      return json({ object: { sha: "base" } });
+    if (path.startsWith(origin + "contents/")) {
+      const content = base[path.slice((origin + "contents/").length)];
+      if (content !== undefined) return json({ sha: blob(content) });
+    }
+    if (path === origin + "git/commits/base")
+      return json({ tree: { sha: "before" } });
+    if (path === origin + "git/trees") {
+      trees.push(sentBody(init));
+      return json({ sha: "after" });
+    }
+    if (path === origin + "git/commits") return json({ sha: "head" });
+    if (path === origin + "git/refs") return json({});
+    return Promise.resolve(new Response(null, { status: 404 }));
+  });
+  const git = githubApp({
+    appId: "1",
+    privateKeySecret: "secret",
+    readSecret: () =>
+      Promise.resolve(
+        privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      ),
+    fetch: provider,
+  });
+  await git.publish(repo, {
+    branch: "nsgfw/bootstrap",
+    title: "Bootstrap",
+    addOnly: true,
+    files: new Map(
+      ["a.json", "b.json", "c.json", "d.json"].map((path) => [path, "empty"]),
+    ),
+    replaces: new Map([
+      ["a.json", "{}"],
+      ["b.json", "{}"],
+    ]),
+  });
+  expect(trees).toEqual([
+    {
+      base_tree: "before",
+      tree: ["a.json", "d.json"].map((path) => ({
+        path,
+        mode: "100644",
+        type: "blob",
+        content: "empty",
+      })),
+    },
+  ]);
+});
+
+it("names the pull request of a branch that holds commits nsgfw did not write", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const repo = { owner: "test", name: "terraform", baseBranch: "release" };
+  const origin = "/repos/test/terraform/";
+  let merged = false;
+  let recorded = true;
+  const provider = vi.fn<typeof fetch>((input) => {
+    const path = new URL(href(input)).pathname;
+    if (path === origin + "installation") return json({ id: 1 });
+    if (path.endsWith("/access_tokens"))
+      return json({
+        token: "installation",
+        expires_at: "2034-01-01T00:00:00Z",
+      });
+    if (path === origin + "pulls") return json(recorded ? [{ number: 7 }] : []);
+    if (path === origin + "pulls/7")
+      return json({
+        number: 7,
+        html_url: "https://github.com/test/terraform/pull/7",
+        node_id: "PR7",
+        state: merged ? "closed" : "open",
+        merged,
+        merge_commit_sha: "merge",
+        head: { sha: "pushed" },
+      });
+    if (path === origin + "git/ref/heads/nsgfw/step")
+      return json({ object: { sha: "pushed" } });
+    if (path === origin + "git/commits/pushed")
+      return json({
+        message: "Reviewer",
+        tree: { sha: "other" },
+        parents: [{ sha: "head" }],
+      });
+    throw new Error("Unexpected GitHub request " + path);
+  });
+  const git = githubApp({
+    appId: "1",
+    privateKeySecret: "secret",
+    readSecret: () =>
+      Promise.resolve(privateKey.export({ format: "pem", type: "pkcs8" })),
+    fetch: provider,
+  });
+  const publish = () =>
+    git
+      .publish(repo, {
+        branch: "nsgfw/step",
+        title: "Step",
+        files: new Map([["nsgfw.contract.json", "{}"]]),
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+  const open = await publish();
+  expect(open).toBeInstanceOf(ForeignBranch);
+  expect(open).toMatchObject({
+    message: "The deployment branch contains unexpected changes",
+    pull: { number: 7, state: "open", headSha: "pushed" },
+  });
+  merged = true;
+  expect(await publish()).toMatchObject({
+    pull: { number: 7, state: "merged", mergeSha: "merge" },
+  });
+  // The branch exists, but its pull request was never created.
+  recorded = false;
+  const bare = await publish();
+  expect(bare).toBeInstanceOf(ForeignBranch);
+  expect(bare).toMatchObject({ pull: undefined });
 });
 
 it("lists the files a merge commit changed against its first parent from complete trees", async () => {

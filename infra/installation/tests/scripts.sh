@@ -32,6 +32,19 @@ bash "$module/database.sh" grants
 [[ $(bash "$module/paired-region.sh" paired | jq -r .paired) == true ]]
 [[ $(bash "$module/paired-region.sh" solo | jq -r .paired) == false ]]
 
+# Azure or another resource sets these attributes after the first apply. The
+# mocked plans start from an empty state and cannot show that the next apply
+# would clear them again.
+while read -r file type name attribute; do
+  sed -n "/^resource \"$type\" \"$name\" {\$/,/^}\$/p" "$module/$file" |
+    grep -Eq "^ +(lifecycle [{] )?ignore_changes += \\[$attribute\\]" ||
+    { echo "$type.$name must ignore changes of $attribute" >&2; exit 1; }
+done <<'ASSIGNED'
+main.tf azurerm_postgresql_flexible_server instance zone
+main.tf azurerm_postgresql_flexible_server restored zone
+identity.tf azuread_application instance identifier_uris
+ASSIGNED
+
 # Complete the interactive installer with a local CLI and an in-memory VNet.
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT

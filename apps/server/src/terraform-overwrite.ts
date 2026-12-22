@@ -3,6 +3,7 @@ import { armDifferences, armMatches } from "@nsgfw/azure";
 import { sql } from "kysely";
 import { engineVersion } from "@nsgfw/engine";
 import {
+  ForeignBranch,
   UnverifiableRevision,
   type PullRequest,
   type RepositoryWriter,
@@ -15,11 +16,13 @@ import {
   terraformOverwriteStillAllowed,
   terraformOverwriteSuperseded,
   terraformRootFindings,
+  verifyHandoverMarkers,
   type AccessActor,
   type openDatabase,
   type TerraformOverwriteFindings,
 } from "@nsgfw/db";
 import type { ArmTarget, TerraformSettings } from "@nsgfw/model/environments";
+import { handoverReader } from "./recovery-handover.js";
 import { TerraformMembershipChanged } from "./terraform-membership.js";
 import type { DriftDifference } from "@nsgfw/model/deployments";
 import { mergedInRecovery, releaseRecoveryPull } from "./terraform-recovery.js";
@@ -202,7 +205,8 @@ export async function terraformOverwriteStep(
         armReader,
         active,
         overwrite,
-        job.version > active.version && !job.batched,
+        active.copied === true ||
+          (job.version > active.version && !job.batched),
       );
     return undefined;
   }
@@ -421,11 +425,12 @@ async function overwritePrecheck(
     ),
     ...attached,
   ]);
+  const azure = await handoverReader(trx, tenant, armReader);
   const lives = new Map<string, Awaited<ReturnType<ArmReader["get"]>>>();
   const read = async (id: string) => {
     const known = lives.get(id.toLowerCase());
     if (known !== undefined) return known;
-    const live = await armReader.get(id).catch(() => {
+    const live = await azure.get(id).catch(() => {
       throw new OverwriteRejected("Terraform Overwrite could not read " + id);
     });
     const state = (
@@ -500,7 +505,7 @@ async function mergeRejection(
   git: Pick<RepositoryWriter, "readFile" | "changedFiles">,
   settings: TerraformSettings,
   stage: Stage,
-  expectedHead: string,
+  expectedHead: string | undefined,
   pull: PullRequest,
 ) {
   if (pull.headSha !== expectedHead) return foreignHeadFailure;
@@ -563,6 +568,7 @@ async function publishOverwrite(
       armReader,
     );
   let pull = stage.pull;
+  let foreignBranch = false;
   if (!pull) {
     try {
       pull = await git.publish(settings, {
@@ -588,11 +594,17 @@ async function publishOverwrite(
     } catch (error) {
       if (
         !(error instanceof OverwriteRejected) &&
-        !(error instanceof TerraformMembershipChanged)
+        !(error instanceof TerraformMembershipChanged) &&
+        !(error instanceof ForeignBranch)
       )
         throw error;
-      await closeStage(trx, tenant, env, stage, overwrite, error.message);
-      return;
+      if (!(error instanceof ForeignBranch) || !error.pull) {
+        await closeStage(trx, tenant, env, stage, overwrite, error.message);
+        return;
+      }
+      // Its pull request takes the way of one with a foreign head.
+      pull = error.pull;
+      foreignBranch = true;
     }
     if (!pull) {
       await closeStage(
@@ -608,7 +620,7 @@ async function publishOverwrite(
       return;
     }
   }
-  const expectedHead = pull.headSha;
+  const expectedHead = foreignBranch ? undefined : pull.headSha;
   let observed = await git.pullRequest(settings, pull.number);
   let rejection: string | undefined;
   if (observed.state === "open") {
@@ -644,15 +656,21 @@ async function publishOverwrite(
   if (observed.state === "merged")
     rejection =
       (await mergeRejection(git, settings, stage, expectedHead, observed)) ??
-      ((await mergedInRecovery(trx, env, stage, observed))
+      (!stage.copied && (await mergedInRecovery(trx, env, stage, observed))
         ? recoveryMergeFailure
         : undefined);
   const failed = observed.state === "merged" && rejection !== undefined;
+  // Nobody waits for the apply of a copied pull request, as for a step.
+  const status = failed
+    ? "closed"
+    : stage.copied && observed.state === "merged"
+      ? "applyTimeout"
+      : observed.state;
   // The receipt keeps the head nsgfw wrote, whatever the provider reports.
-  const receipt = { ...observed, headSha: expectedHead };
+  const receipt = { ...observed, headSha: expectedHead ?? observed.headSha };
   // The apply timeout starts when nsgfw sees the merge, as for a step.
   await sql`update terraform_stage set pull=${JSON.stringify(rejection === recoveryMergeFailure ? { ...receipt, recoveryMerge: true } : receipt)}::jsonb,
-    status=${failed ? "closed" : observed.state}, merged_at=case when ${observed.state}='merged' then clock_timestamp() end
+    status=${status}, merged_at=case when ${observed.state}='merged' then clock_timestamp() end
     where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(
     trx,
   );
@@ -811,6 +829,7 @@ async function observeOverwrite(
   `.execute(trx);
   if (!matched && !deadline?.expired) return;
   const observed = matched && !deadline?.expired;
+  if (observed) await verifyHandoverMarkers(trx, env, [...targets.keys()]);
   if (observed && importing) {
     await sql`update terraform_stage set status='observed'
       where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(

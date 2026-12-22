@@ -91,6 +91,8 @@ import * as recoveryAutoMerge from "./migrations/054-recovery-automerge.js";
 import * as terraformMemberImports from "./migrations/055-terraform-member-imports.js";
 import * as previewAddressLists from "./migrations/056-preview-address-lists.js";
 import * as nsgBarriers from "./migrations/057-nsg-barriers.js";
+import * as leftMembers from "./migrations/059-left-members.js";
+import * as handoverMarkers from "./migrations/060-handover-markers.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
@@ -287,6 +289,8 @@ const migrations = {
   "055-terraform-member-imports": terraformMemberImports,
   "056-preview-address-lists": previewAddressLists,
   "057-nsg-barriers": nsgBarriers,
+  "059-left-members": leftMembers,
+  "060-handover-markers": handoverMarkers,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();
@@ -385,20 +389,63 @@ export function openDatabase(
   return db;
 }
 
+/** Names in the migration ledger, none before the first migration. */
+async function appliedMigrations(db: Kysely<Database>): Promise<Set<string>> {
+  try {
+    const applied = await db
+      .selectFrom("kysely_migration")
+      .select("name")
+      .execute();
+    return new Set(applied.map(({ name }) => name));
+  } catch (error) {
+    if (error instanceof pg.DatabaseError && error.code === "42P01")
+      return new Set();
+    throw error;
+  }
+}
+
+/** Migrations of a newer release, if the ledger holds every migration of this
+ * image and only later ones besides. */
+function newerMigrations(applied: Set<string>): string[] {
+  // Kysely's Migrator orders names this way.
+  const own = Object.keys(migrations).sort((a, b) => a.localeCompare(b));
+  const newest = own.at(-1);
+  if (!newest || !own.every((name) => applied.has(name))) return [];
+  const unknown = [...applied].filter((name) => !(name in migrations));
+  return unknown.every((name) => name.localeCompare(newest) > 0)
+    ? unknown.sort((a, b) => a.localeCompare(b))
+    : [];
+}
+
 export async function migrate(db: Kysely<Database>): Promise<void> {
   const { schema } = await db
     .selectNoFrom(sql<string | null>`current_schema()`.as("schema"))
     .executeTakeFirstOrThrow();
   if (!schema) throw new Error("No writable migration schema configured.");
 
+  // An operator who goes back to the previous image runs its migrate role
+  // first. The Migrator rejects every ledger with a name it does not know.
+  const newer = newerMigrations(await appliedMigrations(db.withSchema(schema)));
+  if (newer.length) {
+    console.log(
+      `The database is newer than this image, no migration ran. Migrations of the newer release: ${newer.join(", ")}.`,
+    );
+    return;
+  }
+
   const migrator = new Migrator({
     db,
     migrationTableSchema: schema,
     provider: { getMigrations: () => Promise.resolve(migrations) },
   });
-  const { error } = await migrator.migrateToLatest();
-  if (error !== undefined)
-    throw new Error("Database migration failed.", { cause: error });
+  const { error, results } = await migrator.migrateToLatest();
+  if (error !== undefined) {
+    const failed = results?.find(({ status }) => status === "Error");
+    throw new Error(
+      `Database migration ${failed ? failed.migrationName + " " : ""}failed: ${error instanceof Error ? error.message : "unknown error"}`,
+      { cause: error },
+    );
+  }
 }
 
 // Runtime credentials only need SELECT on the ledger. Additional migrations are
@@ -406,19 +453,8 @@ export async function migrate(db: Kysely<Database>): Promise<void> {
 export async function hasRequiredSchema(
   db: Kysely<Database>,
 ): Promise<boolean> {
-  const required = Object.keys(migrations);
-  try {
-    const applied = await db
-      .selectFrom("kysely_migration")
-      .select("name")
-      .where("name", "in", required)
-      .execute();
-    return applied.length === required.length;
-  } catch (error) {
-    if (error instanceof pg.DatabaseError && error.code === "42P01")
-      return false;
-    throw error;
-  }
+  const applied = await appliedMigrations(db);
+  return Object.keys(migrations).every((name) => applied.has(name));
 }
 export * from "./arm-deployments.js";
 export * from "./policy-preview.js";
@@ -455,4 +491,5 @@ export {
   terraformPlanClosesOnly,
 } from "./deployment-plan.js";
 export { memberStepsRequired } from "./deployment-managed-asg.js";
+export { readableMember } from "./deployment-members.js";
 export { scaleSetNic, scaleSetNicRow } from "./scale-set.js";

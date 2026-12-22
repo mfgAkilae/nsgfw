@@ -10,6 +10,7 @@ import {
   type openDatabase,
   type PrecheckResource,
 } from "@nsgfw/db";
+import { handoverReader } from "./recovery-handover.js";
 import { boundedMap } from "./bounded-map.js";
 import { precheckConcurrency } from "./policy-precheck.js";
 
@@ -172,7 +173,6 @@ export function commitPrecheck(
   arm: Reader,
   policy?: DeploymentPrecheck,
 ): DeploymentPrecheck {
-  const check = deploymentPrecheck(arm, policy);
   return async (resources, context) => {
     const scopes = await verifiedPrecheckScopes(db, tenant);
     for (const item of resources) {
@@ -180,6 +180,9 @@ export function commitPrecheck(
       if (!subscription || scopes.get(subscription) !== item.environmentId)
         return "Resource outside verified Environment.";
     }
-    return check(resources, context);
+    return deploymentPrecheck(await handoverReader(db, tenant, arm), policy)(
+      resources,
+      context,
+    );
   };
 }

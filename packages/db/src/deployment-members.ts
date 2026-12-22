@@ -70,6 +70,87 @@ export async function deployedMembership(db: Kysely<Database>, tenant: string) {
   return confirmedMembership(rows);
 }
 
+/** The Environment that holds each subscription of the tenant. */
+export async function subscriptionOwners(db: Kysely<Database>, tenant: string) {
+  const { rows } = await sql<{
+    id: string;
+    environmentId: string;
+  }>`select split_part(m.resource,'/',3) id,m.environment_id "environmentId" from environment_member m
+    join environment e on e.id=m.environment_id
+    where e.tenant_id=${tenant} and m.resource like '/subscriptions/%' order by 1`.execute(
+    db,
+  );
+  return rows;
+}
+
+/** The Environment of a deployed_member row still holds its subscription.
+ * The row of one that left stays for its return (migration 059), but the
+ * Environment can neither read nor write that resource. */
+export const readableMember = (row: string) =>
+  sql<boolean>`exists(select from environment_member s where s.environment_id=${sql.ref(row + ".environment_id")}
+    and s.resource='/subscriptions/'||lower(split_part(${sql.ref(row + ".resource_id")},'/',3)))`;
+
+/** A pin keeps the Environment its member was picked in. After a re-home the
+ * Zones of its VNet name the Environment that holds the subscription, and the
+ * pin follows them. In a VNet without a Zone it follows the Deployed ASG.
+ * Otherwise the pin still stands for its addresses, but its Managed ASG is
+ * released, and so is a Deployed one there whose subscription left: their
+ * Environment can no longer write them. */
+export function currentPins(
+  addresses: RuleBase["addresses"],
+  zones: RuleBase["zones"],
+  subscriptions: readonly { id: string; environmentId: string }[],
+  deployed: readonly ManagedAsgState[],
+) {
+  const released = new Set<string>();
+  if (!deployed.length && !addresses.some((o) => o.kind === "managedAsg"))
+    return { addresses, released };
+  const owners = new Map(subscriptions.map((s) => [s.id, s.environmentId]));
+  const ownerOf = (id: string) => owners.get(key(id).split("/")[2] ?? "");
+  const vnets = new Map<string, Set<string>>();
+  for (const z of zones) {
+    const environments = vnets.get(key(z.vnetId)) ?? new Set();
+    vnets.set(key(z.vnetId), environments.add(z.environmentId));
+  }
+  // A pin that names the owner already claims the ASG for it, also before the
+  // Deployed row moved there.
+  const claimed = new Set(
+    addresses.flatMap((o) =>
+      o.kind === "managedAsg"
+        ? o.workloads.flatMap((w) =>
+            w.managedAsgId && ownerOf(w.vnetId) === w.environmentId
+              ? [key(w.managedAsgId)]
+              : [],
+          )
+        : [],
+    ),
+  );
+  const held = new Set<string>();
+  for (const asg of deployed)
+    if (ownerOf(asg.id) === asg.environmentId || claimed.has(key(asg.id)))
+      held.add(key(asg.id));
+    else if (!vnets.has(key(asg.vnetId))) released.add(key(asg.id));
+  const current = addresses.map((object) => {
+    if (object.kind !== "managedAsg") return object;
+    const workloads = object.workloads.map((w) => {
+      const owner = ownerOf(w.vnetId);
+      if (owner === w.environmentId) return w;
+      const environments = vnets.get(key(w.vnetId));
+      const follows = environments
+        ? !!owner && environments.has(owner)
+        : !!w.managedAsgId && held.has(key(w.managedAsgId));
+      if (owner && follows) return { ...w, environmentId: owner };
+      if (!environments && w.managedAsgId) released.add(key(w.managedAsgId));
+      return w;
+    });
+    return workloads.some((w, i) => w !== object.workloads[i])
+      ? { ...object, workloads }
+      : object;
+  });
+  const moved = current.some((o, i) => o !== addresses[i]);
+  return { addresses: moved ? current : addresses, released };
+}
+
 const adoptedInPlace = (addresses: RuleBase["addresses"]) =>
   new Set(
     addresses.flatMap((o) =>
@@ -438,7 +519,13 @@ export function memberWrite(
  * Environments that run member steps, their Managed ASGs and the ASGs adopted
  * in place. */
 export function plannedMembership(
-  steps: { environments: readonly string[]; deployed: MemberState } | undefined,
+  steps:
+    | {
+        environments: readonly string[];
+        deployed: MemberState;
+        released?: readonly string[];
+      }
+    | undefined,
   snapshot: Pick<TranslationSnapshot, "base" | "inventory">,
 ) {
   const states = steps
@@ -448,6 +535,7 @@ export function plannedMembership(
         snapshot.inventory,
         new Set(steps.environments),
         new Map(),
+        new Set(steps.released),
       )
     : {
         deployed: { asgs: [], members: [] },
