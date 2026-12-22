@@ -1,9 +1,20 @@
 import { objectWorkloads } from "./managed-asg.js";
 import { isDeepStrictEqual as equal } from "node:util";
 import { anyAddress, type Rule, type RuleBase } from "@nsgfw/model";
-import { required, resolveCoverage, type Member } from "./coverage.js";
-import { entirelyInside } from "./egress.js";
-import { addressUnion, firstOverlap, rangeReader } from "./prefixes.js";
+import {
+  addressSide,
+  required,
+  resolveCoverage,
+  type Member,
+} from "./coverage.js";
+import { entirelyInside, sideRanges } from "./egress.js";
+import { partitions } from "./packing.js";
+import {
+  addressUnion,
+  firstOverlap,
+  rangeReader,
+  type AddressRange,
+} from "./prefixes.js";
 import { targetInventory } from "./translation-result.js";
 import type { PlacementInventory } from "./types.js";
 
@@ -20,40 +31,44 @@ export function versionContext(
   const zones = byId(coverage.zones);
   const localFacts = targetInventory(inventory);
   function destinationProof(members: readonly Member[]) {
-    if (members.some((m) => m.any))
-      return { outside: true, v4: false, v6: false };
-    const addresses = addressUnion(
-      members.flatMap((m) => m.prefixes ?? []),
-      read,
-    );
     const own = new Map<string, ReturnType<typeof addressUnion>>();
-    const inside = (family: "ipv4" | "ipv6") =>
-      entirelyInside(
-        addresses.filter((r) => r.family === family),
-        coverage.space,
-        (id) => {
-          if (!own.has(id))
-            own.set(
-              id,
-              addressUnion(
-                members
-                  .filter((m) => m.zones.has(id))
-                  .flatMap(
-                    (m) =>
-                      m.externalAsg?.prefixesByZone.get(id) ?? m.prefixes ?? [],
-                  ),
-                read,
-              ),
-            );
-          return own.get(id);
-        },
-      );
-    const v4 = inside("ipv4");
-    const v6 = inside("ipv6");
+    const inside = (ranges: readonly AddressRange[]) =>
+      entirelyInside(ranges, coverage.space, (id) => {
+        if (!own.has(id))
+          own.set(
+            id,
+            addressUnion(
+              members
+                .filter((m) => m.zones.has(id))
+                .flatMap(
+                  (m) =>
+                    m.externalAsg?.prefixesByZone.get(id) ?? m.prefixes ?? [],
+                ),
+              read,
+            ),
+          );
+        return own.get(id);
+      });
+    const any = members.some((m) => m.any);
+    const outsideAddresses = any
+      ? []
+      : [...new Set(members.flatMap((m) => m.prefixes ?? []))].filter(
+          (prefix) => !inside([read(prefix)]),
+        );
     return {
-      outside: members.some((m) => !!m.tag || m.unknownPrefixes) || !v4 || !v6,
-      v4,
-      v6,
+      outside:
+        any ||
+        outsideAddresses.length > 0 ||
+        members.some((m) => !!m.tag || m.unknownPrefixes),
+      outsideAddresses,
+      asgVnets: members.flatMap((m) => m.externalAsg?.vnetId ?? []),
+      rows: (referenceVnet?: string) =>
+        partitions(addressSide(members, referenceVnet)).map(
+          ({ key, values }) => {
+            const ranges = sideRanges(values, read);
+            return { key, inside: !!ranges && inside(ranges) };
+          },
+        ),
     };
   }
   const destinations = new Map<
@@ -78,6 +93,18 @@ export function versionContext(
 }
 
 type Version = ReturnType<typeof versionContext>;
+type Proof = ReturnType<Version["ruleScope"]>["proof"];
+
+/** Step 5 decides per packed row, and one address outside Zones settles only
+ * its own row. Zones in the VNet of an ASG write the reference and pack other
+ * rows than the Zones elsewhere. No row can change while the same addresses
+ * lie outside, which spares most Rules the packing. */
+function proofChanges(before: Proof, after: Proof) {
+  if (equal(before.outsideAddresses, after.outsideAddresses)) return false;
+  return [undefined, ...new Set([...before.asgVnets, ...after.asgVnets])].some(
+    (vnet) => !equal(before.rows(vnet), after.rows(vnet)),
+  );
+}
 
 /** Whether a Zone's NSGs write ASG references. Only then does its inbound
  * deny toward an ASG object count as enforcement that lets Step 5 leave the
@@ -420,7 +447,12 @@ export function dependencies(
     const selectorsChanged =
       !equal(previous?.source, current?.source) ||
       !equal(previous?.destination, current?.destination);
-    const proofChanged = !equal(previous?.proof, current?.proof);
+    // Changed selectors already cover every Zone that a new proof could reach.
+    const proofChanged =
+      !selectorsChanged &&
+      !!previous &&
+      !!current &&
+      proofChanges(previous.proof, current.proof);
     const referenceSwitched =
       denyNearSwitch &&
       [previous, current].some(
