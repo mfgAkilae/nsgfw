@@ -44,10 +44,12 @@ import {
   pendingManagedAsgMembers,
 } from "./deployment-managed-asg.js";
 import {
+  currentPins,
   deployedMembership,
   memberWrite,
   memberWriteKinds,
   seedAdoptedAsgs,
+  subscriptionOwners,
 } from "./deployment-members.js";
 
 import type { LeaseGuard } from "./deployment-lease.js";
@@ -160,12 +162,17 @@ async function deploymentInputs(
   }>`select o.snapshot->'vnets' vnets from network_observation o join environment e on e.id=o.environment_id where o.complete and e.tenant_id=${tenant}`.execute(
     trx,
   );
-  const addresses = (
+  const pins = (
     await versionEntities(trx, planVersion, await ruleBaseIntervals(trx))
       .where("kind", "=", "address")
       .where(sql<boolean>`value->>'kind'='managedAsg'`)
       .execute()
   ).flatMap((v) => (v.kind === "address" ? [v.value] : []));
+  const { addresses, released } = currentPins(
+    pins,
+    zones,
+    pins.length ? await subscriptionOwners(trx, tenant) : [],
+  );
   const asgMembers = pinnedAsgMembers(stored.inventory, addresses);
   const membership = await deployedMembership(trx, tenant);
   const adopted = new Map(
@@ -180,6 +187,7 @@ async function deploymentInputs(
       stored.inventory,
       stepping,
       asgMembers,
+      released,
     );
   // Only membership that member steps cannot write still holds writes.
   const stepped = new Set(
@@ -189,7 +197,10 @@ async function deploymentInputs(
   );
   const members = (
     await pendingManagedAsgMembers(trx, tenant, addresses)
-  ).filter((m) => !stepping.has(m.owner) || !stepped.has(m.asg));
+  ).filter(
+    (m) =>
+      !released.has(m.asg) && (!stepping.has(m.owner) || !stepped.has(m.asg)),
+  );
   const target: WriteState = {
     ...versionWriteState({
       base: { zones },

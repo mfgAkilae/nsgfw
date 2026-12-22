@@ -1052,6 +1052,7 @@ it.runIf(!!process.env.NSGFW_039A_ROOT)(
         "055-terraform-member-imports",
         "056-preview-address-lists",
         "057-nsg-barriers",
+        "059-left-members",
       ]);
       await restartServer("app", {});
       await saveNetworkRead(db, envId, revision, network);
@@ -1487,6 +1488,64 @@ it.each(["session", "membership"] as const)(
   30000,
 );
 
+/** The subscription of the fixture Zone leaves its Environment. For a re-home
+ * a second Environment holds it and has read the network. */
+async function leaveEnvironment(
+  network: NetworkObservation,
+  action: "forget" | "rehome",
+) {
+  let destination: string | undefined;
+  const membership = await db
+    .selectFrom("environment_member")
+    .selectAll()
+    .where("environment_id", "=", envId)
+    .executeTakeFirstOrThrow();
+  await db
+    .deleteFrom("environment_member")
+    .where("environment_id", "=", envId)
+    .execute();
+  // The Environment check marks a read of the old subscriptions incomplete.
+  await sql`update network_observation set complete=false where environment_id=${envId}`.execute(
+    db,
+  );
+  if (action === "rehome") {
+    destination = randomUUID();
+    const old = await db
+      .selectFrom("environment")
+      .selectAll()
+      .where("id", "=", envId)
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("environment")
+      .values({
+        ...old,
+        id: destination,
+        name: "New Environment",
+        scope: JSON.stringify(old.scope),
+      })
+      .execute();
+    await db
+      .insertInto("environment_member")
+      .values({ ...membership, environment_id: destination })
+      .execute();
+    const reader: DriftReader = {
+      authorize: async () => {},
+      authorizeMembership: async () => {},
+      inventory: () => Promise.resolve(network),
+      changes: () => Promise.resolve(new Set()),
+      observe: () => Promise.resolve([]),
+      securityLayers: () =>
+        Promise.resolve({
+          avnm: new Map(),
+          nic: new Map(),
+          applicability: new Map(),
+        }),
+    };
+    await runDriftCheck(db, tenantId, destination, reader);
+  }
+  return destination;
+}
+
 it.each(["remove", "forget", "rehome"] as const)(
   "resolves a verified inventory flag through a reviewed %s",
   async (action) => {
@@ -1497,50 +1556,7 @@ it.each(["remove", "forget", "rehome"] as const)(
     if (action === "remove") {
       await poll({ ...network, subnets: [] });
     } else {
-      const membership = await db
-        .selectFrom("environment_member")
-        .selectAll()
-        .where("environment_id", "=", envId)
-        .executeTakeFirstOrThrow();
-      await db
-        .deleteFrom("environment_member")
-        .where("environment_id", "=", envId)
-        .execute();
-      if (action === "rehome") {
-        destination = randomUUID();
-        const old = await db
-          .selectFrom("environment")
-          .selectAll()
-          .where("id", "=", envId)
-          .executeTakeFirstOrThrow();
-        await db
-          .insertInto("environment")
-          .values({
-            ...old,
-            id: destination,
-            name: "New Environment",
-            scope: JSON.stringify(old.scope),
-          })
-          .execute();
-        await db
-          .insertInto("environment_member")
-          .values({ ...membership, environment_id: destination })
-          .execute();
-        const reader: DriftReader = {
-          authorize: async () => {},
-          authorizeMembership: async () => {},
-          inventory: () => Promise.resolve(network),
-          changes: () => Promise.resolve(new Set()),
-          observe: () => Promise.resolve([]),
-          securityLayers: () =>
-            Promise.resolve({
-              avnm: new Map(),
-              nic: new Map(),
-              applicability: new Map(),
-            }),
-        };
-        await runDriftCheck(db, tenantId, destination, reader);
-      }
+      destination = await leaveEnvironment(network, action);
     }
     expect((await proposals()).rows).toHaveLength(0);
     const url = "/api/zones/" + zone.id + "/removal";
@@ -1613,6 +1629,160 @@ it.each(["remove", "forget", "rehome"] as const)(
         true,
       );
   },
+);
+
+it.each(["forget", "rehome"] as const)(
+  "plans no member step for the Managed ASGs of a subscription that left, after a reviewed %s",
+  async (action) => {
+    const admin = await session(randomUUID());
+    await allowCommit(admin);
+    const network = externalAsgNetwork();
+    const idle = network.subnets[1];
+    if (!idle) throw new Error("Missing fixture subnet");
+    addWorkloads(network, zone.subnetId, idle.id);
+    await poll(network);
+    await db
+      .insertInto("permission_check")
+      .values({
+        environment_id: envId,
+        scope: "/subscriptions/" + subscriptionId,
+        role: "Writer",
+        asg_writer: JSON.stringify({ missing: [], unverified: [] }),
+        missing: [],
+        unverified: [],
+      })
+      .execute();
+    const nicId = network.networkInterfaces.find(
+      (n) => n.name === "web-primary",
+    )?.id;
+    if (!nicId) throw new Error("Missing fixture network interface");
+    const object = await app.inject({
+      method: "PUT",
+      url: "/api/objects/addresses/payments",
+      cookies: admin,
+      headers: { origin },
+      payload: {
+        token: (await workspace(admin)).token,
+        verb: "create",
+        object: {
+          id: "payments",
+          name: "Payments",
+          kind: "managedAsg",
+          workloads: [nicId],
+        },
+      },
+    });
+    expect(object.statusCode, object.body).toBe(200);
+    const access = await edit(admin, "access", "Payments access", "create", {
+      source: ["payments"],
+      destination: [zone.id],
+      action: "allow",
+    });
+    const published = await post(app, admin, access);
+    expect(published.statusCode, published.body).toBe(201);
+    // Its Deployment confirmed the Managed ASG and the membership.
+    const asgId = externalAsgId.replace(/aks$/, "asg-payments-estate");
+    const vnetId = zone.vnetId.toLowerCase();
+    for (const [kind, id, value, state] of [
+      [
+        "asg",
+        asgId,
+        { id: asgId, environmentId: envId, vnetId, location: "eastus" },
+        { kind: "asg", location: "eastus", tags: { "nsgfw-managed-by": "id" } },
+      ],
+      [
+        "nic",
+        nicId,
+        {
+          nicId,
+          environmentId: envId,
+          vnetId,
+          ips: ["10.26.2.10"],
+          asgs: [asgId],
+          region: "eastus",
+        },
+        { kind: "nic", asgs: [asgId], managed: [asgId] },
+      ],
+    ] as const)
+      await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state)
+        values(${envId},${kind},${id},${JSON.stringify(value)}::jsonb,${JSON.stringify(state)}::jsonb)`.execute(
+        db,
+      );
+    const destination = await leaveEnvironment(network, action);
+    const url = "/api/zones/" + zone.id + "/removal";
+    const { token } = (await app.inject({ url, cookies: admin })).json<{
+      token: string;
+    }>();
+    const stage = await app.inject({
+      url,
+      method: "POST",
+      cookies: admin,
+      headers: { origin },
+      payload: { token, resolution: action, removeReferences: true },
+    });
+    expect(stage.statusCode, stage.body).toBe(204);
+    await readyPreview(admin);
+    const memberSteps = async (draft: { setId: string; revision: number }) =>
+      (
+        await app.inject({
+          url:
+            "/api/change-sets/" +
+            draft.setId +
+            "/previews/" +
+            String(draft.revision),
+          cookies: admin,
+        })
+      )
+        .json<{ artifact: { plan: { writes: { kind: string }[] } } }>()
+        .artifact.plan.writes.filter((w) =>
+          ["createAsg", "deleteAsg", "updateNic"].includes(w.kind),
+        );
+    const draft = (
+      await app.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: admin,
+      })
+    ).json<{ setId: string; revision: number; token: string }>();
+    expect(await memberSteps(draft)).toEqual([]);
+    const result = await post(app, admin, {
+      ...draft,
+      description: action + " flagged Zone",
+    });
+    expect(result.statusCode, result.body).toBe(201);
+    expect(
+      (
+        await sql`select environment_id environment,kind,value->>'environmentId' owner from deployed_member order by kind`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual(
+      destination
+        ? ["asg", "nic"].map((kind) => ({
+            environment: destination,
+            kind,
+            owner: destination,
+          }))
+        : [],
+    );
+    const { rows: pins } = await sql<{
+      owner: string;
+    }>`select w->>'environmentId' owner from rule_base_value v,lateral jsonb_array_elements(v.managed_asg->'workloads') w
+      where v.kind='managedAddress' and v.end_version is null`.execute(db);
+    expect(pins).toEqual([{ owner: destination ?? envId }]);
+    if (destination)
+      await sql`update permission_check set environment_id=${destination} where environment_id=${envId}`.execute(
+        db,
+      );
+    // The next Change set does not create the ASG in the old Environment.
+    expect(
+      await memberSteps(
+        await edit(admin, "later", "Later Rule", "create", {
+          source: ["payments"],
+        }),
+      ),
+    ).toEqual([]);
+  },
+  30000,
 );
 
 it("prepares one scoped Adopt from fake ARM reads and denies a single-Zone editor after the other Zone changes", async () => {

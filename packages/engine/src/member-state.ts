@@ -102,15 +102,19 @@ export function memberStepFailure(
 
 /** ADR 0024: Deployed and target membership of the Environments that run
  * member steps. A Managed ASG that is being deleted is referenced only by
- * Deployed NSGs, so its Deployed members become its pins. */
+ * Deployed NSGs, so its Deployed members become its pins. A released ASG lies
+ * in a subscription that left its Environment, so no member step writes it. */
 export function memberStepStates(
   deployed: MemberState,
   addresses: RuleBase["addresses"],
   inventory: Pick<PlacementInventory, "subnets" | "networkInterfaces">,
   environments: ReadonlySet<string>,
   asgMembers: Map<string, string[]>,
+  released: ReadonlySet<string> = new Set(),
 ) {
-  const desired = targetMembership(addresses, inventory);
+  const kept = (a: ManagedAsgState) => !released.has(key(a.id));
+  const pins = targetMembership(addresses, inventory);
+  const desired = { ...pins, asgs: pins.asgs.filter(kept) };
   // Azure binds membership to the network interface, not to the address it
   // had when the member step was written. An adopt can move that address.
   const pinned = new Map(desired.members.map((m) => [key(m.nicId), m.ips]));
@@ -124,7 +128,7 @@ export function memberStepStates(
       );
   const before = membershipIn(
     {
-      asgs: deployed.asgs,
+      asgs: deployed.asgs.filter(kept),
       members: deployed.members.map((m) => ({
         ...m,
         ips: pinned.get(key(m.nicId)) ?? m.ips,

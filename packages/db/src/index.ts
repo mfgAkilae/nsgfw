@@ -91,6 +91,7 @@ import * as recoveryAutoMerge from "./migrations/054-recovery-automerge.js";
 import * as terraformMemberImports from "./migrations/055-terraform-member-imports.js";
 import * as previewAddressLists from "./migrations/056-preview-address-lists.js";
 import * as nsgBarriers from "./migrations/057-nsg-barriers.js";
+import * as leftMembers from "./migrations/059-left-members.js";
 import * as externalAsg from "./migrations/039b-external-asg.js";
 import * as alerts from "./migrations/041-alert-notifications.js";
 import * as precheckWaivers from "./migrations/043-precheck-waivers.js";
@@ -287,6 +288,7 @@ const migrations = {
   "055-terraform-member-imports": terraformMemberImports,
   "056-preview-address-lists": previewAddressLists,
   "057-nsg-barriers": nsgBarriers,
+  "059-left-members": leftMembers,
 } satisfies Record<string, Migration>;
 
 const runtimeConnections = new WeakMap<Kysely<Database>, string>();

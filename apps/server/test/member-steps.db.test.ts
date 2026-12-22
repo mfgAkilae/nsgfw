@@ -1069,6 +1069,7 @@ it.runIf(!!process.env.NSGFW_039C_ROOT)(
         "055-terraform-member-imports",
         "056-preview-address-lists",
         "057-nsg-barriers",
+        "059-left-members",
       ]);
       // The replica that is still running cannot claim the Environment.
       await old.deploy(tenantId, envId);

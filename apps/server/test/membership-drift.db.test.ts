@@ -41,6 +41,7 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { memberDriftBaseline } from "../../../packages/db/src/member-drift.js";
+import { up as releaseLeftMembers } from "../../../packages/db/src/migrations/059-left-members.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { recoveryDifferences } from "../src/recovery-differences.js";
@@ -2915,3 +2916,211 @@ it("refuses to dispatch an accepted membership Overwrite once an External ASG ob
     (await sql`select consumed from drift_overwrite`.execute(db)).rows,
   ).toEqual([{ consumed: true }]);
 }, 60000);
+
+/** The fixture subscription leaves the Environment, which keeps another one.
+ * A destination is a second Environment that now holds the subscription. */
+async function leaveSubscription(destination?: string) {
+  const left = "/subscriptions/" + subscriptionId;
+  if (destination) {
+    const old = await db
+      .selectFrom("environment")
+      .selectAll()
+      .where("id", "=", envId)
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("environment")
+      .values({
+        ...old,
+        id: destination,
+        name: "Destination",
+        scope: JSON.stringify(old.scope),
+      })
+      .execute();
+    await sql`update environment_member set environment_id=${destination} where environment_id=${envId} and resource=${left}`.execute(
+      db,
+    );
+  } else
+    await sql`delete from environment_member where environment_id=${envId} and resource=${left}`.execute(
+      db,
+    );
+  await sql`insert into environment_member(environment_id,resource) values(${envId},${"/subscriptions/" + randomUUID()})`.execute(
+    db,
+  );
+  await sql`update environment set inventory='verified'`.execute(db);
+}
+/** Publish a Version that forgets or re-homes the given flagged Zones. The
+ * pins of the Managed ASGs still name the old Environment, as an older
+ * replica publishes them. */
+async function resolveFlags(
+  number: number,
+  resolved: Zone[],
+  remaining: Zone[],
+  destination?: string,
+) {
+  const setId = randomUUID();
+  const kept = [
+    ...remaining,
+    ...(destination
+      ? resolved.map((z) => ({ ...z, environmentId: destination }))
+      : []),
+  ];
+  const snapshot: TranslationSnapshot = {
+    ...v1,
+    base: { ...v1.base, zones: kept },
+    nsgs: v1.nsgs.filter((n) => kept.some((z) => z.id === n.zoneId)),
+  };
+  await db.transaction().execute(async (trx) => {
+    await publicationLock.execute(trx);
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${number - 1},${resolved.length})`.execute(
+      trx,
+    );
+    for (const [i, z] of resolved.entries())
+      await sql`insert into zone_operation(set_id,revision,zone_id,author_tenant,author_id,verb,value,pins)
+        values(${setId},${i + 1},${z.id},${tenantId},${actor.id},${destination ? "edit" : "remove"},
+        ${JSON.stringify(destination ? { ...z, environmentId: destination } : z)}::jsonb,
+        ${JSON.stringify({ resolution: { action: destination ? "rehome" : "forget", source: envId, ...(destination && { destination }) } })}::jsonb)`.execute(
+        trx,
+      );
+    await publishVersion(
+      trx,
+      number,
+      actor,
+      { setId, revision: resolved.length, token: "test", description: "Flags" },
+      ruleBaseValues(snapshot.base),
+      [
+        ...translationValues(snapshot),
+        { kind: "setting", id: "settleSeconds", value: 1 },
+      ],
+      "0".repeat(64),
+      snapshot,
+      () => {},
+    );
+  });
+}
+async function memberRows() {
+  return (
+    await sql<{
+      environment: string;
+      kind: string;
+      owner: string;
+    }>`select environment_id environment,kind,value->>'environmentId' owner from deployed_member order by kind,resource_id`.execute(
+      db,
+    )
+  ).rows;
+}
+const membersOf = (environment: string) =>
+  ["asg", "asg", "nic", "nic"].map((kind) => ({
+    environment,
+    kind,
+    owner: environment,
+  }));
+async function reconcile(drift: Estate["drift"], environment: string) {
+  await sql`update drift_check set polled_through=now(),reconciled_through=now()-interval '2 days'`.execute(
+    db,
+  );
+  await drift.observe(tenantId, environment);
+  return (
+    await sql`select unavailable,reconciled_through>now()-interval '1 day' reconciled from drift_check where environment_id=${environment}`.execute(
+      db,
+    )
+  ).rows;
+}
+
+it.each(["forget", "rehome"] as const)(
+  "%s of the last flagged Zone of a VNet takes its Managed ASGs, memberships and their Drift out of the old Environment",
+  async (action) => {
+    const { fake, jobs, drift, sent } = await estate();
+    await publish(1, v1);
+    await deploy(jobs, 1, "deployed");
+    await drift.observe(tenantId, envId);
+    nic(fake, "vm-web2").set(asgId("batch"), asgId("admins"));
+    await poll(drift, fake, nicId("vm-web2"));
+    expect(await drifts()).toHaveLength(1);
+    const destination = action === "rehome" ? randomUUID() : undefined;
+    await leaveSubscription(destination);
+
+    // The other Zone of the VNet is still flagged: its rows have to wait.
+    await resolveFlags(2, [zone], [data]);
+    expect(await memberRows()).toEqual(membersOf(envId));
+    expect(await drifts()).toHaveLength(1);
+
+    sent.length = 0;
+    await resolveFlags(3, [data], [], destination);
+    expect(await memberRows()).toEqual(
+      destination ? membersOf(destination) : [],
+    );
+    const { rows: open } = await sql<{
+      environment: string;
+      owner: string;
+    }>`select environment_id environment,member->>'environmentId' owner from resource_drift`.execute(
+      db,
+    );
+    expect(open).toEqual(
+      destination ? [{ environment: destination, owner: destination }] : [],
+    );
+
+    // The Commit queues the old Environment, which no longer writes there.
+    await sql`insert into arm_deployment(environment_id,version) values(${envId},3) on conflict do nothing`.execute(
+      db,
+    );
+    await deploy(jobs, 3, "deployed");
+    expect(await reconcile(drift, envId)).toEqual([
+      { unavailable: false, reconciled: true },
+    ]);
+    if (destination) {
+      nic(fake, "vm-web2").set(asgId("batch"));
+      expect(await reconcile(drift, destination)).toEqual([
+        { unavailable: false, reconciled: true },
+      ]);
+      await jobs.deploy(tenantId, destination);
+    }
+    expect(sent).toEqual([]);
+    expect(
+      (
+        await sql`select kind,resource_id from arm_resource_write where version>1 and kind in ('createAsg','deleteAsg','updateNic')`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([]);
+
+    // An installation that resolved its flags before migration 059.
+    await sql`delete from deployed_member`.execute(db);
+    for (const row of deployedMembers(envId))
+      await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state)
+        values(${envId},${row.kind},${row.id},${JSON.stringify(row.value)}::jsonb,${JSON.stringify(row.state)}::jsonb)`.execute(
+        db,
+      );
+    await db.transaction().execute((trx) => releaseLeftMembers(trx));
+    expect(await memberRows()).toEqual(
+      destination ? membersOf(destination) : [],
+    );
+  },
+  60000,
+);
+function deployedMembers(environmentId: string) {
+  const vnetId = zone.vnetId.toLowerCase();
+  return [
+    ...["admins", "batch"].map((name) => ({
+      kind: "asg",
+      id: asgId(name),
+      value: { id: asgId(name), environmentId, vnetId, location: "eastus" },
+      state: { kind: "asg", location: "eastus", tags: {} },
+    })),
+    ...[
+      ["vm-web1", "admins"],
+      ["vm-web2", "batch"],
+    ].map(([name = "", asg = ""]) => ({
+      kind: "nic",
+      id: nicId(name),
+      value: {
+        nicId: nicId(name),
+        environmentId,
+        vnetId,
+        ips: [ips[name]],
+        asgs: [asgId(asg)],
+        region: "eastus",
+      },
+      state: { kind: "nic", asgs: [asgId(asg)], managed: [asgId(asg)] },
+    })),
+  ];
+}

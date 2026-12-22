@@ -42,6 +42,8 @@ import {
   adoptedAsgSeeds,
   adoptsInPlace,
   confirmedMembership,
+  currentPins,
+  subscriptionOwners,
   withAdoptedSeeds,
 } from "./deployment-members.js";
 import { baseline } from "./version-values.js";
@@ -440,6 +442,7 @@ export async function observedPreviewState(
   return {
     resources,
     members,
+    subscriptions: await subscriptionOwners(trx, tenantId),
     memberEnvironments: steps.rows.map((r) => r.id),
     terraformEnvironments: steps.rows.flatMap((r) =>
       r.terraform ? [r.id] : [],
@@ -455,10 +458,18 @@ export type PreviewSource = NonNullable<
  * Preview replay the same stable-ID operations in their stored order. */
 export function materializePreview(source: PreviewSource): DraftInput {
   const { base, rules, objects, stored, resources, observedVnets } = source;
-  const baseline = previewRuleBase(base, source.internalAddressSpace);
+  const published = previewRuleBase(base, source.internalAddressSpace);
+  const zones = replayZones(published.zones, source.zones);
+  // The pins on both sides name the Environment that writes them now, so a
+  // re-home shows no change of membership.
+  const pins = (addresses: typeof published.addresses) =>
+    currentPins(addresses, zones, source.subscriptions);
+  const { addresses } = pins(published.addresses);
+  const baseline =
+    addresses === published.addresses ? published : { ...published, addresses };
   const candidate = {
     ...baseline,
-    zones: replayZones(baseline.zones, source.zones),
+    zones,
     internalAddressSpace:
       source.spaceEdits.at(-1)?.prefixes ?? baseline.internalAddressSpace,
     addresses: [
@@ -524,6 +535,8 @@ export function materializePreview(source: PreviewSource): DraftInput {
     });
     applyObject(candidate, o.kind, o.object_id, o.value);
   }
+  const current = pins(candidate.addresses);
+  candidate.addresses = current.addresses;
   const releases = source.zones.filter(
     (z) => z.verb === "remove" && z.pins.resolution,
   );
@@ -625,6 +638,7 @@ export function materializePreview(source: PreviewSource): DraftInput {
     memberSteps: {
       environments: source.memberEnvironments,
       deployed: confirmedMembership(members),
+      ...(current.released.size && { released: [...current.released] }),
     },
     terraformEnvironments: source.terraformEnvironments,
     engineReview: source.retranslationEngine ? "proposal" : "ordinary",
