@@ -329,57 +329,81 @@ it("closes an expired allow Rule on every NSG but the one with Drift", async () 
   expect(env.fake.writes).toHaveLength(sent);
 }, 90_000);
 
-it("closes an expired allow Rule next to an External ASG that leaves no proof", async () => {
-  const { env, blue, green, rules, open, expire } = await temporaryAccess();
-  rules(blue).push(portal);
-  // A selector with an IPv6 member cannot prove what the write to Green closes.
-  const asg = {
-    id: green.replace(/networkSecurityGroups.*/, "applicationSecurityGroups/a"),
-    ipv6OnlyMemberIds: [],
-    members: [
-      {
-        id: "nic",
-        addresses: [{ subnetId: env.blue, address: "fd00::4" }],
-      },
-    ],
-  };
-  const row = {
-    name: "external",
-    priority: 100,
-    access: "allow",
-    protocol: "Tcp",
-    source: [asg.id],
-    sourcePartition: ["asg", 0],
-    destination: ["*"],
-    destinationPorts: { from: 22, to: 22 },
-  };
-  await sql`update deployed_state set value=jsonb_insert(value,'{inbound,0}',${JSON.stringify(row)}::jsonb)
+it.each([
+  ["", false],
+  [" after a Commit that leaves the Environment as it is", true],
+] as const)(
+  "closes an expired allow Rule next to an External ASG that leaves no proof%s",
+  async (_, unrelated) => {
+    const { env, blue, green, rules, open, expire } = await temporaryAccess();
+    if (unrelated) {
+      const disabled = await edit(env.owner, "disabled", "Disabled", "create", {
+        action: "allow",
+        source: [anyAddress.id],
+        destination: [anyAddress.id],
+        enabled: false,
+      });
+      expect((await post(app, env.owner, disabled)).statusCode).toBe(201);
+      expect(await env.deploy()).toMatchObject({
+        version: 3,
+        status: "deployed",
+      });
+    }
+    const version = unrelated ? 5 : 4;
+    rules(blue).push(portal);
+    // A selector with an IPv6 member cannot prove what the write to Green closes.
+    const asg = {
+      id: green.replace(
+        /networkSecurityGroups.*/,
+        "applicationSecurityGroups/a",
+      ),
+      ipv6OnlyMemberIds: [],
+      members: [
+        {
+          id: "nic",
+          addresses: [{ subnetId: env.blue, address: "fd00::4" }],
+        },
+      ],
+    };
+    const row = {
+      name: "external",
+      priority: 100,
+      access: "allow",
+      protocol: "Tcp",
+      source: [asg.id],
+      sourcePartition: ["asg", 0],
+      destination: ["*"],
+      destinationPorts: { from: 22, to: 22 },
+    };
+    await sql`update deployed_state set value=jsonb_insert(value,'{inbound,0}',${JSON.stringify(row)}::jsonb)
     where environment_id=${env.id} and resource_id=${green}`.execute(db);
-  await expire();
-  await sql`update version_fact set value=value-'externalAsgs'||'["externalAsgs"]'::jsonb where kind='inventoryFields' and end_version is null`.execute(
-    db,
-  );
-  await db
-    .insertInto("version_fact")
-    .values({
-      kind: "inventory",
-      id: "externalAsgs/" + asg.id,
-      value: JSON.stringify({ field: "externalAsgs", entry: asg }),
-      first_version: 4,
-      end_version: null,
-    })
-    .execute();
-  expect(await env.deploy()).toMatchObject({
-    version: 4,
-    status: "failed",
-    error: "Drift: " + blue,
-  });
-  expect((await env.writes(4)).map((w) => w.status)).toEqual([
-    "failed",
-    "confirmed",
-  ]);
-  expect(open(green)).toBe(false);
-}, 90_000);
+    await expire();
+    await sql`update version_fact set value=value-'externalAsgs'||'["externalAsgs"]'::jsonb where kind='inventoryFields' and end_version is null`.execute(
+      db,
+    );
+    await db
+      .insertInto("version_fact")
+      .values({
+        kind: "inventory",
+        id: "externalAsgs/" + asg.id,
+        value: JSON.stringify({ field: "externalAsgs", entry: asg }),
+        first_version: version,
+        end_version: null,
+      })
+      .execute();
+    expect(await env.deploy()).toMatchObject({
+      version,
+      status: "failed",
+      error: "Drift: " + blue,
+    });
+    expect((await env.writes(version)).map((w) => w.status)).toEqual([
+      "failed",
+      "confirmed",
+    ]);
+    expect(open(green)).toBe(false);
+  },
+  90_000,
+);
 
 it("tries the writes of an expired allow Rule past a deny Policy finding", async () => {
   let deny = false;

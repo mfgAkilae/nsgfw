@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  createTranslationSnapshot,
   closesOnlyNsgWrites,
+  closingNsgWrites,
+  createTranslationSnapshot,
   evaluateFlow,
   versionWriteState,
   planWrites,
@@ -425,6 +426,46 @@ describe("Deployment write order", () => {
     expect(
       closes(nsg("web", [group], [unknown]), nsg("web", [], [unknown]), asg),
     ).toBe(false);
+  });
+  it("proves each closing write on its own and reads the Deployed state once", () => {
+    const policies = [nsg("web", [row("ssh")]), nsg("api", [row("ssh")])];
+    let reads = 0;
+    const deployed: WriteState = {
+      ...state(policies),
+      get nsgs() {
+        reads++;
+        return policies;
+      },
+    };
+    const update = (id: string, policy: PlanPolicy | null) => ({
+      resourceId: id,
+      kind: "updateNsg",
+      policy,
+    });
+    const closing = [update("WEB", nsg("web")), update("api", nsg("api"))];
+    const other = [
+      update("web", nsg("web", [row("any", { destinationPorts: "*" })])),
+      update("web", nsg("web", [row("ssh")])),
+      update("web", null),
+      update("unknown", nsg("unknown")),
+      { ...update("web", nsg("web")), kind: "createNsg" },
+    ];
+    const proven = closingNsgWrites(deployed, [...other, ...closing], {});
+    expect([...proven]).toEqual(closing);
+    expect(reads).toBe(1);
+    for (const write of [...other, ...closing])
+      expect(closesOnlyNsgWrites(deployed, [write], {})).toBe(
+        proven.has(write),
+      );
+    // A Terraform plan may carry a write that changes no traffic.
+    const [, unchanged] = other;
+    expect(
+      closesOnlyNsgWrites(
+        deployed,
+        [...closing, ...(unchanged ? [unchanged] : [])],
+        {},
+      ),
+    ).toBe(true);
   });
   it("batches a narrower IPv4 allow when the new ASG reference can also match IPv6", () => {
     const host = "10.0.2.231";

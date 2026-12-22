@@ -4,6 +4,7 @@ import { sql, type Kysely } from "kysely";
 import {
   armSecurityRules,
   closesOnlyNsgWrites,
+  closingNsgWrites,
   planWrites,
   pinnedAsgMembers,
   remainingSettleDependencies,
@@ -316,9 +317,9 @@ export async function terraformPlanClosesOnly(
 /** The unfinished writes of a closing Commit of the tool that stage 2 treats
  * on their own (ADR 0022), or null for any other Commit. The mark of the
  * Commit describes only its own change, while the plan also carries what
- * earlier Deployments did not deliver. So every Commit since the last
- * complete Deployment must carry the mark, or the write itself must prove
- * that it only closes traffic. */
+ * earlier Deployments did not deliver. So no Commit without the mark since
+ * the last complete Deployment may have changed a resource that this one
+ * writes, or the write itself must prove that it only closes traffic. */
 export async function closingWrites(
   db: Kysely<Database>,
   tenant: string,
@@ -327,13 +328,12 @@ export async function closingWrites(
 ): Promise<ReadonlySet<string> | null> {
   const {
     rows: [plan],
-  } = await sql<{ version: number; marked: boolean; onlyMarked: boolean }>`
-    select p.version,(select terraform_close_only from version_commit where number=d.version) marked,
-      not exists(select from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}
-        and not c.terraform_close_only and c.number<=p.version and c.number>coalesce((select max(done.version) from arm_deployment done
-          where done.environment_id=d.environment_id and done.version<d.version and done.status='deployed'),0)) "onlyMarked"
-    from arm_deployment d cross join lateral(select greatest(d.version,d.plan_version) version) p
-    where d.environment_id=${env} and d.version=${version}`.execute(db);
+  } = await sql<{ version: number; marked: boolean }>`
+    select greatest(d.version,d.plan_version) version,
+      (select terraform_close_only from version_commit where number=d.version) marked
+    from arm_deployment d where d.environment_id=${env} and d.version=${version}`.execute(
+    db,
+  );
   if (!plan?.marked) return null;
   const { rows } = await sql<{
     id: string;
@@ -343,7 +343,8 @@ export async function closingWrites(
   }>`select id,resource_id as "resourceId",kind,engine_value as policy from arm_resource_write
     where environment_id=${env} and version=${version} and status in ('pending','failed')
       and id not like 'overwrite/%' and kind<>${memberBarrier}`.execute(db);
-  if (plan.onlyMarked) return new Set(rows.map((write) => write.id));
+  if (!(await carriesUnmarked(db, tenant, env, version, plan.version)))
+    return new Set(rows.map((write) => write.id));
   try {
     const { deployed, facts } = await deployedPlanInputs(
       db,
@@ -351,14 +352,54 @@ export async function closingWrites(
       plan.version,
     );
     return new Set(
-      rows.flatMap((write) =>
-        closesOnlyNsgWrites(deployed, [write], facts) ? [write.id] : [],
-      ),
+      Array.from(closingNsgWrites(deployed, rows, facts), ({ id }) => id),
     );
   } catch {
     // Missing or ambiguous policy inputs cannot earn the exemption.
     return new Set();
   }
+}
+
+/** Whether a Commit without the mark can have left something undelivered that
+ * this Deployment writes. A re-home brings what the Environment before did
+ * not deliver, and member steps follow the Zones of their VNet, so a changed
+ * Zone also counts for its NSG and for every member write. */
+async function carriesUnmarked(
+  db: Kysely<Database>,
+  tenant: string,
+  env: string,
+  version: number,
+  planVersion: number,
+) {
+  const { rows: commits } = await sql<{ number: number }>`
+    select c.number from version_commit c join change_set s on s.id=c.set_id
+    where s.tenant_id=${tenant} and not c.terraform_close_only and c.number<=${planVersion}
+      and c.number>coalesce((select max(done.version) from arm_deployment done
+        where done.environment_id=${env} and done.version<${version} and done.status='deployed'),0)`.execute(
+    db,
+  );
+  if (!commits.length) return false;
+  const numbers = sql`any(${commits.map((c) => c.number)}::int[])`;
+  const intervals = await ruleBaseIntervals(db);
+  const { rows } = await sql`
+    with written as materialized (
+      select lower(resource_id) id,kind=any(${memberWriteKinds}::text[]) member from arm_resource_write
+      where environment_id=${env} and version=${version} and id not like 'overwrite/%' and kind<>${memberBarrier}
+    ), entity as materialized (
+      select v.kind,v.value from ${intervals} v
+      where v.kind in ('zone','address') and (v.first_version=${numbers} or v.end_version=${numbers})
+    ), changed as (
+      select lower(coalesce(f.value->>'nsg',f.value->>'managedNsgId')) id from version_fact f
+      where f.kind in ('nsg','nsgRule') and (f.first_version=${numbers} or f.end_version=${numbers})
+      union all select lower(id) from entity z,lateral (values(z.value->>'subnetId'),(z.value->>'managedNsgId')) r(id) where z.kind='zone'
+      union all select lower(id) from entity a,lateral jsonb_array_elements(a.value->'workloads') w,
+        lateral (values(w->>'id'),(w->>'managedAsgId')) r(id) where a.value->>'kind'='managedAsg'
+    )
+    -- As a join, PostgreSQL compares every write with every changed Rule.
+    select where exists(select id from written intersect select id from changed)
+      or exists(select from entity z where z.kind='zone' and z.value->>'environmentId'=${env}
+        and exists(select from written where member))`.execute(db);
+  return rows.length > 0;
 }
 
 // A member write that an earlier release planned for a scale-set interface.

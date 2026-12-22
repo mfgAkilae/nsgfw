@@ -679,20 +679,39 @@ export function equalPolicyRules(observed: PlanPolicy, desired: PlanPolicy) {
 }
 export type ComparePolicyRules = typeof equalPolicyRules;
 
-/** Terraform batches any remaining plan that can open traffic. Only in-place
- * NSG changes with known policy inputs can prove a closing-only plan. */
-export function closesOnlyNsgWrites(
-  deployed: WriteState,
-  writes: readonly {
-    resourceId: string;
-    kind: string;
-    policy: PlanPolicy | null;
-  }[],
-  facts: Pick<WriteFacts, "pinnedVnets" | "observedVnets"> &
-    Pick<PlacementInventory, "externalAsgs">,
-) {
+type PolicyWrite = {
+  resourceId: string;
+  kind: string;
+  policy: PlanPolicy | null;
+};
+type ClosingFacts = Pick<WriteFacts, "pinnedVnets" | "observedVnets"> &
+  Pick<PlacementInventory, "externalAsgs">;
+
+/** What a write does to traffic against the Deployed state, or null when it
+ * can open traffic or leaves no proof. Only an in-place NSG change with known
+ * policy inputs can prove anything. */
+function policyWriteEffect(deployed: WriteState, facts: ClosingFacts) {
   const old = indexed(deployed.nsgs, (policy) => policy.managedNsgId);
   const vnets = pinnedPeerings(facts);
+  const subnetsByNsg = new Map<string, PlanSubnet[]>();
+  for (const subnet of deployed.subnets) {
+    if (!subnet.nsgId) continue;
+    const id = key(subnet.nsgId);
+    const subnets = subnetsByNsg.get(id) ?? [];
+    subnets.push(subnet);
+    subnetsByNsg.set(id, subnets);
+  }
+  const locals = new Map<string, ReturnType<typeof addressUnion>>();
+  const localOf = (vnetId: string) => {
+    const id = key(vnetId);
+    const local =
+      locals.get(id) ??
+      addressUnion(
+        vnetSpaces(id, { scopes: [{ managedNsgId: id, vnetId }], vnets }),
+      );
+    locals.set(id, local);
+    return local;
+  };
   // ASG pins list NIC IDs for IPv6-only members and every IP of each IPv4
   // member. Neither identifies which IPv6 configurations the selector matches.
   const asgs = pinnedAsgMembers({
@@ -707,16 +726,14 @@ export function closesOnlyNsgWrites(
         ),
     ),
   });
-  let closed = false;
-  for (const { kind, resourceId, policy } of writes) {
+  return ({ kind, resourceId, policy }: PolicyWrite) => {
     const id = key(resourceId);
     const before = old.get(id);
     if (kind !== "updateNsg" || !before || !policy || before.managed === false)
-      return false;
-    const subnets = deployed.subnets.filter(
-      (subnet) => subnet.nsgId && key(subnet.nsgId) === id,
-    );
-    if (!subnets.length) return false;
+      return null;
+    const subnets = subnetsByNsg.get(id);
+    if (!subnets) return null;
+    let effect: "closes" | "unchanged" = "unchanged";
     for (const direction of ["inbound", "outbound"] as const) {
       if (
         [...before[direction], ...policy[direction]].some(
@@ -727,32 +744,48 @@ export function closesOnlyNsgWrites(
               rule.destination.some((id) => !asgs.has(key(id)))),
         )
       )
-        return false;
+        return null;
       for (const subnet of subnets) {
-        const local = addressUnion(
-          vnetSpaces(id, {
-            scopes: [{ managedNsgId: id, vnetId: subnet.vnetId }],
-            vnets,
-          }),
-        );
         const deltas = policyDeltas(
           before,
           policy,
           direction,
           ["0.0.0.0/0", "::/0"],
-          {
-            local,
-            includeLoadBalancer: true,
-            asgs,
-          },
+          { local: localOf(subnet.vnetId), includeLoadBalancer: true, asgs },
           [],
         );
-        if (deltas.some((delta) => delta.access === "allow")) return false;
-        if (deltas.length) closed = true;
+        if (deltas.some((delta) => delta.access === "allow")) return null;
+        if (deltas.length) effect = "closes";
       }
     }
+    return effect;
+  };
+}
+
+/** Terraform batches any remaining plan that can open traffic. */
+export function closesOnlyNsgWrites(
+  deployed: WriteState,
+  writes: readonly PolicyWrite[],
+  facts: ClosingFacts,
+) {
+  const effectOf = policyWriteEffect(deployed, facts);
+  let closed = false;
+  for (const write of writes) {
+    const effect = effectOf(write);
+    if (!effect) return false;
+    if (effect === "closes") closed = true;
   }
   return closed;
+}
+
+/** The writes that closesOnlyNsgWrites proves each on its own. */
+export function closingNsgWrites<T extends PolicyWrite>(
+  deployed: WriteState,
+  writes: readonly T[],
+  facts: ClosingFacts,
+): Set<T> {
+  const effectOf = policyWriteEffect(deployed, facts);
+  return new Set(writes.filter((write) => effectOf(write) === "closes"));
 }
 
 /** Plan from what the subnets actually carry. An adopted or Retired NSG is an

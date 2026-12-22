@@ -20,7 +20,10 @@ import {
   translationValues,
 } from "../../../packages/db/src/version-values.js";
 import { publishVersion } from "../../../packages/db/src/versions.js";
-import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
+import {
+  closingWrites,
+  publicationLock,
+} from "../../../packages/db/src/deployment-plan.js";
 import { withDeploymentLease } from "../../../packages/db/src/deployment-lease.js";
 import { applyManualRecovery } from "../../../packages/db/src/instance-recovery.js";
 import {
@@ -220,6 +223,139 @@ async function estate() {
   };
   return { b, c, prefix, peOnly, independent, first, next, asg };
 }
+
+type Estate = Awaited<ReturnType<typeof estate>>;
+// ADR 0022: V1 is deployed everywhere, a person commits V2 and the tool a
+// closing V3. The writes carry no policy, so none proves that it closes.
+it.each<{
+  name: string;
+  exempt: boolean;
+  /** The Rules, Zones or membership that V2 changes. */
+  change: (e: Estate) => Partial<Record<"open" | "rehome", Zone>> & {
+    members?: true;
+  };
+  /** How V2 ended in the Environment of V3. */
+  second?: "deployed" | "running" | "failed" | "superseded";
+  env: (e: Estate) => string;
+  writes: (e: Estate) => [resource: string, kind: string, status?: string][];
+}>([
+  {
+    name: "a Rule in another Environment",
+    exempt: true,
+    change: (e) => ({ open: e.independent }),
+    env: (e) => e.b,
+    writes: (e) => [[e.prefix.managedNsgId, "updateNsg"]],
+  },
+  {
+    name: "an NSG that the Deployment does not write",
+    exempt: true,
+    change: (e) => ({ open: e.peOnly }),
+    second: "failed",
+    env: (e) => e.b,
+    writes: (e) => [[e.prefix.managedNsgId, "updateNsg"]],
+  },
+  {
+    name: "a deployed opening",
+    exempt: true,
+    change: (e) => ({ open: e.prefix }),
+    second: "deployed",
+    env: (e) => e.b,
+    writes: (e) => [[e.prefix.managedNsgId, "updateNsg"]],
+  },
+  ...(["running", "failed", "superseded", undefined] as const).map(
+    (second) => ({
+      name: "an opening whose Deployment is " + (second ?? "missing"),
+      exempt: false,
+      change: (e: Estate) => ({ open: e.prefix }),
+      ...(second && { second }),
+      env: (e: Estate) => e.b,
+      writes: (e: Estate): [string, string][] => [
+        [e.prefix.managedNsgId.toUpperCase(), "updateNsg"],
+      ],
+    }),
+  ),
+  {
+    name: "an opening next to the one write that is retried",
+    exempt: false,
+    change: (e) => ({ open: e.prefix }),
+    env: (e) => e.b,
+    writes: (e) => [
+      [e.prefix.managedNsgId, "updateNsg", "confirmed"],
+      [e.peOnly.managedNsgId, "updateNsg"],
+    ],
+  },
+  {
+    name: "membership that the Deployment writes",
+    exempt: false,
+    change: () => ({ members: true }),
+    env: () => envId,
+    writes: () => [[nicResource, "updateNic"]],
+  },
+  {
+    name: "membership in another Environment",
+    exempt: true,
+    change: () => ({ members: true }),
+    env: (e) => e.b,
+    writes: (e) => [[e.prefix.managedNsgId, "updateNsg"]],
+  },
+  ...(["updateNsg", "updateNic"] as const).map((kind) => ({
+    name: "a re-home before " + kind,
+    exempt: false,
+    change: (e: Estate) => ({ rehome: { ...e.prefix, environmentId: e.c } }),
+    env: (e: Estate) => e.c,
+    writes: (e: Estate): [string, string][] => [
+      [kind === "updateNic" ? nicResource : e.prefix.managedNsgId, kind],
+    ],
+  })),
+])(
+  "judges the writes of a closing Commit after a person's Commit with $name",
+  async ({ exempt, change, second, env, writes }) => {
+    const e = await estate();
+    const id = env(e);
+    const { open, rehome, members } = change(e);
+    const nsgs = e.first.nsgs.map((n) => {
+      const next = e.next.nsgs.find((m) => m.zoneId === n.zoneId);
+      return n.zoneId === open?.id && next ? next : n;
+    });
+    const zones = e.first.base.zones.map((z) =>
+      z.id === rehome?.id ? rehome : z,
+    );
+    const { addresses } = members ? e.next.base : e.first.base;
+    const changed = {
+      ...e.first,
+      nsgs,
+      base: { ...e.first.base, zones, addresses },
+    };
+    await publish(1, e.first);
+    await publish(2, changed);
+    await publish(3, changed);
+    await sql`update version_commit set terraform_close_only=true where number=3`.execute(
+      db,
+    );
+    await sql`delete from arm_deployment where environment_id=${id}`.execute(
+      db,
+    );
+    await sql`insert into arm_deployment(environment_id,version,status) select ${id},v,s
+      from (values(1,'deployed'),(2,${second ?? null}),(3,'running')) d(v,s) where s is not null`.execute(
+      db,
+    );
+    const rows = writes(e).map(([resource, kind, status = "pending"], i) => ({
+      id: "w" + String(i),
+      resource,
+      kind,
+      status,
+    }));
+    await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,dependencies,scopes,status)
+      select ${id},3,id,0,resource,kind,'[]','[]',status
+      from jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) w(id text,resource text,kind text,status text)`.execute(
+      db,
+    );
+    const open3 = rows.filter((w) => w.status === "pending").map((w) => w.id);
+    expect([...((await closingWrites(db, tenantId, id, 3)) ?? [])]).toEqual(
+      exempt ? open3 : [],
+    );
+  },
+);
 
 function runner(connection = db, run = runArmDeployment) {
   const sent: string[] = [];
