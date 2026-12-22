@@ -2663,6 +2663,32 @@ it("lets a Version that was planned before a late apply created the NSG of a new
   expect(freshNsg(azure)).toEqual({ id: freshIds.nsg });
 }, 90000);
 
+it("stops a Version whose plan does not know the NSG that a late apply created for a new Zone, and lets the next one plan from it", async () => {
+  const { azure, run, created } = await timedOutOnboarding();
+  const changed = {
+    ...onboarded,
+    nsgs: withFresh([]).nsgs.map((n) =>
+      n.zoneId === fresh.id ? { ...n, inbound: [httpsRule, ...n.inbound] } : n,
+    ),
+  };
+  await publish(2, changed);
+  await run.terraform.deploy(tenantId, envId);
+  run.apply(created);
+  await run.settle(2, "failed");
+  // Its write order starts from a Zone without an NSG.
+  await retry(2);
+  await run.settle(2, "failed");
+  expect((await job())?.error).toContain("Drift: ");
+  expect(await deployedFresh()).toEqual([]);
+  expect(run.pulls.size).toBe(1);
+  await publish(3, changed);
+  const [contract] = await run.deploy(3, 1);
+  expect(
+    contract?.nsgs[freshIds.nsg]?.securityRules.map((r) => r.name),
+  ).toContain("https");
+  expect(freshNsg(azure)).toEqual({ id: freshIds.nsg });
+}, 90000);
+
 it("treats the NSG of a new Zone as Drift when it differs from what the step that timed out wrote", async () => {
   const { azure, run, created } = await timedOutOnboarding();
   run.apply(created);

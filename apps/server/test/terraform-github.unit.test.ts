@@ -98,7 +98,7 @@ it("uses the configured Key Vault reference and a repo-scoped installation token
       });
     }
     if (url.pathname === "/repos/test/terraform/pulls/1/merge") {
-      expect(mergeable).toBe("clean");
+      expect(["clean", "unstable"]).toContain(mergeable);
       expect(init?.method).toBe("PUT");
       expect(sentBody(init)).toEqual({
         sha: "expected",
@@ -138,6 +138,22 @@ it("uses the configured Key Vault reference and a repo-scoped installation token
   ).toEqual(["/repos/test/terraform/pulls/1", "/repos/test/terraform"]);
   mergeable = "clean";
   await git.mergeWhenAllowed(repo, 1, "expected");
+  // Only an optional check is pending or failed. GitHub refuses auto-merge for
+  // a pull request that can merge now.
+  mergeable = "unstable";
+  for (autoMerge of [false, true]) {
+    const unstable = github.mock.calls.length;
+    await git.mergeWhenAllowed(repo, 1, "expected");
+    expect(
+      github.mock.calls
+        .slice(unstable)
+        .map(([url]) => new URL(href(url)).pathname),
+    ).toEqual([
+      "/repos/test/terraform/pulls/1",
+      "/repos/test/terraform",
+      "/repos/test/terraform/pulls/1/merge",
+    ]);
+  }
   expect(vault).toHaveBeenCalledTimes(1);
 });
 

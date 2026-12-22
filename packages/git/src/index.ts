@@ -668,7 +668,9 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
             ? "REBASE"
             : null;
       if (!method) return;
-      if (current.mergeable_state === "clean") {
+      // An unstable pull request can merge now: only checks that the branch does
+      // not require are pending or failed. GitHub refuses auto-merge for both.
+      if (["clean", "unstable"].includes(current.mergeable_state ?? "")) {
         // GitHub enforces branch protection and rejects a changed head.
         const result = await call<{ merged: boolean }>(
           repository,

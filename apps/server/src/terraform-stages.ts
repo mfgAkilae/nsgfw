@@ -399,7 +399,7 @@ export async function confirmLateStages(
     }>`select s.version,s.files->>${path} as bytes,w.id,w.kind,w.resource_id,w.target,w.engine_value
       from terraform_stage s join arm_resource_write w
         on w.environment_id=s.environment_id and w.version=s.version and w.id=any(s.write_ids)
-      cross join (select environment_id,version from arm_deployment
+      cross join (select version,write_order_recorded from arm_deployment
         where environment_id=${env} order by version desc limit 1) job
       where s.environment_id=${env} and s.status='applyTimeout' and s.pull->>'state'='merged'
         and w.status<>'confirmed' and not w.kind=any(${[...memberKinds]}::text[])
@@ -407,8 +407,8 @@ export async function confirmLateStages(
         and not exists(select from terraform_stage o where o.environment_id=${env} and o.status='observed'
           and o.pull->>'state'='merged' and (o.version,o.position)>(s.version,s.position) and o.files ? ${path})
         and (job.version=s.version
-          or not exists(select from arm_resource_write p where p.environment_id=${env}
-            and p.version=job.version and p.id not like 'overwrite/%')
+          or not (job.write_order_recorded or exists(select from arm_resource_write p where p.environment_id=${env}
+            and p.version=job.version and p.id not like 'overwrite/%'))
           or exists(select from arm_resource_write p where p.environment_id=${env} and p.version=job.version
             and lower(p.resource_id)=lower(w.resource_id) and p.engine_value is not distinct from w.engine_value))
       order by w.kind='associateSubnet',s.version desc,s.position desc`.execute(
