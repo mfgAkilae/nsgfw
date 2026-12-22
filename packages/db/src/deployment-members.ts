@@ -13,6 +13,7 @@ import type { RuleBase } from "@nsgfw/model";
 import type { ArmBaseline, ArmTarget } from "@nsgfw/model/environments";
 import type { Database } from "./index.js";
 import { workloadCatalog } from "./managed-asg.js";
+import { scaleSetNic } from "./scale-set.js";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 
 export const memberWriteKinds = ["createAsg", "deleteAsg", "updateNic"];
@@ -43,12 +44,15 @@ function adoptedAsg(row: DeployedMemberRow) {
 }
 
 /** The Managed ASGs and IPv4 memberships the tool has confirmed (ADR 0024).
- * A network interface row without Managed ASGs only records its last leave. */
+ * A network interface row without Managed ASGs only records its last leave.
+ * Earlier releases seeded scale-set interfaces, which no write can change. */
 export function confirmedMembership(rows: readonly DeployedMemberRow[]) {
   return {
     asgs: rows.flatMap((r) => (r.kind === "asg" ? [r.value] : [])),
     members: rows.flatMap((r) =>
-      r.kind === "nic" && r.value.asgs.length ? [r.value] : [],
+      r.kind === "nic" && r.value.asgs.length && !scaleSetNic(r.value.nicId)
+        ? [r.value]
+        : [],
     ),
     adopted: rows.flatMap((r) =>
       r.kind === "asg" && r.arm_state && adoptedAsg(r)
@@ -106,7 +110,9 @@ export function adoptsInPlace(
  * the plan neither creates the ASG nor joins those members again. An ASG
  * counts as adopted when a pin marks it so, the tool holds no row for it, and
  * the inventory shows it untagged with one of the Object's members, without
- * a private endpoint or an IPv6 IP configuration. The seeded ARM state
+ * a private endpoint or an IPv6 IP configuration. A scale-set interface that
+ * joined it since is no obstacle and gets no row: the tool never writes it,
+ * and the Drift poll reports it. The seeded ARM state
  * expects no marker, so the first Deployment checks live that nobody tagged
  * the ASG before it writes the marker. A network interface row keeps the
  * Managed ASGs of its held row. */
@@ -134,6 +140,7 @@ export function adoptedAsgSeeds(
   for (const asg of target.asgs) {
     const id = key(asg.id);
     const observed = catalog.asgs.get(id);
+    const writable = observed?.members.filter((m) => !scaleSetNic(m.id)) ?? [];
     const pinned = new Set(
       target.members.flatMap((m) =>
         m.asgs.some((g) => key(g) === id) ? [key(m.nicId)] : [],
@@ -145,11 +152,12 @@ export function adoptedAsgSeeds(
       !armEnvironments.has(asg.environmentId) ||
       !observed ||
       observed.owner !== undefined ||
-      observed.ipv6OnlyMemberIds.length ||
       !observed.dualStackMemberIds ||
-      observed.dualStackMemberIds.length ||
-      observed.members.some((m) => m.privateEndpoint) ||
-      !observed.members.some((m) => pinned.has(key(m.id)))
+      [...observed.ipv6OnlyMemberIds, ...observed.dualStackMemberIds].some(
+        (nic) => !scaleSetNic(nic),
+      ) ||
+      writable.some((m) => m.privateEndpoint) ||
+      !writable.some((m) => pinned.has(key(m.id)))
     )
       continue;
     asgs.push({
@@ -165,7 +173,7 @@ export function adoptedAsgSeeds(
     });
     const union = (ids: readonly string[]) =>
       [...new Set([...ids.map(key), id])].sort();
-    for (const member of observed.members) {
+    for (const member of writable) {
       const nicId = key(member.id);
       const pin = target.members.find((m) => key(m.nicId) === nicId);
       const workload = catalog.candidates.get(nicId)?.workload;

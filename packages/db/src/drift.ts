@@ -43,11 +43,13 @@ import {
   nicCheckpoint,
   observedMembers,
   restorable,
+  scaleSetMarks,
   touchesPairedAsg,
   unmarkedAsgDrift,
   type MemberDrift,
   type MemberFacts,
 } from "./member-drift.js";
+import { scaleSetNic } from "./scale-set.js";
 import { targetMembership } from "@nsgfw/engine";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 import {
@@ -246,6 +248,9 @@ async function watchList(
       )
         row.recent = true;
     }
+    // The row an earlier release seeded lacks the marks.
+    if (row.member && "nicId" in row.member && scaleSetNic(row.id))
+      row.member = { ...row.member, ...scaleSetMarks };
     resources.set(row.id, row);
   }
   for (const zone of current)

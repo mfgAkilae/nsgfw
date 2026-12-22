@@ -50,6 +50,7 @@ import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
 import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
 import { memberStepsRequired } from "./deployment-managed-asg.js";
 import { adoptionKept } from "./terraform-drift.js";
+import { scaleSetNicRow } from "./scale-set.js";
 
 type Db = Kysely<Database>;
 export interface ArmWorkerClock {
@@ -888,6 +889,7 @@ async function runWrites(
         where s.environment_id=${env} and ${managedDeployedResource}
           and not exists(select from inventory_zone_flag f where f.environment_id=s.environment_id and lower(s.resource_id) in (lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
         union all select resource_id,arm_state from deployed_member where environment_id=${env} and value->'asgs' is distinct from '[]'::jsonb
+          and not ${scaleSetNicRow(sql`resource_id`)}
         union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed' and kind<>${memberBarrier}`.execute(
         db,
       );

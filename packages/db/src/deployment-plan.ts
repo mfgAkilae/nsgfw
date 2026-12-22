@@ -50,6 +50,7 @@ import {
 } from "./deployment-members.js";
 
 import type { LeaseGuard } from "./deployment-lease.js";
+import { scaleSetNicRow } from "./scale-set.js";
 
 export const publicationLock = sql`select pg_advisory_xact_lock(1314080582,69)`;
 // Modern plans record even an empty plan. Before that marker existed, only
@@ -360,6 +361,10 @@ export async function closingWrites(
   }
 }
 
+// A member write that an earlier release planned for a scale-set interface.
+const unsentScaleSetWrite = sql<boolean>`(kind='updateNic' and status in ('pending','failed')
+  and id not like 'overwrite/%' and ${scaleSetNicRow(sql`resource_id`)})`;
+
 export async function prepareDeployment(
   db: Kysely<Database>,
   tenant: string,
@@ -383,6 +388,7 @@ export async function prepareDeployment(
       member_steps_planned: boolean;
       member_writes_held: boolean;
       adopted_asg_gone: boolean;
+      scale_set_planned: boolean;
       peer_target_moved: boolean;
       error: string | null;
     }>`select version,status,write_order_recorded,plan_version,member_steps_planned,error,
@@ -394,6 +400,8 @@ export async function prepareDeployment(
           and jsonb_typeof(w.member_baseline->'tags'->'nsgfw-managed-by') is distinct from 'string'
           and not exists(select from deployed_member m where m.environment_id=w.environment_id and m.kind='asg'
             and lower(m.resource_id)=lower(w.resource_id))) as adopted_asg_gone,
+        exists(select from arm_resource_write where environment_id=d.environment_id and version=d.version
+          and ${unsentScaleSetWrite}) as scale_set_planned,
         ${hasDeploymentPlan} as has_plan,
         ${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
       trx,
@@ -520,14 +528,16 @@ export async function prepareDeployment(
     // a plain Retry of those must keep its plan, payloads and history. A
     // plan that writes the marker onto an ASG adopted in place that ARM has
     // since proven deleted is planned again too: it creates the ASG and joins
-    // its members.
+    // its members. So is a plan of an earlier release that writes a scale-set
+    // interface, which holds the writes behind it and which no Retry can send.
     const rematerialize =
       job.has_plan &&
       ((!job.member_steps_planned &&
         ((["running", "waiting"].includes(job.status) &&
           job.member_writes_held) ||
           (job.status === "failed" && job.error === memberStepsRequired))) ||
-        (["running", "waiting"].includes(job.status) && job.adopted_asg_gone));
+        (["running", "waiting"].includes(job.status) &&
+          (job.adopted_asg_gone || job.scale_set_planned)));
     if (rematerialize && job.status === "failed") {
       const resumed =
         await sql<DeploymentChange>`update arm_deployment set status='running',error=null
@@ -1308,7 +1318,7 @@ export async function prepareDeployment(
     if (rematerialize)
       await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version=${version}
         and id not like 'overwrite/%' and not (id=any(${local.map((w) => w.id)}::text[]))
-        and (status='pending' or (status='failed' and error in (${memberStepsRequired},'Dependency failed.')))`.execute(
+        and (status='pending' or (status='failed' and error in (${memberStepsRequired},'Dependency failed.')) or ${unsentScaleSetWrite})`.execute(
         trx,
       );
     const started =

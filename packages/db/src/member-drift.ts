@@ -20,6 +20,7 @@ import {
   memberWrite,
   type DeployedNic,
 } from "./deployment-members.js";
+import { scaleSetNic, scaleSetNicRow } from "./scale-set.js";
 
 type Db = Kysely<Database>;
 const key = (id: string) => id.toLowerCase();
@@ -50,8 +51,15 @@ export function nicCheckpoint(
         and lower(g.value->>'vnetId')=lower(${vnet})) u))`;
 }
 
-/** The checkpoint of a deployed_member row m. */
-export const memberCheckpoint = sql`case m.kind when 'nic' then ${nicCheckpoint(sql`m.environment_id`, sql`m.arm_state`, sql`m.value->>'vnetId'`)} else m.arm_state end`;
+/** The checkpoint of a deployed_member row m. A scale-set interface that an
+ * earlier release counted as Deployed holds no Managed ASG either. */
+export const memberCheckpoint = sql`case m.kind when 'nic' then ${nicCheckpoint(sql`m.environment_id`, sql`(case when not ${scaleSetNicRow(sql`m.resource_id`)} then m.arm_state end)`, sql`m.value->>'vnetId'`)} else m.arm_state end`;
+
+/** What the locks, the report and the plans know a scale-set interface by. */
+export const scaleSetMarks = {
+  privateEndpoint: true as const,
+  scaleSet: true as const,
+};
 
 /** Drift row d of a Managed ASG adopted in place that the tool has not
  * marked yet. Its checkpoint expects no marker, and only a Handover takes
@@ -156,10 +164,7 @@ export function observedMembers(
         asgs: [],
         region: subnet?.region ?? null,
         ...(privateEndpoint && { privateEndpoint: true as const }),
-        ...(id.includes("/virtualmachinescalesets/") && {
-          privateEndpoint: true as const,
-          scaleSet: true as const,
-        }),
+        ...(scaleSetNic(id) && scaleSetMarks),
       },
     };
     result.set(id, created);

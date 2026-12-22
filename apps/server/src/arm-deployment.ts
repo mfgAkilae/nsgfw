@@ -22,6 +22,7 @@ import {
   dueArmDeployments,
   environmentCatalog,
   runArmDeployment,
+  scaleSetNic,
   type ArmWorkerClock,
   type ArmWrite,
   type DeploymentPrecheck,
@@ -554,6 +555,15 @@ export function armDeploymentJobs(
         tenant,
         env,
         async (step, start, succeeded) => {
+          // Only an earlier release planned such a write. A Deployment that
+          // holds one is planned again as soon as nothing is in flight.
+          if (scaleSetNic(step.resource_id)) {
+            const reason =
+              "Not writable: interface of a scale set or AKS node pool.";
+            return step.overwrite
+              ? { status: "failed", resolved: true, reason }
+              : retry(reason);
+          }
           for (const id of [
             step.resource_id,
             step.onboarding?.subnetId,

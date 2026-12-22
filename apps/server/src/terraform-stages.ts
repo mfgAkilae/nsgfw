@@ -35,6 +35,7 @@ import {
   confirmMemberBarriers,
   deployedBaseline,
   memberBarrier,
+  scaleSetNicRow,
   terraformAcceptedDrift,
   terraformDriftCheckpoints,
   terraformDriftHash,
@@ -81,10 +82,11 @@ interface MemberRow {
   value: ManagedAsgState | MemberNic;
   arm_state: ArmTarget;
 }
-/** Managed ASGs and memberships the tool confirmed in the Environment (ADR 0024). */
+/** Managed ASGs and memberships the tool confirmed in the Environment (ADR
+ * 0024). No root writes a scale-set interface. */
 async function deployedMembers(db: Db, env: string) {
   const { rows } = await sql<MemberRow>`select kind,resource_id,value,arm_state
-    from deployed_member where environment_id=${env} order by kind,resource_id`.execute(
+    from deployed_member where environment_id=${env} and not ${scaleSetNicRow(sql`resource_id`)} order by kind,resource_id`.execute(
     db,
   );
   return rows;

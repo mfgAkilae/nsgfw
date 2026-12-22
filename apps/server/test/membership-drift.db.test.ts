@@ -954,39 +954,40 @@ it("finds a network interface the tool never wrote in a Managed ASG through the 
   ).toHaveLength(1);
 }, 60000);
 
-it("reports a scale-set interface in a Managed ASG as Drift the tool never writes, and the rest of the Environment stays checked and overwritable", async () => {
-  const { fake, jobs, drift, sent } = await estate();
-  await publish(1, v1);
-  await deploy(jobs, 1, "deployed");
-  await drift.observe(tenantId, envId);
-  const {
-    rows: [instance],
-  } = await sql<{ id: string }>`select id from nsgfw_instance`.execute(db);
-  if (!instance) throw Error("Missing Instance");
-  const group = "/subscriptions/" + subscriptionId + "/resourcegroups/test";
-  const scaleSetNic =
-    group +
-    "/providers/microsoft.compute/virtualmachinescalesets/pool/virtualmachines/0/networkinterfaces/pool-nic";
-  const configs = (ip: string, asgs: string[]) => [
-    {
-      name: "primary",
-      properties: {
-        privateIPAddress: ip,
-        privateIPAddressVersion: "IPv4",
-        subnet: { id: zone.subnetId },
-        applicationSecurityGroups: asgs.map((id) => ({ id })),
-      },
+const scaleSetNic =
+  "/subscriptions/" +
+  subscriptionId +
+  "/resourcegroups/test/providers/microsoft.compute/virtualmachinescalesets/pool/virtualmachines/0/networkinterfaces/pool-nic";
+const ipConfigurations = (ip: string, asgs: string[]) => [
+  {
+    name: "primary",
+    properties: {
+      privateIPAddress: ip,
+      privateIPAddressVersion: "IPv4",
+      subnet: { id: zone.subnetId },
+      applicationSecurityGroups: asgs.map((id) => ({ id })),
     },
-  ];
+  },
+];
+/** The scale set's model puts its interface into the given ASGs. */
+function scaleSetInterface(fake: Estate["fake"], ...asgs: string[]) {
   fake.resources.set(scaleSetNic, {
     id: scaleSetNic,
-    etag: '"pool"',
+    etag: '"pool-' + randomUUID() + '"',
     location: "eastus",
     properties: {
       provisioningState: "Succeeded",
-      ipConfigurations: configs("10.0.0.9", [asgId("admins")]),
+      ipConfigurations: ipConfigurations("10.0.0.9", asgs),
     },
   });
+}
+/** Resource Graph lists the estate: ASGs with their owner, and network
+ * interfaces with their ASGs. */
+function inventoryRows(
+  fake: Estate["fake"],
+  asgs: Record<string, string>,
+  members: Record<string, string[]>,
+) {
   const row = (id: string, type: string, properties: object, tags = {}) => ({
     id,
     name: id.split("/").at(-1),
@@ -995,57 +996,76 @@ it("reports a scale-set interface in a Managed ASG as Drift the tool never write
     properties,
     tags,
   });
-  const listed = (app1: string[]) => {
-    fake.inventoryRows.splice(
-      0,
-      Infinity,
+  fake.inventoryRows.splice(
+    0,
+    Infinity,
+    row(
+      "/subscriptions/" + subscriptionId,
+      "microsoft.resources/subscriptions",
+      {},
+    ),
+    row(
+      "/subscriptions/" + subscriptionId + "/resourcegroups/test",
+      "microsoft.resources/subscriptions/resourcegroups",
+      {},
+    ),
+    ...Object.entries(asgs).map(([id, owner]) =>
       row(
-        "/subscriptions/" + subscriptionId,
-        "microsoft.resources/subscriptions",
+        id,
+        "microsoft.network/applicationsecuritygroups",
         {},
+        { "nsgfw-managed-by": owner },
       ),
-      row(group, "microsoft.resources/subscriptions/resourcegroups", {}),
-      ...["admins", "batch"].map((name) =>
-        row(
-          asgId(name),
-          "microsoft.network/applicationsecuritygroups",
-          {},
-          { "nsgfw-managed-by": instance.id },
-        ),
-      ),
-      row(external, "microsoft.network/applicationsecuritygroups", {}),
-      row(zone.vnetId, "microsoft.network/virtualnetworks", {
-        virtualNetworkPeerings: [],
-        addressSpace: { addressPrefixes: ["10.0.0.0/16"] },
-        subnets: [zone, data].map((z) => ({
-          id: z.subnetId,
-          name: z.subnetId.split("/").at(-1),
-          properties: {
-            addressPrefix: z.prefixes[0],
-            networkSecurityGroup: { id: z.managedNsgId },
-            privateEndpointNetworkPolicies: "Enabled",
-          },
-        })),
-      }),
-      ...Object.entries(ips).map(([name, ip]) =>
-        row(nicId(name), "microsoft.network/networkinterfaces", {
-          enableIPForwarding: false,
-          ipConfigurations: configs(
-            ip,
-            { "vm-web1": [asgId("admins")], "vm-web2": [asgId("batch")] }[
-              name
-            ] ?? app1,
-          ),
-        }),
-      ),
+    ),
+    row(external, "microsoft.network/applicationsecuritygroups", {}),
+    row(zone.vnetId, "microsoft.network/virtualnetworks", {
+      virtualNetworkPeerings: [],
+      addressSpace: { addressPrefixes: ["10.0.0.0/16"] },
+      subnets: [zone, data].map((z) => ({
+        id: z.subnetId,
+        name: z.subnetId.split("/").at(-1),
+        properties: {
+          addressPrefix: z.prefixes[0],
+          networkSecurityGroup: { id: z.managedNsgId },
+          privateEndpointNetworkPolicies: "Enabled",
+        },
+      })),
+    }),
+    ...Object.entries(members).map(([id, held]) =>
       row(
-        scaleSetNic,
-        "microsoft.compute/virtualmachinescalesets/virtualmachines/networkinterfaces",
+        id,
+        id === scaleSetNic
+          ? "microsoft.compute/virtualmachinescalesets/virtualmachines/networkinterfaces"
+          : "microsoft.network/networkinterfaces",
         {
           enableIPForwarding: false,
-          ipConfigurations: configs("10.0.0.9", [asgId("admins")]),
+          ipConfigurations: ipConfigurations(
+            ips[id.split("/").at(-1) ?? ""] ?? "10.0.0.9",
+            held,
+          ),
         },
       ),
+    ),
+  );
+}
+
+it("reports a scale-set interface in a Managed ASG as Drift the tool never writes, and the rest of the Environment stays checked and overwritable", async () => {
+  const { fake, jobs, drift, sent } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  scaleSetInterface(fake, asgId("admins"));
+  const instance = await instanceId();
+  const listed = (app1: string[]) => {
+    inventoryRows(
+      fake,
+      { [asgId("admins")]: instance, [asgId("batch")]: instance },
+      {
+        [nicId("vm-web1")]: [asgId("admins")],
+        [nicId("vm-web2")]: [asgId("batch")],
+        [nicId("vm-app1")]: app1,
+        [scaleSetNic]: [asgId("admins")],
+      },
     );
   };
   listed([]);
@@ -2339,6 +2359,204 @@ function portalRule(fake: Estate["fake"]) {
     nsg.etag = '"restored"';
   };
 }
+
+/** A scale set puts legacy into its model after the review of Version 2, and
+ * an inventory read records its interface before that Version deploys. */
+async function scaleSetInAdoptedAsg({ fake, jobs, drift }: Estate) {
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  nic(fake, "vm-web1").set(asgId("admins"), legacy);
+  scaleSetInterface(fake, legacy);
+  fake.resources.set(legacy, {
+    id: legacy,
+    etag: '"legacy"',
+    location: "eastus",
+    tags: { team: "legacy" },
+    properties: { provisioningState: "Succeeded" },
+  });
+  await saveNetworkRead(
+    db,
+    envId,
+    1,
+    await estateNetwork({
+      id: legacy,
+      members: [
+        listed("vm-web1"),
+        {
+          id: scaleSetNic,
+          addresses: [{ subnetId: zone.subnetId, address: "10.0.0.9" }],
+        },
+      ],
+      ipv6OnlyMemberIds: [],
+    }),
+  );
+  await publish(2, v2Legacy);
+}
+/** Version 2 reached Azure although the scale-set interface is in legacy,
+ * nothing was written to it, and it stays Drift without an Overwrite until
+ * the owner takes the ASG out of the scale set model. */
+async function expectScaleSetDrift({ fake, jobs, drift, sent }: Estate) {
+  const instance = await instanceId();
+  expect(fake.resources.get(legacy)?.tags?.["nsgfw-managed-by"]).toBe(instance);
+  const rules = fake.resources.get(data.managedNsgId)?.properties
+    .securityRules as { name: string }[];
+  expect(rules.map((r) => r.name)).toContain("ssh");
+  expect(sent.filter((w) => w.nic === scaleSetNic)).toEqual([]);
+  const inventoryOf = (...pool: string[]) => {
+    inventoryRows(
+      fake,
+      {
+        [asgId("admins")]: instance,
+        [asgId("batch")]: instance,
+        [legacy]: instance,
+      },
+      {
+        [nicId("vm-web1")]: [asgId("admins"), legacy],
+        [nicId("vm-web2")]: [asgId("batch")],
+        [nicId("vm-app1")]: [external],
+        [scaleSetNic]: pool,
+      },
+    );
+  };
+  inventoryOf(legacy);
+  await poll(drift, fake, scaleSetNic);
+  const cookies = await session(randomUUID());
+  const member = finding(await report(cookies), scaleSetNic);
+  expect(member).toMatchObject({
+    canResolve: false,
+    scaleSet: true,
+    differences: [
+      { field: asgField("legacy"), deployed: "false", azure: "true" },
+    ],
+  });
+  expect(member).not.toHaveProperty("overwrites");
+  expect((await overwrite(cookies, member)).statusCode).toBe(409);
+  // It holds no NSG Overwrite in the VNet either.
+  portalRule(fake);
+  await poll(drift, fake, zone.managedNsgId);
+  const nsg = finding(await report(cookies), zone.managedNsgId.toLowerCase());
+  expect((await overwrite(cookies, nsg)).statusCode).toBe(202);
+  await settleOverwrites(jobs);
+  scaleSetInterface(fake);
+  inventoryOf();
+  await poll(drift, fake, scaleSetNic);
+  expect(await drifts()).toEqual([]);
+}
+
+it("deploys a Version that adopts an ASG in place although a scale set joined it meanwhile, and never writes its interface", async () => {
+  const e = await estate();
+  await scaleSetInAdoptedAsg(e);
+  await deploy(e.jobs, 2, "deployed");
+  expect(
+    (
+      await sql`select id from arm_resource_write where lower(resource_id)=${scaleSetNic}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
+  expect((await deployedRows()).map((r) => r.id)).not.toContain(scaleSetNic);
+  await expectScaleSetDrift(e);
+}, 90000);
+
+it.each([
+  ["running", "without a Retry"],
+  ["failed", "on Retry"],
+] as const)(
+  "plans a %s Deployment again %s that an earlier release stopped at a scale-set interface it had counted as Deployed",
+  async (status) => {
+    const e = await estate();
+    await scaleSetInAdoptedAsg(e);
+    // An earlier release seeded the interface and planned a write that takes it
+    // out of legacy. The writer refused it until the retry limit, and the NSG
+    // write behind it was never sent.
+    const pool = (asgs: string[]) => ({
+      nicId: scaleSetNic,
+      environmentId: envId,
+      vnetId: zone.vnetId.toLowerCase(),
+      ips: ["10.0.0.9"],
+      asgs,
+      region: "eastus",
+    });
+    const state = (asgs: string[]) => ({
+      kind: "nic",
+      asgs,
+      managed: [legacy],
+    });
+    await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at) values
+    (${envId},'asg',${legacy},${JSON.stringify({ id: legacy, environmentId: envId, vnetId: zone.vnetId.toLowerCase(), location: "eastus" })}::jsonb,
+      ${JSON.stringify({ kind: "asg", location: "eastus", tags: { "nsgfw-managed-by": null } })}::jsonb,null),
+    (${envId},'nic',${scaleSetNic},${JSON.stringify(pool([legacy]))}::jsonb,${JSON.stringify(state([legacy]))}::jsonb,clock_timestamp())`.execute(
+      db,
+    );
+    await sql`update deployed_member set value=jsonb_set(value,'{asgs}',${JSON.stringify([asgId("admins"), legacy])}::jsonb),
+    arm_state=arm_state||${JSON.stringify({ asgs: [asgId("admins"), legacy], managed: [asgId("admins"), asgId("batch"), legacy] })}::jsonb
+    where kind='nic' and lower(resource_id)=${nicId("vm-web1")}`.execute(db);
+    const taken = "nic1:" + scaleSetNic;
+    await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,engine_value,previous_value,member_baseline,dependencies,scopes,region,status,attempts,error,retry_started_at) values
+    (${envId},2,${taken},0,${scaleSetNic},'updateNic',${JSON.stringify(state([]))}::jsonb,${JSON.stringify(pool([]))}::jsonb,${JSON.stringify(pool([legacy]))}::jsonb,
+      ${JSON.stringify(state([legacy]))}::jsonb,'[]',${JSON.stringify(["environment:" + envId])}::jsonb,'eastus',${status === "failed" ? "failed" : "pending"},12,'ARM request unavailable.',now()-interval '31 minutes'),
+    (${envId},2,${"nsg:" + data.managedNsgId.toLowerCase()},1,${data.managedNsgId},'updateNsg',null,null,null,null,
+      ${JSON.stringify([{ id: taken, wait: "settle", crossings: [], seconds: 1 }])}::jsonb,'[]','eastus','pending',0,null,null)`.execute(
+      db,
+    );
+    await sql`update arm_deployment set status=${status},plan_version=2,
+    write_order_recorded=true,member_steps_planned=true,prechecked=true where environment_id=${envId} and version=2`.execute(
+      db,
+    );
+    if (status === "failed") {
+      const cookies = await session(randomUUID());
+      const retry = await app.inject({
+        method: "POST",
+        url: "/api/deployments/" + envId + "/2/retry",
+        headers: { origin },
+        cookies,
+      });
+      expect(retry.statusCode, retry.body).toBe(202);
+    }
+    await deploy(e.jobs, 2, "deployed");
+    expect(
+      (
+        await sql`select id,status from arm_resource_write where lower(resource_id)=${scaleSetNic}`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([{ id: taken, status: "superseded" }]);
+    await expectScaleSetDrift(e);
+  },
+  90000,
+);
+
+it("fails a membership Overwrite write to a scale-set interface at once instead of retrying it", async () => {
+  const e = await estate();
+  await publish(1, v1);
+  await deploy(e.jobs, 1, "deployed");
+  scaleSetInterface(e.fake);
+  const id = randomUUID();
+  const state = (asgs: string[]) =>
+    JSON.stringify({ kind: "nic", asgs, managed: [asgId("admins")] });
+  await sql`insert into drift_overwrite(id,environment_id,version,resource_id,baseline,differences,scopes,actor_name,automatic,consumed)
+    values(${id},${envId},1,${scaleSetNic},${state([asgId("admins")])}::jsonb,'[]','[]','Editor',false,true)`.execute(
+    db,
+  );
+  await sql`insert into arm_resource_write(environment_id,version,id,position,resource_id,kind,target,member_baseline,dependencies,scopes,region)
+    values(${envId},1,${"overwrite/" + id},99,${scaleSetNic},'updateNic',${state([asgId("admins")])}::jsonb,${state([])}::jsonb,'[]','[]','eastus')`.execute(
+    db,
+  );
+  await e.jobs.deploy(tenantId, envId);
+  expect(
+    (
+      await sql`select status,error from arm_resource_write where id=${"overwrite/" + id}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    {
+      status: "failed",
+      error: "Not writable: interface of a scale set or AKS node pool.",
+    },
+  ]);
+}, 60000);
 
 it("drops the seeded rows of an ASG adopted in place that ARM proves deleted before nsgfw marked it, so a Retry creates it with the marker and joins its member", async () => {
   const e = await estate();
