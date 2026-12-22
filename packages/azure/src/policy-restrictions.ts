@@ -17,13 +17,28 @@ function under(resource: string, scope: string) {
   return id === prefix || id.startsWith(prefix + "/");
 }
 
+// Azure allows spaces, punctuation and non-ASCII letters in the names of
+// assignments and definitions, so only the shape of the ID is checked.
+function isPolicyResource(id: unknown, type: string): id is string {
+  return (
+    typeof id === "string" &&
+    new RegExp(
+      `/providers/Microsoft\\.Authorization/${type}/[^/\\p{Cc}]+$`,
+      "iu",
+    ).test(id)
+  );
+}
+
 function readUrl(id: string, version: string) {
+  const parts = id.split("/");
   if (
-    !/^\/(?!\/)[\w./()-]+$/u.test(id) ||
-    id.split("/").some((part) => part === "." || part === "..")
+    !/^\/(?!\/)\P{Cc}+$/u.test(id) ||
+    parts.some((part) => part === "." || part === "..")
   )
     throw new Error("Invalid policy resource ID.");
-  return new URL(arm + id + "?api-version=" + version);
+  return new URL(
+    arm + parts.map(encodeURIComponent).join("/") + "?api-version=" + version,
+  );
 }
 
 export async function checkPolicyRestrictions(
@@ -172,10 +187,7 @@ export async function checkPolicyRestrictions(
   } of candidates) {
     const id = policy.policyAssignmentId;
     if (
-      typeof id !== "string" ||
-      !/\/providers\/Microsoft\.Authorization\/policyAssignments\/[\w.-]+$/i.test(
-        id,
-      ) ||
+      !isPolicyResource(id, "policyAssignments") ||
       typeof effect !== "string" ||
       !effect
     )
@@ -189,10 +201,7 @@ export async function checkPolicyRestrictions(
         !live ||
         !content ||
         action !== "denyaction" ||
-        typeof policy.policyDefinitionId !== "string" ||
-        !/\/providers\/Microsoft\.Authorization\/policyDefinitions\/[\w.-]+$/i.test(
-          policy.policyDefinitionId,
-        )
+        !isPolicyResource(policy.policyDefinitionId, "policyDefinitions")
       )
         continue;
       try {

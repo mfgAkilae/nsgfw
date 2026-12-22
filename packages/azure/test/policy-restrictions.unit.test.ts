@@ -200,3 +200,123 @@ it("describes the evaluated field when the provider omits its reason and assignm
   );
   expect(result[0]?.reason).toBe("Policy evaluated type (Equals = true).");
 });
+
+describe("Policy resource names outside ASCII word characters", () => {
+  const umlautGroup = group.replace("central", "müller(net)");
+  const named = (scope: string, type: string, name: string) =>
+    scope + "/providers/Microsoft.Authorization/" + type + "/" + name;
+  const nsg =
+    umlautGroup + "/providers/Microsoft.Network/networkSecurityGroups/app";
+  // Answers only the exact path that ARM knows, percent-encoded once.
+  const answers = (resources: Record<string, object>, evaluation: object) =>
+    vi.fn<Parameters<typeof checkPolicyRestrictions>[0]>((url) => {
+      if (url.pathname.endsWith("/checkPolicyRestrictions"))
+        return Promise.resolve({
+          contentEvaluationResult: { policyEvaluations: [evaluation] },
+        });
+      const found = resources[decodeURIComponent(url.pathname)];
+      return found
+        ? Promise.resolve({ ...found })
+        : Promise.reject(new Error("Not found"));
+    });
+  const exemptions =
+    nsg + "/providers/Microsoft.Authorization/policyExemptions";
+
+  it.each(["Require tags", "tags (audit)", "Prüfung, Netz", "100% [tags]?#"])(
+    "reports the assignment %s with its metadata and unchanged ID",
+    async (name) => {
+      const id = named(umlautGroup, "policyAssignments", name);
+      const read = answers(
+        {
+          [exemptions]: { value: [] },
+          [id]: { properties: { displayName: "Shown" } },
+        },
+        {
+          policyInfo: { policyAssignmentId: id },
+          evaluationResult: "NonCompliant",
+          effectDetails: { policyEffect: "Audit" },
+        },
+      );
+      const findings = await checkPolicyRestrictions(read, nsg, null, {
+        method: "PUT",
+        target: { kind: "asg", tags: {}, location: "eastus" },
+      });
+      expect(findings).toMatchObject([
+        { assignmentId: id, displayName: "Shown", effect: "Audit" },
+      ]);
+    },
+  );
+
+  it("applies an exemption and DoNotEnforce of such an assignment", async () => {
+    const id = named(umlautGroup, "policyAssignments", "Require tags");
+    const evaluation = {
+      policyInfo: { policyAssignmentId: id },
+      evaluationResult: "NonCompliant",
+      effectDetails: { policyEffect: "Deny" },
+    };
+    for (const resources of [
+      {
+        [exemptions]: { value: [{ properties: { policyAssignmentId: id } }] },
+      },
+      { [id]: { properties: { enforcementMode: "DoNotEnforce" } } },
+    ])
+      await expect(
+        checkPolicyRestrictions(answers(resources, evaluation), nsg, null, {
+          method: "PUT",
+          target: { kind: "asg", tags: {}, location: "eastus" },
+        }),
+      ).resolves.toEqual([]);
+  });
+
+  it("finds the DenyAction of a definition with such a name", async () => {
+    const id = named(umlautGroup, "policyAssignments", "Protect NSGs");
+    const definition = named(
+      "",
+      "policyDefinitions",
+      "Löschen verbieten (NSG)",
+    );
+    const read = answers(
+      {
+        [definition]: {
+          properties: {
+            policyRule: { then: { details: { actionNames: ["delete"] } } },
+          },
+        },
+      },
+      {
+        policyInfo: { policyAssignmentId: id, policyDefinitionId: definition },
+        evaluationResult: "NonCompliant",
+        effectDetails: { policyEffect: "DenyAction" },
+      },
+    );
+    await expect(
+      checkPolicyRestrictions(
+        read,
+        nsg,
+        { properties: {} },
+        { method: "DELETE" },
+      ),
+    ).resolves.toMatchObject([{ assignmentId: id, effect: "DenyAction" }]);
+  });
+
+  it.each(["", "a/b", "line\nbreak"])(
+    "refuses an evaluation without a usable assignment name (%j)",
+    async (name) => {
+      const read = answers(
+        {},
+        {
+          policyInfo: {
+            policyAssignmentId: named(group, "policyAssignments", name),
+          },
+          effectDetails: { policyEffect: "Audit" },
+        },
+      );
+      await expect(
+        checkPolicyRestrictions(read, nsg, null, {
+          method: "PUT",
+          target: { kind: "asg", tags: {}, location: "eastus" },
+        }),
+      ).rejects.toThrow("Incomplete policy evaluation.");
+    },
+  );
+});
