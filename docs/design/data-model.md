@@ -117,7 +117,7 @@ See [Change set management](console.md#change-set-management), [ADR 0007](../adr
 
 | Logical table | Key | Writer and lifecycle |
 |---|---|---|
-| `import_snapshot` | Onboarding Change set, snapshot and NSG resource ID | Server captures the existing NSG, legacy rules and priorities for Import and links the reviewed revision to the snapshot. If the source changes, the server re-imports unedited Rules and resets Approvals. With edited Rules, Commit waits for an Author with the Zone editor Role to choose Re-import or Keep snapshot. |
+| `import_snapshot` | Onboarding Change set, snapshot and NSG resource ID | Server captures the existing NSG, legacy rules and priorities for Import and links the reviewed revision to the snapshot. If the source changes, the server re-imports unedited Rules, derives the Inherited defaults again and resets Approvals. With edited Rules, Commit waits for an Author with the Zone editor Role to choose Re-import or Keep snapshot. |
 | `onboarding_zone`, `handover` | Onboarding Change set and Zone, with the evidence confirmed | API stores Import or start empty, Preserve behaviour per Zone, adopt in place or swap, and the Author's Handover confirmation with time and the foreign-IaC evidence it covered. Approvers see that confirmation before Commit. Preserve behaviour informs Inherited defaults. |
 | `import_note` | Onboarding Change set and note, linked to relevant Zone and imported Rules | Server stores the mapping or placement issue, level (blocking, warning or info) and resolution. A Zone admin acknowledges warning or info notes through the API, with who and when recorded in audit outside a Change set. A blocking note needs resolution. |
 

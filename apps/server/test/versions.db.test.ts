@@ -98,6 +98,7 @@ vi.mock("@nsgfw/git", () => ({}));
 
 import {
   address,
+  approvalKey,
   root,
   schema,
   base,
@@ -10514,6 +10515,176 @@ it.each(["keep", "reimport"] as const)(
       token: final.token,
     });
     expect(committed.statusCode, committed.body).toBe(201);
+  },
+  25000,
+);
+
+it.each(["automatic", "keep", "reimport"] as const)(
+  "derives the Inherited defaults from the refreshed source NSG for %s",
+  async (action) => {
+    const owner = await session("refresh-defaults");
+    const approver = await session("defaults-approver");
+    const observation = importFixture();
+    const nsg = observation.nsgs?.[0],
+      template = nsg?.rules[0],
+      subnet = nsg?.subnetIds[0];
+    if (!nsg || !template || !subnet)
+      throw new Error("Missing adoption fixture");
+    const imported = [...nsg.rules];
+    // Shadows the Azure default rule AllowVnetInBound.
+    nsg.rules.push({
+      ...template,
+      id: nsg.id + "/securityRules/deny-all-in",
+      name: "deny-all-in",
+      properties: {
+        priority: 4096,
+        protocol: "*",
+        direction: "Inbound",
+        access: "Deny",
+        sourceAddressPrefix: "*",
+        destinationAddressPrefix: "*",
+        sourcePortRange: "*",
+        destinationPortRange: "*",
+      },
+    });
+    await db
+      .updateTable("environment")
+      .set({
+        nsg_pattern: "nsg-{subnet}",
+        resource_group_pattern: "{vnetResourceGroup}",
+      })
+      .where("id", "=", envId)
+      .execute();
+    await addOnboardingMembership();
+    await saveNetworkRead(db, envId, 1, observation);
+    const { added, request } = await stageDeploymentZone(
+      owner,
+      envId,
+      subnet,
+      "Imported",
+    );
+    const decide = async (
+      cookies: Cookies,
+      revision: number,
+      decision: "submit" | "approve",
+    ) => {
+      const url = "/api/change-sets/" + request.setId;
+      const response = await app.inject({
+        url: url + "/decision",
+        method: "POST",
+        headers: { origin },
+        cookies,
+        payload: {
+          decision,
+          revision,
+          ...(decision === "approve" && {
+            approvalKey: await approvalKey(cookies, url, revision),
+          }),
+        },
+      });
+      expect(response.statusCode, response.body).toBe(204);
+    };
+    const defaults = added.settings.inheritedDefaults;
+    expect(defaults.inboundFromVirtualNetwork).toBe(false);
+    const workspace = async () =>
+      (
+        await app.inject({ url: "/api/rule-base", cookies: owner })
+      ).json<RuleWorkspace>();
+    const review = async () => {
+      const { token, changeSet, zones } = await workspace();
+      if (!changeSet) throw new Error("Missing Change set");
+      const { artifact } = (
+        await app.inject({
+          url: `/api/change-sets/${changeSet.id}/previews/${String(changeSet.revision)}`,
+          cookies: owner,
+        })
+      ).json<{ artifact: DraftPreview | null }>();
+      return {
+        token,
+        revision: changeSet.revision,
+        flags: zones.find((z) => z.id === added.id)?.settings.inheritedDefaults,
+        artifact,
+      };
+    };
+    if (action !== "automatic") {
+      const [rule] = (await workspace()).rules.filter((r) =>
+        r.name.startsWith(template.name),
+      );
+      if (!rule) throw new Error("Missing imported Rule");
+      await edit(
+        owner,
+        rule.id,
+        rule.name,
+        "edit",
+        { ...rule, comment: "manual field" },
+        false,
+      );
+    }
+    if (action === "automatic") {
+      await policy(owner, "approver");
+      await db
+        .updateTable("change_set")
+        .set({ description: request.description })
+        .where("id", "=", request.setId)
+        .execute();
+      await decide(owner, request.revision, "submit");
+      await decide(approver, request.revision, "approve");
+    }
+    // Someone removes the custom deny in Azure before the Commit.
+    nsg.rules = imported;
+    await saveNetworkRead(db, envId, 1, observation);
+    await app.inject({
+      url: "/api/change-sets/current/preview",
+      cookies: owner,
+    });
+    if (action !== "automatic") {
+      await expect
+        .poll(async () => (await review()).artifact, { timeout: 10000 })
+        .toMatchObject({ reason: "importSourceChanged" });
+      const pending = await review();
+      expect(pending.flags).toEqual(defaults);
+      const chosen = await app.inject({
+        method: "POST",
+        url: "/api/zones/onboarding/source-decision",
+        cookies: owner,
+        headers: { origin },
+        payload: { token: pending.token, zoneId: added.id, choice: action },
+      });
+      expect(chosen.statusCode, chosen.body).toBe(200);
+    }
+    await readyPreview(owner);
+    const { token, revision, flags, artifact } = await review();
+    const inherited = action !== "keep";
+    expect(flags).toEqual({
+      ...defaults,
+      inboundFromVirtualNetwork: inherited,
+    });
+    if (artifact?.status !== "ready") throw new Error("Expected ready Preview");
+    expect(artifact.imports[0]?.sourceReview?.action).toBe(action);
+    expect(artifact.preview.affectedZoneIds).toContain(added.id);
+    expect(
+      artifact.preview.nsgs
+        .flatMap((n) => n.rules)
+        .some(
+          (change) =>
+            "after" in change &&
+            change.after.rule.name === "nsgfw-inherit-in-vnet",
+        ),
+    ).toBe(inherited);
+    if (action !== "automatic") return;
+    // The Approval covered the closed VNet traffic of the first Preview.
+    const refreshed = { ...request, revision, token };
+    await decide(owner, revision, "submit");
+    const unapproved = await post(app, owner, refreshed);
+    expect(unapproved.statusCode).toBe(403);
+    expect(unapproved.json()).toMatchObject({ reason: "approvalRequired" });
+    await decide(approver, revision, "approve");
+    const committed = await post(app, owner, refreshed);
+    expect(committed.statusCode, committed.body).toBe(201);
+    expect(
+      (await workspace()).zones.find((z) => z.id === added.id)?.settings
+        .inheritedDefaults,
+    ).toEqual(flags);
   },
   25000,
 );
