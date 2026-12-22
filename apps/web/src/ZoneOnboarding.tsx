@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ZoneOnboardingInput, ZoneProposal } from "@nsgfw/model/inventory";
 import { afterDraftWrite } from "./draft-events.js";
+import { request, shownData } from "./session.js";
 import { useText } from "./messages.js";
 
 type Target = Pick<
@@ -28,25 +29,29 @@ export function ZoneOnboarding({
     gcTime: 0,
     refetchOnWindowFocus: false,
     retry: false,
-    queryFn: async ({ signal }) => {
-      const response = await fetch(
-        "/api/zones/onboarding?" + new URLSearchParams(target).toString(),
-        { signal, cache: "no-store" },
-      );
-      if (!response.ok) throw new Error("Candidate unavailable");
-      return response.json() as Promise<ZoneProposal>;
-    },
+    queryFn: async ({ signal }) =>
+      (
+        await request(
+          "/api/zones/onboarding?" + new URLSearchParams(target).toString(),
+          { signal },
+        )
+      ).json() as Promise<ZoneProposal>,
   });
-  if (proposal.isError) return <p role="alert">{t("candidateUnavailable")}</p>;
-  if (!proposal.data) return <p role="status">{t("loading")}</p>;
+  const shown = shownData(proposal);
+  const failure = proposal.isError && (
+    <p role="alert">{t("candidateUnavailable")}</p>
+  );
+  if (!shown) return failure || <p role="status">{t("loading")}</p>;
   return (
-    <OnboardingForm
-      key={proposal.data.token + proposal.data.proposalKey}
-      proposal={proposal.data}
-      target={target}
-      close={close}
-      reload={() => void proposal.refetch()}
-    />
+    <>
+      {failure}
+      <OnboardingForm
+        proposal={shown}
+        target={target}
+        close={close}
+        reload={() => void proposal.refetch()}
+      />
+    </>
   );
 }
 
@@ -62,8 +67,12 @@ function OnboardingForm({
   reload: () => void;
 }) {
   const t = useText();
-  const [name, setName] = useState(proposal.name),
-    [nsg, setNsg] = useState(proposal.nsgName);
+  // A new proposal keeps what the user chose and replaces the rest.
+  const [chosenName, setName] = useState<string>(),
+    [chosenNsg, setNsg] = useState<string>();
+  const name = chosenName ?? proposal.name;
+  const nsg =
+    (proposal.needsNsgName ? chosenNsg : undefined) ?? proposal.nsgName;
   const [posture, setPosture] = useState<ZoneOnboardingInput["egressPosture"]>(
     "destination-enforced",
   );
