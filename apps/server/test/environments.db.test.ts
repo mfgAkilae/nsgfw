@@ -2,6 +2,7 @@ import { terraformGitFixture } from "./terraform-git-fixture.js";
 import { azureDevOpsFake } from "./azure-devops-fake.js";
 import { azureDevOps, ForeignBranch, gitProviders } from "@nsgfw/git";
 import { terraformGithubJobs } from "../src/terraform-github.js";
+import { checkTerraformContracts } from "../src/terraform-drift.js";
 import { checkRecovery } from "@nsgfw/db";
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
 import { sql } from "kysely";
@@ -1347,9 +1348,16 @@ it("resumes a durable Terraform bootstrap after a lost receipt and bootstraps ne
 });
 
 /** A Terraform Environment whose bootstrap pull request is open. */
-async function openBootstrap(name: string) {
+async function openBootstrap(
+  name: string,
+  base: (sub: string) => [string, string][] = () => [],
+  ...others: string[]
+) {
   const sub = randomUUID();
-  azure.groupInventory.mockResolvedValue({ groups: [], subscriptions: [sub] });
+  azure.groupInventory.mockResolvedValue({
+    groups: [],
+    subscriptions: [sub, ...others],
+  });
   const response = await create({
     ...groupInput("bootstrap-" + name),
     deploymentMode: "Terraform",
@@ -1363,6 +1371,7 @@ async function openBootstrap(name: string) {
   expect(response.statusCode, response.body).toBe(201);
   const env = environmentView.parse(response.json());
   const fake = terraformGitFixture();
+  fake.revisions.set("main", new Map(base(sub)));
   const jobs = terraformGithubJobs(db, tenantId, fake.git, { get: vi.fn() });
   await jobs.deploy(tenantId, env.id);
   const pull = fake.pulls.get(1);
@@ -1449,9 +1458,9 @@ it("shows a Terraform bootstrap that merged without the nsgfw files and opens a 
     state: "open",
     rejected: { number: 1, files: [contract, hcl] },
   });
-  const [, restore] = fake.git.publish.mock.calls.map((call) => call[1]);
-  expect(restore?.addOnly).toBe(false);
-  expect(restore?.files).toEqual(files);
+  expect(fake.revisions.get("merge-2")).toEqual(
+    new Map([...files, [backend, "terraform {}"]]),
+  );
   const second = fake.pulls.get(2);
   if (!second) throw new Error("Missing second bootstrap");
   second.state = "merged";
@@ -1501,9 +1510,264 @@ it("keeps a replaced HCL file when a new Terraform bootstrap restores the Data c
   fake.revisions.set("main", merged);
   await deploy();
   await deploy();
-  expect([...(fake.git.publish.mock.calls[1]?.[1].files.keys() ?? [])]).toEqual(
-    [contract],
+  expect(fake.revisions.get("merge-2")).toEqual(
+    new Map([
+      [hcl, "# the operator's HCL"],
+      [contract, String(files.get(contract))],
+    ]),
   );
+});
+
+/** The Data contract of a root that already manages an NSG. */
+const preparedContract =
+  JSON.stringify(
+    {
+      contractVersion: 1,
+      revision: "prepared",
+      engineVersion: "1.3.0",
+      nsgs: { "/subscriptions/a/nsg": { name: "nsg" } },
+      subnetAssociations: {},
+      asgs: {},
+      asgMemberships: {},
+      imports: { nsgs: {}, asgs: {}, asgMemberships: {} },
+    },
+    null,
+    2,
+  ) + "\n";
+
+it("keeps a prepared Data contract when a Terraform bootstrap merges with an extra commit", async () => {
+  const { jobs, pull, files, fake, env, deploy, backend, contract, ...rest } =
+    await openBootstrap("prepared", (sub) => [
+      ["roots/" + sub + "/nsgfw.contract.json", preparedContract],
+    ]);
+  expect(files.get(contract)).toBe(preparedContract);
+  const merged = new Map([...files, [backend, "terraform {}"]]);
+  pull.headSha = "head-with-backend";
+  pull.state = "merged";
+  fake.revisions.set("merge-1", merged);
+  fake.revisions.set("main", merged);
+  await deploy();
+  expect(await rest.bootstrapped()).toBe(true);
+  expect((await rest.view())?.terraformBootstrap?.rejected).toBeUndefined();
+  expect(await jobs.due()).toEqual([]);
+  expect(fake.pulls.size).toBe(1);
+  // The Drift poll names the contract that nsgfw did not write.
+  await checkTerraformContracts(db, tenantId, env.id, fake.git);
+  expect(
+    (
+      await sql`select path,revision,edit_resources from terraform_contract_file
+        where environment_id=${env.id}`.execute(db)
+    ).rows,
+  ).toEqual([
+    {
+      path: contract,
+      revision: "bootstrap",
+      edit_resources: ["/subscriptions/a/nsg"],
+    },
+  ]);
+});
+
+it.each([
+  ["with NSGs", preparedContract],
+  ["that does not parse", "<<<<<<< main\n" + preparedContract],
+])(
+  "never writes an empty Data contract over one %s that someone merged with a Terraform bootstrap",
+  async (name, edited) => {
+    const { pull, files, fake, deploy, contract, hcl, view, bootstrapped } =
+      await openBootstrap("filled-" + name.replaceAll(" ", "-"));
+    const merged = new Map([...files, [contract, edited]]);
+    merged.delete(hcl);
+    pull.headSha = "head-with-changes";
+    pull.state = "merged";
+    fake.revisions.set("merge-1", merged);
+    fake.revisions.set("main", merged);
+    await deploy();
+    expect((await view())?.terraformBootstrap?.rejected?.files).toEqual([hcl]);
+    await deploy();
+    expect(fake.revisions.get("merge-2")?.get(contract)).toBe(edited);
+    expect(fake.revisions.get("merge-2")?.get(hcl)).toBe(files.get(hcl));
+    const second = fake.pulls.get(2);
+    if (!second) throw new Error("Missing second bootstrap");
+    second.state = "merged";
+    await deploy();
+    expect(await bootstrapped()).toBe(true);
+  },
+);
+
+it("keeps a Data contract that got its NSGs after nsgfw planned to restore it", async () => {
+  const { pull, files, fake, deploy, contract, bootstrapped } =
+    await openBootstrap("filled-later");
+  const merged = new Map([...files, [contract, "{}"]]);
+  pull.headSha = "head-with-changes";
+  pull.state = "merged";
+  fake.revisions.set("merge-1", merged);
+  fake.revisions.set("main", merged);
+  await deploy();
+  fake.git.publish.mockImplementationOnce(() => {
+    fake.revisions.set(
+      "main",
+      new Map([...files, [contract, preparedContract]]),
+    );
+    return Promise.reject(new Error("provider unavailable"));
+  });
+  await expect(deploy()).rejects.toThrow("provider unavailable");
+  await sql`update arm_environment_lease set expires_at=statement_timestamp()`.execute(
+    db,
+  );
+  await deploy();
+  expect(fake.pulls.size).toBe(1);
+  expect(await bootstrapped()).toBe(true);
+});
+
+it("does not add an empty Data contract to a prepared root whose contract someone deleted while another root lacks its files", async () => {
+  const other = randomUUID();
+  const { pull, files, fake, deploy, contract, hcl, bootstrapped } =
+    await openBootstrap(
+      "deleted-prepared",
+      (sub) => [["roots/" + sub + "/nsgfw.contract.json", preparedContract]],
+      other,
+    );
+  const merged = new Map(files);
+  merged.delete(contract);
+  merged.delete("roots/" + other + "/nsgfw.tf");
+  pull.headSha = "head-with-changes";
+  pull.state = "merged";
+  fake.revisions.set("merge-1", merged);
+  fake.revisions.set("main", merged);
+  await deploy();
+  await deploy();
+  const restored = fake.revisions.get("merge-2");
+  expect(restored?.has("roots/" + other + "/nsgfw.tf")).toBe(true);
+  expect(restored?.has(hcl)).toBe(true);
+  expect(restored?.has(contract)).toBe(false);
+  const second = fake.pulls.get(2);
+  if (!second) throw new Error("Missing second bootstrap");
+  second.state = "merged";
+  await deploy();
+  expect(await bootstrapped()).toBe(true);
+});
+
+it("judges a Data contract by what the base branch held when nsgfw never stored its bootstrap pull request", async () => {
+  // Empty, but not in the bytes that nsgfw writes.
+  const prepared = '{"contractVersion":1,"nsgs":{}}';
+  const { pull, files, fake, env, deploy, backend, contract, ...rest } =
+    await openBootstrap("unrecorded-prepared", (sub) => [
+      ["roots/" + sub + "/nsgfw.contract.json", prepared],
+    ]);
+  await db
+    .updateTable("environment")
+    .set({ terraform_bootstrap_pr: null })
+    .where("id", "=", env.id)
+    .execute();
+  expect(files.get(contract)).toBe(prepared);
+  pull.headSha = "head-with-backend";
+  pull.state = "merged";
+  fake.revisions.set("merge-1", new Map([...files, [backend, "terraform {}"]]));
+  fake.git.publish.mockImplementationOnce(() =>
+    Promise.reject(new ForeignBranch({ ...pull })),
+  );
+  await deploy();
+  expect((await rest.view())?.terraformBootstrap?.rejected).toBeUndefined();
+  expect(await rest.bootstrapped()).toBe(true);
+});
+
+it("rejects a second Terraform bootstrap that merged with a changed Data contract", async () => {
+  const { pull, files, fake, deploy, contract, hcl, view, bootstrapped } =
+    await openBootstrap("second-changed");
+  // The first bootstrap merges with its Data contract but without the HCL.
+  const merged = new Map(files);
+  merged.delete(hcl);
+  pull.headSha = "head-without-hcl";
+  pull.state = "merged";
+  fake.revisions.set("merge-1", merged);
+  fake.revisions.set("main", merged);
+  await deploy();
+  await deploy();
+  const second = fake.pulls.get(2);
+  if (!second) throw new Error("Missing second bootstrap");
+  const changed = new Map([...files, [contract, "{}"]]);
+  second.headSha = "head-with-changes";
+  second.state = "merged";
+  fake.revisions.set("merge-2", changed);
+  fake.revisions.set("main", changed);
+  await deploy();
+  expect(await bootstrapped()).toBe(false);
+  expect((await view())?.terraformBootstrap?.rejected).toMatchObject({
+    number: 2,
+    files: [contract],
+  });
+  await deploy();
+  expect(fake.revisions.get("merge-3")).toEqual(files);
+});
+
+it("keeps a prepared Data contract in Azure DevOps when its bootstrap merges with an extra commit and auto-merge is on", async () => {
+  const [a, b] = [randomUUID(), randomUUID()].sort() as [string, string];
+  const contract = (sub: string) => "roots/" + sub + "/nsgfw.contract.json";
+  const hcl = (sub: string) => "roots/" + sub + "/nsgfw.tf";
+  const target = azureDevOpsFake({
+    repository: "prepared roots",
+    files: { [contract(a)]: preparedContract, [hcl(a)]: "# prepared\n" },
+  });
+  azure.groupInventory.mockResolvedValue({ groups: [], subscriptions: [a, b] });
+  const terraform = { pathPattern: "roots/{subscriptionId}", autoMerge: true };
+  const saved = await create({
+    ...groupInput("bootstrap-prepared-devops"),
+    deploymentMode: "Terraform",
+    terraform: {
+      ...terraform,
+      owner: "test",
+      name: "prepared-devops",
+      baseBranch: "main",
+    },
+  });
+  expect(saved.statusCode, saved.body).toBe(201);
+  const env = environmentView.parse(saved.json());
+  await sql`update instance_commit_policy set azure_devops_enabled=true`.execute(
+    db,
+  );
+  await db
+    .updateTable("environment")
+    .set({
+      terraform_settings: JSON.stringify({
+        ...env.terraform,
+        ...target.settings,
+      }),
+    })
+    .where("id", "=", env.id)
+    .execute();
+  const jobs = terraformGithubJobs(
+    db,
+    tenantId,
+    gitProviders({
+      AzureDevOps: azureDevOps({
+        credential: target.credential,
+        fetch: target.fetch,
+      }),
+    }),
+    { get: vi.fn() },
+  );
+  const bootstrapped = async () =>
+    (
+      await db
+        .selectFrom("environment")
+        .select("terraform_bootstrapped")
+        .where("id", "=", env.id)
+        .executeTakeFirstOrThrow()
+    ).terraform_bootstrapped;
+  const branch = (number: number) =>
+    String(target.pulls.get(number)?.sourceRefName).slice("refs/heads/".length);
+  await jobs.deploy(tenantId, env.id);
+  const written = target.file(branch(1), contract(b));
+  // One extra commit empties the contract of nsgfw, another adds the backend.
+  target.pushAs(branch(1), contract(b), "{}");
+  target.pushAs(branch(1), "roots/" + b + "/backend.tf", "terraform {}\n");
+  target.complete(1);
+  for (let run = 0; run < 6; run++) await jobs.deploy(tenantId, env.id);
+  expect(target.file("main", contract(a))).toBe(preparedContract);
+  expect(target.file("main", hcl(a))).toBe("# prepared\n");
+  expect(target.file("main", contract(b))).toBe(written);
+  expect(target.pulls.size).toBe(2);
+  expect(await bootstrapped()).toBe(true);
 });
 
 it("moves a Terraform Environment to another base branch after its bootstrap merged without the nsgfw files", async () => {

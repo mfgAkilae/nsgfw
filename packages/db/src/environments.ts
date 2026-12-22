@@ -35,8 +35,13 @@ export interface TerraformBootstrapState {
     pathPattern: string;
     branch: string;
     files: Record<string, string>;
-    /** Write the Data contracts over those that a rejected bootstrap left. */
-    restore?: true;
+    /** The empty Data contracts that a rejected bootstrap left, with their
+     * bytes. Only these are written over. */
+    replaces?: Record<string, string>;
+    /** Hash of each Data contract that the bootstrap commit holds: the
+     * written one, or one that the base branch already had. Absent in an
+     * intent of an earlier version. */
+    contracts?: Record<string, string>;
   };
 }
 

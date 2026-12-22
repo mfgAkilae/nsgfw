@@ -201,6 +201,35 @@ it("adds only missing bootstrap files, skips an unchanged step and rejects a bra
   await expect(git.publish(repo, change)).rejects.toBeInstanceOf(ForeignBranch);
 });
 
+it("replaces an existing bootstrap file only while it holds the expected bytes", async () => {
+  const { fake, git, repo } = setup({
+    "a/nsgfw.contract.json": "{}",
+    "b/nsgfw.contract.json": '{"nsgs":{"x":{}}}',
+    "c/nsgfw.contract.json": "{}",
+  });
+  const restore = {
+    branch: "nsgfw/env/bootstrap/def",
+    title: "Bootstrap nsgfw Terraform",
+    addOnly: true,
+    files: new Map(
+      ["a", "b", "c"].map((root) => [root + "/nsgfw.contract.json", contract]),
+    ),
+    replaces: new Map(
+      ["a", "b"].map((root) => [root + "/nsgfw.contract.json", "{}"]),
+    ),
+  };
+  const pull = await git.publish(repo, restore);
+  const file = (root: string) =>
+    fake.file(restore.branch, root + "/nsgfw.contract.json");
+  expect(["a", "b", "c"].map(file)).toEqual([
+    contract,
+    '{"nsgs":{"x":{}}}',
+    "{}",
+  ]);
+  // A resumed publication recognizes its own commit.
+  expect(await git.publish(repo, restore)).toEqual(pull);
+});
+
 it("maps pull request states, reads the merge commit and abandons once", async () => {
   const { fake, git, repo } = setup();
   const pull = await git.publish(repo, change);

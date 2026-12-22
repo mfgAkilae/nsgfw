@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PullRequest, Repository, RepositoryWriter } from "./index.js";
-import { ForeignBranch, UnverifiableRevision } from "./index.js";
+import { blobId, ForeignBranch, UnverifiableRevision } from "./index.js";
 
 /** Azure DevOps Services REST API 7.1, authenticated as the Tool identity. */
 const apiVersion = "7.1";
@@ -83,14 +82,6 @@ function allowedStrategies(policy: Policy) {
 const encode = encodeURIComponent;
 const isSha = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
-
-function blobId(content: string) {
-  const bytes = Buffer.from(content, "utf8");
-  return createHash("sha1")
-    .update("blob " + String(bytes.length) + "\0")
-    .update(bytes)
-    .digest("hex");
-}
 
 function projectPath(repository: Repository) {
   if (!repository.project)
@@ -495,10 +486,20 @@ export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
     async publish(repository, change) {
       const branchRef = "refs/heads/" + change.branch;
 
+      function kept(path: string, prior: TreeEntry | undefined) {
+        if (!prior || !change.addOnly) return false;
+        const replaced = change.replaces?.get(path);
+        return (
+          replaced === undefined ||
+          prior.mode !== "100644" ||
+          prior.objectId !== blobId(replaced)
+        );
+      }
+
       function expected(before: Map<string, TreeEntry>) {
         const after = files(before);
         for (const [path, content] of change.files) {
-          if (change.addOnly && before.has(path)) continue;
+          if (kept(path, before.get(path))) continue;
           after.set(path, {
             type: "blob",
             mode: "100644",
@@ -551,7 +552,7 @@ export function azureDevOps(options: AzureDevOpsOptions): RepositoryWriter {
         const before = await tree(repository, parent, false);
         const changes = [...change.files].flatMap(([path, content]) => {
           const prior = before.get(path);
-          if (prior && change.addOnly) return [];
+          if (kept(path, prior)) return [];
           if (
             prior?.type === "blob" &&
             prior.mode === "100644" &&

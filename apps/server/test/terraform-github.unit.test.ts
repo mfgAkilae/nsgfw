@@ -250,6 +250,89 @@ it("checks Drift after Git object preparation and again before PR creation on br
   expect({ refs, pulls }).toEqual({ refs: 1, pulls: 1 });
 });
 
+it("replaces an existing bootstrap file only while it holds the expected bytes", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const repo = { owner: "test", name: "terraform", baseBranch: "main" };
+  const origin = "/repos/test/terraform/";
+  const blob = (content: string) =>
+    createHash("sha1")
+      .update("blob " + String(content.length) + "\0" + content)
+      .digest("hex");
+  const base: Record<string, string> = {
+    "a.json": "{}",
+    "b.json": '{"nsgs":{"x":{}}}',
+    "c.json": "{}",
+  };
+  const trees: unknown[] = [];
+  const provider = vi.fn<typeof fetch>((input, init) => {
+    const path = new URL(href(input)).pathname;
+    if (path === origin + "installation") return json({ id: 1 });
+    if (path.endsWith("/access_tokens"))
+      return json({
+        token: "installation",
+        expires_at: "2034-01-01T00:00:00Z",
+      });
+    if (path === origin + "pulls")
+      return json(
+        init?.method === "POST"
+          ? {
+              number: 1,
+              state: "open",
+              html_url: "https://example.test/1",
+              head: { sha: "head" },
+            }
+          : [],
+      );
+    if (path === origin + "git/ref/heads/main")
+      return json({ object: { sha: "base" } });
+    if (path.startsWith(origin + "contents/")) {
+      const content = base[path.slice((origin + "contents/").length)];
+      if (content !== undefined) return json({ sha: blob(content) });
+    }
+    if (path === origin + "git/commits/base")
+      return json({ tree: { sha: "before" } });
+    if (path === origin + "git/trees") {
+      trees.push(sentBody(init));
+      return json({ sha: "after" });
+    }
+    if (path === origin + "git/commits") return json({ sha: "head" });
+    if (path === origin + "git/refs") return json({});
+    return Promise.resolve(new Response(null, { status: 404 }));
+  });
+  const git = githubApp({
+    appId: "1",
+    privateKeySecret: "secret",
+    readSecret: () =>
+      Promise.resolve(
+        privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      ),
+    fetch: provider,
+  });
+  await git.publish(repo, {
+    branch: "nsgfw/bootstrap",
+    title: "Bootstrap",
+    addOnly: true,
+    files: new Map(
+      ["a.json", "b.json", "c.json", "d.json"].map((path) => [path, "empty"]),
+    ),
+    replaces: new Map([
+      ["a.json", "{}"],
+      ["b.json", "{}"],
+    ]),
+  });
+  expect(trees).toEqual([
+    {
+      base_tree: "before",
+      tree: ["a.json", "d.json"].map((path) => ({
+        path,
+        mode: "100644",
+        type: "blob",
+        content: "empty",
+      })),
+    },
+  ]);
+});
+
 it("names the pull request of a branch that holds commits nsgfw did not write", async () => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const repo = { owner: "test", name: "terraform", baseBranch: "release" };

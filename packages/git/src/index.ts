@@ -1,4 +1,4 @@
-import { createSign } from "node:crypto";
+import { createHash, createSign } from "node:crypto";
 
 export type RepositoryProvider = "GitHub" | "AzureDevOps";
 
@@ -65,6 +65,9 @@ export interface RepositoryWriter extends RepositoryReader {
       title: string;
       files: ReadonlyMap<string, string>;
       addOnly?: boolean;
+      /** With addOnly, a file that exists is written only while it holds
+       * exactly these bytes. */
+      replaces?: ReadonlyMap<string, string>;
       beforeCreate?: () => Promise<void>;
       recoverOnly?: boolean;
     },
@@ -207,6 +210,15 @@ function view(pull: GitHubPull): PullRequest {
 }
 
 const encode = encodeURIComponent;
+
+/** The object ID that Git gives the file content. */
+export function blobId(content: string) {
+  const bytes = Buffer.from(content, "utf8");
+  return createHash("sha1")
+    .update("blob " + String(bytes.length) + "\0")
+    .update(bytes)
+    .digest("hex");
+}
 
 export function githubApp(options: GitHubOptions): RepositoryWriter {
   const http = options.fetch ?? fetch;
@@ -459,14 +471,16 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
           const query = new URLSearchParams({ ref: parent });
           for (const path of files.keys()) {
             try {
-              await call(
+              const prior = await call<{ sha?: unknown }>(
                 repository,
                 "contents/" +
                   path.split("/").map(encode).join("/") +
                   "?" +
                   query.toString(),
               );
-              files.delete(path);
+              const replaced = change.replaces?.get(path);
+              if (replaced === undefined || prior.sha !== blobId(replaced))
+                files.delete(path);
             } catch (error) {
               if (!(error instanceof GitHubError && error.status === 404))
                 throw error;
