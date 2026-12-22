@@ -91,6 +91,17 @@ test("accepts one Approve per click until the Review list shows it", async ({
       const open = await openReview(admin, setId);
       const comment = open.review.getByLabel("Rejection reason");
       await comment.fill("Typed reason");
+      // One failed Inbox poll keeps the Review and the list behind it.
+      await admin.route(
+        "**/api/me/inbox",
+        (route) => route.fulfill({ status: 503 }),
+        { times: 1 },
+      );
+      const unavailable = admin.getByText("The inbox could not be loaded.");
+      await expect(unavailable).toBeVisible({ timeout: 10000 });
+      await expect(comment).toHaveValue("Typed reason");
+      await expect(unavailable).toHaveCount(0, { timeout: 10000 });
+      await expect(comment).toHaveValue("Typed reason");
       await open.approve.click();
       const confirm = admin.getByRole("dialog", { name: "Confirm sign-in" });
       await expect(confirm).toBeVisible();

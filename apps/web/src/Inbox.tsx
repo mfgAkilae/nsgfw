@@ -95,10 +95,13 @@ export function useInbox(page: string) {
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
-          setRows(undefined);
           setFailed(true);
-          if (error instanceof Error && isAccessFailure(error))
+          // Any other failure keeps the rows, because an open Review with a
+          // typed comment hangs on them.
+          if (error instanceof Error && isAccessFailure(error)) {
+            setRows(undefined);
             void client.invalidateQueries({ queryKey: sessionKey });
+          }
         });
     };
     load();
@@ -297,12 +300,13 @@ export function Inbox({
   return (
     <section aria-labelledby="inbox-heading">
       <h2 id="inbox-heading">{t("inboxWaiting")}</h2>
-      {failed ? (
-        <p role="alert">{t("inboxUnavailable")}</p>
-      ) : !rows ? (
-        <p role="status">{t("loading")}</p>
-      ) : !rows.length ? (
-        <p>{t("inboxEmpty")}</p>
+      {failed && <p role="alert">{t("inboxUnavailable")}</p>}
+      {!rows?.length ? (
+        !failed && (
+          <p role={rows ? undefined : "status"}>
+            {t(rows ? "inboxEmpty" : "loading")}
+          </p>
+        )
       ) : (
         <>
           {kinds.length > 1 && (
