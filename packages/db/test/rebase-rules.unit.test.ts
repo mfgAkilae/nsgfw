@@ -362,3 +362,43 @@ it("keeps an outside placement between the former members of a removed Folder", 
   );
   expect(result.rules.map((rule) => rule.id)).toEqual(["a", "OUT", "b", "x"]);
 });
+
+it.each(["removed", "created"])(
+  "keeps a new Rule at the top of a Folder below one that the draft %s",
+  (change) => {
+    const [r0, r1, r2, x] = ["r0", "r1", "r2", "x"].map((id) => make(id));
+    const top = make("n1");
+    if (!r0 || !r1 || !r2 || !x) throw new Error("Missing Rule");
+    const other = { id: "0", name: "Other", position: 0 };
+    const kept = { id: "1", name: "Kept" };
+    const removed = change === "removed";
+    const base = [r0, r1, r2, x];
+    const headFolders = [
+      ...(removed ? [other] : []),
+      { ...kept, position: removed ? 3 : 2 },
+    ];
+    const result = rebaseRules(base, base, [op("create", top, "r1", "r2")], {
+      head: {
+        // The caller drops Folders the draft removed and adds those it created.
+        folders: removed ? headFolders.slice(1) : [other, ...headFolders],
+        membership: { r2: "1", ...(removed && { r0: "0" }) },
+      },
+      headFolders,
+      ours: {
+        folders: [
+          ...(removed ? [] : [other]),
+          { ...kept, position: removed ? 2 : 3 },
+        ],
+        membership: { n1: "1", r2: "1" },
+      },
+      localMoves: new Set(removed ? [] : ["0"]),
+    });
+    expect(result.rules.map((rule) => rule.id)).toEqual([
+      "r0",
+      "r1",
+      "n1",
+      "r2",
+      "x",
+    ]);
+  },
+);

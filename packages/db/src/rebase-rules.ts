@@ -1,5 +1,5 @@
 import type { Rule } from "@nsgfw/model";
-import type { FolderLayout } from "./folder-layout.js";
+import type { Folder, FolderLayout } from "./folder-layout.js";
 import { replayRules, type Operation } from "./rule-operations.js";
 
 export type AuthoredOperation = Operation & {
@@ -31,6 +31,9 @@ export function rebaseRules(
   layout?: {
     ours: FolderLayout;
     head: FolderLayout;
+    /** Every Folder of the head, when `head` lacks some or adds the draft's.
+     * A stored position counts each header above it, also a removed one. */
+    headFolders?: Folder[];
     localMoves?: ReadonlySet<string>;
     memberPlacements?: ReadonlyMap<string, AuthoredOperation> | undefined;
   },
@@ -69,13 +72,14 @@ export function rebaseRules(
   const landing = new Map<string, string>();
   const lastMember = new Map<string, string>();
   const beforeFolder = new Map<string, string | null>();
+  const headFolders = layout?.headFolders ?? layout?.head.folders ?? [];
   let preceding: string | null = null;
   let folderIndex = 0;
   for (const [index, rule] of head.entries()) {
     for (
-      let folder = layout?.head.folders[folderIndex];
+      let folder = headFolders[folderIndex];
       folder && folder.position - folderIndex <= index;
-      folder = layout?.head.folders[++folderIndex]
+      folder = headFolders[++folderIndex]
     ) {
       beforeFolder.set(folder.id, preceding);
     }
@@ -84,7 +88,7 @@ export function rebaseRules(
     const parent = layout?.head.membership[rule.id];
     if (parent) lastMember.set(parent, rule.id);
   }
-  for (const folder of layout?.head.folders.slice(folderIndex) ?? [])
+  for (const folder of headFolders.slice(folderIndex))
     beforeFolder.set(folder.id, preceding);
 
   if (layout?.localMoves?.size) {

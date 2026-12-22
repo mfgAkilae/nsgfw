@@ -1350,3 +1350,68 @@ it.each(["a clean Rebase", "a resolved Folder conflict"] as const)(
   },
   40_000,
 );
+
+it.each(["remove", "create"])(
+  "keeps a new Rule at the top of its Folder on Rebase when the draft %ss a Folder above",
+  async (change) => {
+    const owner = await session(randomUUID());
+    const other = await session(randomUUID());
+    const publish = async (cookies: Cookies) => {
+      await readyPreview(cookies);
+      const result = await post(
+        app,
+        cookies,
+        commitRequest(await workspace(cookies)),
+      );
+      expect(result.statusCode, result.body).toBe(201);
+    };
+    expect(
+      (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+        .statusCode,
+    ).toBe(204);
+    for (const id of ["A", "B", "C", "X"])
+      await edit(owner, id, id, "create", { enabled: false }, false);
+    const folderBefore = async (name: string, id: string) => {
+      const { folders } = await action(owner, {
+        action: "create",
+        name,
+        before: { kind: "rule", id },
+      });
+      const folder = folders?.find((row) => row.name === name);
+      assert(folder);
+      return folder.id;
+    };
+    const kept = await folderBefore("Kept", "C");
+    await action(owner, { action: "place", ids: ["C"], folderId: kept });
+    const above =
+      change === "remove" ? await folderBefore("Above", "A") : undefined;
+    await publish(owner);
+
+    if (above) await action(owner, { action: "remove", id: above });
+    else await folderBefore("Above", "A");
+    await edit(owner, "N", "N", "create", { enabled: false }, false);
+    await action(owner, {
+      action: "place",
+      ids: ["N"],
+      folderId: kept,
+      before: { kind: "rule", id: "C" },
+    });
+    const draft = await workspace(owner);
+    expect(draft.rules.map((rule) => rule.id)).toEqual([
+      "A",
+      "B",
+      "N",
+      "C",
+      "X",
+    ]);
+    await edit(other, "X", "Unrelated", "edit", { enabled: false }, false);
+    await publish(other);
+    const rebased = await workspace(owner);
+    expect(rebased.rules.map((rule) => rule.id)).toEqual(
+      draft.rules.map((rule) => rule.id),
+    );
+    expect(rebased.folders).toEqual(draft.folders);
+    expect(rebased.ruleFolders).toEqual(draft.ruleFolders);
+  },
+  35_000,
+);
