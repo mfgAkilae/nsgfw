@@ -133,8 +133,13 @@ export function updateEnvironmentSettings(
       ])
     )
       return 403;
+    // An empty patch of the repository changes nothing, so it needs no lock.
+    const repository =
+      patch.terraform && Object.keys(patch.terraform).length
+        ? patch.terraform
+        : undefined;
     // The deployment worker takes the shared form of this lock before reading settings.
-    if (patch.terraform) {
+    if (repository) {
       const {
         rows: [lease],
       } = await sql<{ locked: boolean }>`select
@@ -154,15 +159,12 @@ export function updateEnvironmentSettings(
     let terraform = env.terraform_settings;
     let capability = env.repository_allows_auto_merge;
     let move = false;
-    if (patch.terraform) {
+    if (repository) {
       if (env.terraform_bootstrap_state?.intent && !env.terraform_bootstrap_pr)
         return 409;
       if (!terraform) return 409;
-      const merged = { ...terraform, ...patch.terraform };
-      if (
-        merged.provider !== "AzureDevOps" &&
-        patch.terraform.project === undefined
-      )
+      const merged = { ...terraform, ...repository };
+      if (merged.provider !== "AzureDevOps" && repository.project === undefined)
         delete merged.project;
       const parsed = terraformSettings.safeParse(merged);
       if (!parsed.success) return 400;
@@ -199,7 +201,7 @@ export function updateEnvironmentSettings(
         );
         if (guard?.busy) return 409;
       }
-      if (move || patch.terraform.autoMerge !== undefined) {
+      if (move || repository.autoMerge !== undefined) {
         if (!inspectRepository) return 409;
         try {
           capability = await inspectRepository(next);

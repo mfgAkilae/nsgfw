@@ -21,6 +21,8 @@ export const adminMessages = {
     setupRemaining: "{count} steps still need attention.",
     settingsSaved: "Settings saved.",
     settingsInvalid: "Check the setting values and try again.",
+    repositoryBusy:
+      "The repository settings cannot change now. A Deployment, an open pull request or another Environment uses the repository, or its provider is not enabled.",
     saveSettings: "Save settings",
     settleSeconds: "Settle time (seconds)",
     privateEndpointSettleSeconds:
@@ -116,6 +118,8 @@ export const adminMessages = {
     setupRemaining: "{count} Schritte sind noch offen.",
     settingsSaved: "Settings gespeichert.",
     settingsInvalid: "Werte prüfen und erneut versuchen.",
+    repositoryBusy:
+      "Die Repository-Einstellungen können jetzt nicht geändert werden. Ein Deployment, ein offener Pull Request oder ein anderes Environment nutzt das Repository, oder sein Provider ist nicht aktiviert.",
     saveSettings: "Settings speichern",
     settleSeconds: "Settle-Zeit (Sekunden)",
     privateEndpointSettleSeconds:

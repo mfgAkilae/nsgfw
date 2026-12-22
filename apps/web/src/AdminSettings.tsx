@@ -90,7 +90,7 @@ function SettingsForm({
   patch: (form: FormData, fields: DraftFields) => object;
   children: (fields: DraftFields) => ReactNode;
   queryKey: string;
-  conflict?: "alertChannelBusy";
+  conflict?: "alertChannelBusy" | "repositoryBusy";
 }) {
   const client = useQueryClient(),
     t = useText();
@@ -208,8 +208,22 @@ export function EnvironmentForm({ env }: { env: Environment }) {
       <SettingsForm
         url={"/api/environments/" + env.id + "/settings"}
         queryKey="environments"
-        patch={(f, fields) =>
-          environmentSettingsInput.partial().parse({
+        conflict="repositoryBusy"
+        patch={(f, fields) => {
+          const terraform = {
+            ...fields.edited({
+              provider: str(f, "provider"),
+              owner: str(f, "owner"),
+              name: str(f, "name"),
+              baseBranch: str(f, "baseBranch"),
+              pathPattern: str(f, "pathPattern"),
+              applyTimeoutMinutes: Number(f.get("applyTimeoutMinutes")),
+              autoMerge: f.has("autoMerge"),
+            }),
+            ...(str(f, "provider") === "AzureDevOps" &&
+              fields.edited({ project: str(f, "project") })),
+          };
+          return environmentSettingsInput.partial().parse({
             ...fields.edited({
               asgPattern: str(f, "asgPattern"),
               nsgPattern: str(f, "nsgPattern"),
@@ -219,23 +233,9 @@ export function EnvironmentForm({ env }: { env: Environment }) {
               flushConnection: f.has("flushConnection"),
               automaticOverwrite: f.has("automaticOverwrite"),
             }),
-            ...(env.terraform && {
-              terraform: {
-                ...fields.edited({
-                  provider: str(f, "provider"),
-                  owner: str(f, "owner"),
-                  name: str(f, "name"),
-                  baseBranch: str(f, "baseBranch"),
-                  pathPattern: str(f, "pathPattern"),
-                  applyTimeoutMinutes: Number(f.get("applyTimeoutMinutes")),
-                  autoMerge: f.has("autoMerge"),
-                }),
-                ...(str(f, "provider") === "AzureDevOps" &&
-                  fields.edited({ project: str(f, "project") })),
-              },
-            }),
-          })
-        }
+            ...(Object.keys(terraform).length > 0 && { terraform }),
+          });
+        }}
       >
         {(fields) => (
           <>

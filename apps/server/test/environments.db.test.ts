@@ -1312,6 +1312,15 @@ it("resumes a durable Terraform bootstrap after a lost receipt and bootstraps ne
     payload: { terraform: { baseBranch: "other" } },
   });
   expect(moved.statusCode).toBe(409);
+  // An empty repository change does not lock the other settings.
+  const poll = await app.inject({
+    url: "/api/environments/" + env.id + "/settings",
+    method: "PATCH",
+    headers: { origin },
+    cookies: admin,
+    payload: { driftPollMinutes: 9, terraform: {} },
+  });
+  expect(poll.statusCode, poll.body).toBe(204);
   await sql`update arm_environment_lease set expires_at=statement_timestamp() where environment_id=${env.id}`.execute(
     db,
   );

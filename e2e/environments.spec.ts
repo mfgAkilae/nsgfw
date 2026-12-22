@@ -115,4 +115,18 @@ test("an operator saves and edits a Terraform Environment without repository aut
     saved.getByLabel("Merge pull requests automatically"),
   ).toBeChecked();
   await expect(saved.getByLabel("Apply timeout in minutes")).toHaveValue("95");
+
+  const settings = "**/api/environments/*/settings";
+  const change = saved.getByRole("button", { name: "Save settings" });
+  await saved.getByLabel("Drift poll interval (minutes)").fill("9");
+  const sent = page.waitForRequest(settings);
+  await change.click();
+  expect((await sent).postDataJSON()).toEqual({ driftPollMinutes: 9 });
+  await expect(saved.getByRole("status")).toContainText("Settings saved");
+  await page.route(settings, (route) => route.fulfill({ status: 409 }));
+  await saved.getByLabel("Apply timeout in minutes").fill("96");
+  await change.click();
+  await expect(saved.getByRole("alert")).toContainText(
+    "The repository settings cannot change now.",
+  );
 });
