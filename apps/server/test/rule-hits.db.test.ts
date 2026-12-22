@@ -303,3 +303,70 @@ it("keeps hourly scoped hits through worker and API restarts, and distinguishes 
     await root.schema.dropSchema(queueSchema).cascade().execute();
   }
 }, 20000);
+
+// The committed fixture Rule local-a, emitted on the home Zone's Managed NSG.
+async function hitsFixture() {
+  const remote = await seedCoverage(db, zone);
+  const access = { instance: true, grants: [], canReadZone: () => true };
+  const detail = await zoneRules(db, options.tenantId, access, zone.id);
+  const emitted = detail?.directions?.inbound.find(
+    ({ origin }) => origin.kind === "rule" && origin.ruleId === "local-a",
+  );
+  if (!emitted) throw new Error("Missing fixture Rule");
+  const deployed = (
+    await db.selectFrom("deployed_state").select("value").execute()
+  ).map(({ value }) => value);
+  await restartServer("app", { flowIdentity: "tool" });
+  return { remote, emitted, deployed };
+}
+
+async function readHits(cookies: Cookies) {
+  const res = await app.inject({ url: "/api/rule-base", cookies });
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json<RuleWorkspace>().ruleHits;
+}
+
+it("counts a Rule in steady use whose first processing interval starts before the hits window", async () => {
+  const { emitted, deployed } = await hitsFixture();
+  const published = new Date("2026-08-01T08:00:00Z");
+  await confirmHitBindings(
+    db,
+    options.tenantId,
+    zone.environmentId,
+    1,
+    published,
+    published,
+    deployed,
+  );
+  // The query selects records by their end. The record at the window start,
+  // 17 minutes past the hour, therefore belongs to an interval that began earlier.
+  const run = (aclRule: string, count: number, hour: string) =>
+    refreshRuleHits(
+      db,
+      options.tenantId,
+      "tool",
+      () =>
+        Promise.resolve({
+          completeGroups: [zone.managedNsgId.toLowerCase()],
+          rows: [
+            {
+              workspace: "alpha",
+              aclGroup: zone.managedNsgId,
+              aclRule,
+              count,
+              oldest: `2026-10-29T${hour}:00:10.000Z`,
+              newest: "2026-11-28T10:00:00.000Z",
+              intervalStart: `2026-10-29T${hour}:00:00.000Z`,
+              intervalEnd: "2026-11-28T10:00:00.000Z",
+            },
+          ],
+        }),
+      () => new Date(`2026-11-28T${hour}:17:04Z`),
+    );
+  const cookies = await session("root");
+  await run("userrule_" + emitted.name, 42, "11");
+  expect((await readHits(cookies))?.["local-a"]).toMatchObject({ count: 42 });
+  // Traffic that other rules decided covers the same span and proves the zero.
+  await run("defaultrule_denyallinbound", 7, "12");
+  expect((await readHits(cookies))?.["local-a"]).toMatchObject({ count: 0 });
+}, 20000);

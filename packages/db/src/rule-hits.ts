@@ -102,7 +102,7 @@ export async function refreshRuleHits(
             const sample = current[0];
             if (sample) {
               for (const row of flows)
-                if (covers(sample, row, windowStart))
+                if (covers(sample, row))
                   coverage = mergeHits(coverage, {
                     oldest: row.oldest,
                     newest: row.newest,
@@ -127,7 +127,7 @@ export async function refreshRuleHits(
             earlier.push(row);
             observed.set(name, earlier);
             const matches = candidates.filter((binding) =>
-              covers(binding, row, windowStart),
+              covers(binding, row),
             );
             if (matches.length !== 1 || duplicatePossible) {
               for (const { id } of candidates) unknown.add(id);
@@ -189,11 +189,9 @@ function overlaps(left: RuleHitRow, right: RuleHitRow) {
   return a.first <= b.last && b.first <= a.last;
 }
 
-function covers(
-  binding: { from: string; until: string },
-  row: RuleHitRow,
-  windowStart: string,
-) {
+// Only the binding bounds a row. The query selects records by their end, so the
+// first processing interval of steady traffic starts before the hits window.
+function covers(binding: { from: string; until: string }, row: RuleHitRow) {
   if (!row.intervalStart || !row.intervalEnd) return false;
   const { first, last } = bounds(row);
   // The provider parser normalizes times to milliseconds. Round the upper
@@ -202,9 +200,7 @@ function covers(
     .toISOString()
     .replace(/Z$/, "000Z");
   return (
-    first >= windowStart &&
-    first.replace(/Z$/, "000Z") >= binding.from &&
-    afterLast <= binding.until
+    first.replace(/Z$/, "000Z") >= binding.from && afterLast <= binding.until
   );
 }
 
