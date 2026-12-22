@@ -656,15 +656,21 @@ async function publishOverwrite(
   if (observed.state === "merged")
     rejection =
       (await mergeRejection(git, settings, stage, expectedHead, observed)) ??
-      ((await mergedInRecovery(trx, env, stage, observed))
+      (!stage.copied && (await mergedInRecovery(trx, env, stage, observed))
         ? recoveryMergeFailure
         : undefined);
   const failed = observed.state === "merged" && rejection !== undefined;
+  // Nobody waits for the apply of a copied pull request, as for a step.
+  const status = failed
+    ? "closed"
+    : stage.copied && observed.state === "merged"
+      ? "applyTimeout"
+      : observed.state;
   // The receipt keeps the head nsgfw wrote, whatever the provider reports.
   const receipt = { ...observed, headSha: expectedHead ?? observed.headSha };
   // The apply timeout starts when nsgfw sees the merge, as for a step.
   await sql`update terraform_stage set pull=${JSON.stringify(rejection === recoveryMergeFailure ? { ...receipt, recoveryMerge: true } : receipt)}::jsonb,
-    status=${failed ? "closed" : observed.state}, merged_at=case when ${observed.state}='merged' then clock_timestamp() end
+    status=${status}, merged_at=case when ${observed.state}='merged' then clock_timestamp() end
     where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(
     trx,
   );

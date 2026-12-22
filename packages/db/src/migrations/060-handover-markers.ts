@@ -49,8 +49,9 @@ export async function up(db: Kysely<unknown>) {
           from jsonb_array_elements(d.differences) with ordinality e(f,n) where f->>'field'<>field or f->>'azure'<>shown)
         where d.environment_id=env and d.kind in ('nsg','asg') and d.baseline#>>marker=any(previous);
     end $$`.execute(db);
-  // A pull request of the previous Instance that was open when the database
-  // was copied. The worker closes it and never merges it.
+  // A pull request of the previous Instance that was open, merged or timed out
+  // when the database was copied. The worker closes an open one and never
+  // merges it. Azure can show the others at any time.
   await sql`alter table terraform_stage add column if not exists copied boolean not null default false`.execute(
     db,
   );
@@ -69,7 +70,17 @@ export async function up(db: Kysely<unknown>) {
           where d.arm_state#>>'{tags,nsgfw-managed-by}'=any(new.previous_instances::text[])
           on conflict(environment_id,new_instance,resource_id) do nothing;
         update terraform_stage set copied=true,status=case status when 'merged' then 'applyTimeout' else status end
-          where environment_id=new.environment_id and status in ('publishing','open','merged');
+          where environment_id=new.environment_id and status in ('publishing','open','merged','applyTimeout');
+        -- What such a pull request creates carries the old marker too, but it
+        -- has no checkpoint yet.
+        insert into recovery_handover_resource(environment_id,new_instance,resource_id,previous_instance)
+          select new.environment_id,new.new_instance,lower(r.key),(r.value#>>'{tags,nsgfw-managed-by}')::uuid
+          from terraform_stage s, jsonb_each_text(s.files) f(path,bytes),
+            lateral (select * from jsonb_each(f.bytes::jsonb->'nsgs') union all select * from jsonb_each(f.bytes::jsonb->'asgs')) r
+          where s.environment_id=new.environment_id and s.copied and s.status in ('publishing','open','applyTimeout')
+            and r.value#>>'{tags,nsgfw-managed-by}'<>new.new_instance::text
+          order by s.version desc,s.position desc
+          on conflict(environment_id,new_instance,resource_id) do nothing;
         update terraform_overwrite set consumed=true,error='The Overwrite was requested before the Handover.'
           where environment_id=new.environment_id and not consumed;
         update arm_resource_write set status='superseded'

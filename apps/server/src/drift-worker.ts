@@ -19,6 +19,7 @@ import {
 import type { RepositoryReader } from "@nsgfw/git";
 import { handoverReader } from "./recovery-handover.js";
 import { checkTerraformContracts } from "./terraform-drift.js";
+import { takeOverCopiedStages } from "./terraform-stages.js";
 
 import {
   verifyEnvironmentMembership,
@@ -77,6 +78,7 @@ export function driftJobs(
     },
     async observe(requestTenant: string, env: string) {
       if (requestTenant !== tenant) return;
+      await takeOverCopiedStages(db, tenant, env, arm);
       await runDriftCheck(
         db,
         tenant,

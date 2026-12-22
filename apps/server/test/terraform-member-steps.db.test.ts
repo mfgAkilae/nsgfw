@@ -2918,6 +2918,283 @@ it("closes the copied pull request of the previous Instance after the Handover i
   expect(owners(azure)).toEqual([current]);
 }, 90000);
 
+it("leaves a scale-set interface that ARM mode once counted as Deployed out of the Data contract", async () => {
+  const run = pipeline(await estate());
+  const pool =
+    "/subscriptions/" +
+    subscriptionId +
+    "/resourcegroups/test/providers/microsoft.compute/virtualmachinescalesets/pool/virtualmachines/0/networkinterfaces/pool-nic";
+  const value = {
+    nicId: pool,
+    environmentId: envId,
+    vnetId: zone.vnetId.toLowerCase(),
+    ips: ["10.0.0.9"],
+    asgs: [asgId("admins")],
+    region: "eastus",
+  };
+  const state = {
+    kind: "nic",
+    asgs: [asgId("admins")],
+    managed: [asgId("admins")],
+  };
+  await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+    values(${envId},'nic',${pool},${JSON.stringify(value)}::jsonb,${JSON.stringify(state)}::jsonb,clock_timestamp())`.execute(
+    db,
+  );
+  await publish(1, v1);
+  for (let i = 0; i < 2; i++) await run.terraform.deploy(tenantId, envId);
+  expect(run.pulls.get(1)).toMatchObject({ state: "open" });
+  const { rows } = await sql<{
+    files: Record<string, string>;
+  }>`select files from terraform_stage where environment_id=${envId}`.execute(
+    db,
+  );
+  const contract = JSON.parse(rows[0]?.files[path] ?? "{}") as Contract;
+  expect(Object.keys(contract.asgs).length).toBeGreaterThan(0);
+  expect(JSON.stringify(contract)).not.toContain("pool-nic");
+  expect(
+    (
+      await sql`select id from arm_resource_write where lower(resource_id)=${pool}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([]);
+}, 60000);
+
+/** The committer of the Version confirms the reviewed Drift of the root. */
+async function confirmRoot(version: number, resourceIds: string[]) {
+  const { root } = await driftRoot(await session(randomUUID()));
+  const { rows, missing } = await confirmedTerraformRoots(
+    db,
+    tenantId,
+    randomUUID(),
+    1,
+    resourceIds,
+    [{ environmentId: envId, root: ".", reviewed: root.reviewed }],
+    [{ scope: "instance", role: "editor" }],
+  );
+  expect(missing).toEqual([]);
+  await saveTerraformCommitConfirmations(db, version, rows);
+}
+async function takenOver(ids: string[]) {
+  return (
+    await sql<{ id: string; owner: string | null }>`
+      select lower(resource_id) id,arm_state#>>'{tags,nsgfw-managed-by}' "owner" from (
+        select environment_id,resource_id,arm_state from deployed_state where arm_state is not null
+        union all select environment_id,resource_id,arm_state from deployed_member) d
+      where environment_id=${envId} and lower(resource_id)=any(${ids}::text[]) order by 1`.execute(
+      db,
+    )
+  ).rows;
+}
+
+it("keeps what a copied pull request changed on a deployed NSG as Drift until a committer confirms it", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  const https = { ...first, nsgs: policies([httpsRule]) };
+  await publish(1, https);
+  const contract = await run.step(false);
+  await run.terraform.deploy(tenantId, envId);
+  const { previous, current, confirm } = await copyInstance();
+  run.apply(contract);
+  expect(await confirm()).toMatchObject({ status: 204 });
+  const drift = [
+    {
+      resource_id: nsgData,
+      fields: ["securityRules/https", "tags/nsgfw-version"],
+    },
+  ];
+  expect(await reconcile(azure)).toEqual(drift);
+
+  await publish(10002, https, 1);
+  await sql`insert into arm_deployment(environment_id,version) values(${envId},10002) on conflict do nothing`.execute(
+    db,
+  );
+  await run.settle(10002, "failed");
+  expect((await job())?.error).toContain("Drift: ");
+  expect(await reconcile(azure)).toEqual(drift);
+  expect(await takenOver([nsgData])).toEqual([{ id: nsgData, owner: current }]);
+  expect(run.pulls.size).toBe(1);
+
+  await checkTerraformContracts(db, tenantId, envId, run.git);
+  await publish(10003, https);
+  await sql`insert into arm_deployment(environment_id,version) values(${envId},10003) on conflict do nothing`.execute(
+    db,
+  );
+  await confirmRoot(10003, [data.managedNsgId]);
+  expect(owners(azure)).toEqual([previous]);
+  await run.deploy(10003, 1);
+  expect(owners(azure)).toEqual([current]);
+  expect(await reconcile(azure)).toEqual([]);
+}, 90000);
+
+it("keeps the membership that a copied pull request wrote as Drift until a committer confirms it", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  await publish(1, v1);
+  await run.deploy(1, 3);
+  await settledBefore();
+  const v3 = version(
+    [object("admins", ["vm-web1", "vm-web2"]), object("batch", ["vm-web2"])],
+    [
+      rule("rdp", 101, asgId("admins"), 3389),
+      rule("sql", 102, asgId("batch"), 1433),
+    ],
+  );
+  await publish(2, v3);
+  const joined = await run.step(false);
+  await run.terraform.deploy(tenantId, envId);
+  expect(memberships(joined)).toContain(pair("vm-web2", "admins"));
+  const { current, confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  const next = async (number: number, previous: number) => {
+    await publish(number, v3, previous);
+    await sql`insert into arm_deployment(environment_id,version) values(${envId},${number}) on conflict do nothing`.execute(
+      db,
+    );
+  };
+  // Version 10003 is planned before the late apply and writes the same.
+  await next(10003, 2);
+  await run.terraform.deploy(tenantId, envId);
+  run.apply(joined);
+  await run.settle(10003, "failed");
+  expect((await job())?.error).toBe("Drift: " + nicId("vm-web2"));
+  expect((await reconcile(azure)).map((d) => d.resource_id)).toEqual([
+    nicId("vm-web2"),
+  ]);
+
+  await checkTerraformContracts(db, tenantId, envId, run.git);
+  await next(10004, 10003);
+  await confirmRoot(10004, [nicId("vm-web2")]);
+  await run.deploy(10004, 1);
+  expect(asgsOf(azure, "vm-web2")).toEqual([[asgId("batch"), asgId("admins")]]);
+  expect(owners(azure)).toEqual([current]);
+  expect(await reconcile(azure)).toEqual([]);
+}, 90000);
+
+it.each([
+  "merged before the copy",
+  "merged in Recovery mode",
+  "timed out before the copy",
+  "applied after the Handover",
+] as const)(
+  "takes over the Managed ASGs that a copied pull request created: %s",
+  async (order) => {
+    const azure = await estate();
+    const run = pipeline(azure);
+    await publish(1, v1);
+    let contract: Contract | undefined;
+    if (order !== "merged in Recovery mode") {
+      contract = await run.step(false);
+      await run.terraform.deploy(tenantId, envId);
+    } else
+      for (let i = 0; i < 2; i++) await run.terraform.deploy(tenantId, envId);
+    if (order === "timed out before the copy") {
+      await sql`update terraform_stage set merged_at=merged_at-interval '3 hours' where environment_id=${envId}`.execute(
+        db,
+      );
+      await run.settle(1, "failed");
+    }
+    const { previous, current, confirm } = await copyInstance();
+    if (order === "merged in Recovery mode") {
+      // Recovery mode withdrew auto-merge, and the previous Instance's
+      // repository merged the pull request all the same.
+      await sql`insert into terraform_recovery_pull(environment_id,version,position,recovery_since,number)
+        select environment_id,version,position,now()-interval '1 hour',1 from terraform_stage where environment_id=${envId}`.execute(
+        db,
+      );
+      const pull = run.pulls.get(1);
+      const files = run.revisions.get("merge-1");
+      if (!pull || !files) throw Error("Missing copied pull request");
+      pull.state = "merged";
+      run.revisions.set("main", files);
+      contract = JSON.parse(files.get(path) ?? "") as Contract;
+    }
+    if (!contract) throw Error("Missing contract");
+    expect(managedAsgs(contract)).toEqual([asgId("admins"), asgId("batch")]);
+    if (order !== "applied after the Handover") run.apply(contract);
+    expect(await confirm()).toMatchObject({ status: 204 });
+    await run.terraform.deploy(tenantId, envId);
+    if (order === "applied after the Handover") {
+      expect(await reconcile(azure)).toEqual([]);
+      expect(await takenOver([asgId("admins")])).toEqual([]);
+      run.apply(contract);
+    }
+
+    // No Drift can show an ASG that the Deployed state lacks, so the poll
+    // takes it over. The old marker stays accepted until the next pull request.
+    expect(await reconcile(azure)).toEqual([]);
+    expect(await takenOver([asgId("admins"), asgId("batch")])).toEqual([
+      { id: asgId("admins"), owner: current },
+      { id: asgId("batch"), owner: current },
+    ]);
+    expect(owners(azure)).toEqual([previous]);
+    expect(await reconcile(azure)).toEqual([]);
+
+    await publish(10002, v1, 1);
+    await sql`insert into arm_deployment(environment_id,version) values(${envId},10002) on conflict do nothing`.execute(
+      db,
+    );
+    const [joins] = await run.deploy(10002, 2);
+    expect(managedAsgs(joins)).toEqual([asgId("admins"), asgId("batch")]);
+    expect(owners(azure)).toEqual([current]);
+    expect(await reconcile(azure)).toEqual([]);
+    // From now on the old marker is Drift.
+    setOwner(azure, asgId("batch"), previous);
+    expect(await reconcile(azure)).toEqual([
+      { resource_id: asgId("batch"), fields: ["tags/" + marker] },
+    ]);
+  },
+  90000,
+);
+
+it("does not take over a Managed ASG that differs from what the copied pull request wrote, or that nobody merged", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  await publish(1, v1);
+  for (let i = 0; i < 2; i++) await run.terraform.deploy(tenantId, envId);
+  const contract = JSON.parse(
+    run.revisions.get("merge-1")?.get(path) ?? "",
+  ) as Contract;
+  const { confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  await run.terraform.deploy(tenantId, envId);
+  expect(run.pulls.get(1)).toMatchObject({ state: "closed" });
+  // The previous Instance created them on another way.
+  run.apply(contract);
+  await reconcile(azure);
+  expect(await takenOver([asgId("admins"), asgId("batch")])).toEqual([]);
+  await sql`update terraform_stage set status='applyTimeout',pull=pull||'{"state":"merged"}' where environment_id=${envId}`.execute(
+    db,
+  );
+  setOwner(azure, asgId("batch"), randomUUID());
+  await reconcile(azure);
+  expect((await takenOver([asgId("admins"), asgId("batch")])).length).toBe(1);
+}, 90000);
+
+it("takes over the NSG and the association that a copied pull request created for a new Zone", async () => {
+  const { azure, run, created } = await timedOutOnboarding();
+  const { previous, current, confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  run.apply(created);
+  expect(await reconcile(azure)).toEqual([]);
+  expect(await deployedFresh()).toMatchObject([
+    {
+      id: freshIds.nsg,
+      state: { kind: "nsg", tags: { [marker]: current } },
+    },
+    { id: freshIds.subnet, state: { kind: "subnet", nsgId: freshIds.nsg } },
+  ]);
+  expect(azure.get(freshIds.nsg)?.tags?.[marker]).toBe(previous);
+  expect(await reconcile(azure)).toEqual([]);
+  // The next Commit checks the NSG against the Deployed state.
+  await publish(10002, withFresh([httpsRule]), 1);
+  const [contract] = await run.deploy(10002, 1);
+  expect(contract?.nsgs[freshIds.nsg]?.tags[marker]).toBe(current);
+  expect(owners(azure)).toEqual([current]);
+  expect(await reconcile(azure)).toEqual([]);
+}, 90000);
+
 it("keeps an API and a worker from before migration 060 away from the Handover of a Terraform Environment", async () => {
   await estate();
   const { confirm } = await copyInstance();

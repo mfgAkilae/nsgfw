@@ -35,8 +35,11 @@ import {
   auditRestoredHandEdits,
   confirmMemberBarriers,
   deployedBaseline,
+  environmentCatalog,
   memberBarrier,
   scaleSetNicRow,
+  publicationLock,
+  RecoveryWriteHeld,
   terraformAcceptedDrift,
   terraformContractPath,
   terraformDriftCheckpoints,
@@ -44,10 +47,14 @@ import {
   terraformPlanClosesOnly,
   terraformUnconfirmedEdits,
   verifyHandoverMarkers,
+  watchedDeployedState,
+  withRecoveryWrite,
   type openDatabase,
 } from "@nsgfw/db";
 import { handoverReader } from "./recovery-handover.js";
+import { boundedMap } from "./bounded-map.js";
 import { adoptedOnly } from "./deployment-precheck.js";
+import { precheckConcurrency } from "./policy-precheck.js";
 import { liveContractEdits } from "./terraform-drift.js";
 import {
   terraformRoot,
@@ -355,28 +362,52 @@ async function deployNetworkWrite(
     );
 }
 
-/**
- * A merged stage that ended with the apply timeout can still reach Azure when
- * the pipeline applies it late. Its NSGs and associations then exist in Azure
- * and in the Terraform state, but not in the Deployed state, so the pre-check
- * would stop every later stage of the root, and a contract without them would
- * destroy them. This confirms each such write whose exact target Azure shows,
- * as the observation would have, before the next plan reads the Deployed
- * state. Only stages after the root's last observed one count, under its
- * current path. Managed ASGs and memberships stay with terraformAhead.
- */
-export async function confirmLateStages(
+/** Checkpoint a Managed ASG or membership write that Azure shows. As in ARM
+ * mode, a network interface that left every Managed ASG keeps its row for
+ * waits in other Environments. */
+async function deployMemberWrite(
+  trx: Db,
+  env: string,
+  write: Pick<PlannedWrite, "resource_id" | "engine_value" | "kind">,
+  target: ArmTarget | null | undefined,
+) {
+  const kind = write.kind === "updateNic" ? "nic" : "asg";
+  if (target && write.engine_value)
+    await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+      values(${env},${kind},${write.resource_id},${JSON.stringify(write.engine_value)}::jsonb,${JSON.stringify(target)}::jsonb,clock_timestamp())
+      on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
+      trx,
+    );
+  else
+    await sql`delete from deployed_member where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${write.resource_id})`.execute(
+      trx,
+    );
+}
+
+interface LateWrite {
+  version: number;
+  copied: boolean;
+  bytes: string;
+  id: string;
+  kind: string;
+  resource_id: string;
+  target: ArmTarget | null;
+  engine_value: Value | ManagedAsgState | null;
+}
+
+/** The unconfirmed writes that confirmLateStages can confirm. */
+async function lateWrites(
   trx: Db,
   tenant: string,
   env: string,
   settings: TerraformSettings,
-  arm: ArmReader,
+  copiedOnly: boolean,
 ) {
   let membership: Awaited<ReturnType<typeof terraformMembership>>;
   try {
     membership = await terraformMembership(trx, tenant, env);
   } catch (error) {
-    if (error instanceof TerraformMembershipChanged) return;
+    if (error instanceof TerraformMembershipChanged) return [];
     throw error;
   }
   const verified = new Set(
@@ -387,30 +418,28 @@ export async function confirmLateStages(
       terraformContractPath(terraformRoot(settings.pathPattern, sub)),
     ),
   );
-  const confirmed = new Set<string>();
-  const versions = new Set<number>();
+  const late: LateWrite[] = [];
   for (const path of paths) {
-    // A plan orders its writes from the Deployed state it read. A plan of
-    // another Version stays valid only where it writes the same content.
-    const { rows } = await sql<{
-      version: number;
-      bytes: string;
-      id: string;
-      kind: string;
-      resource_id: string;
-      target: ArmTarget | null;
-      engine_value: Value | null;
-    }>`select s.version,s.files->>${path} as bytes,w.id,w.kind,w.resource_id,w.target,w.engine_value
+    // A plan orders its writes from the Deployed state it read. An unfinished
+    // plan of another Version stays valid only where it writes the same
+    // content.
+    const { rows } = await sql<LateWrite>`
+      select s.version,s.copied,s.files->>${path} as bytes,w.id,w.kind,w.resource_id,w.target,w.engine_value
       from terraform_stage s join arm_resource_write w
         on w.environment_id=s.environment_id and w.version=s.version and w.id=any(s.write_ids)
-      cross join (select version,write_order_recorded from arm_deployment
+      cross join (select version,status,write_order_recorded from arm_deployment
         where environment_id=${env} order by version desc limit 1) job
       where s.environment_id=${env} and s.status='applyTimeout' and s.pull->>'state'='merged'
-        and w.status<>'confirmed' and not w.kind=any(${[...memberKinds]}::text[])
+        and w.status<>'confirmed' and (s.copied or not ${copiedOnly})
+        and case when not s.copied then not w.kind=any(${[...memberKinds]}::text[])
+          when w.kind='createAsg' then not exists(select from deployed_member m
+            where m.environment_id=${env} and m.kind='asg' and lower(m.resource_id)=lower(w.resource_id))
+          else w.target is not null and not w.kind=any(${[...memberKinds]}::text[]) and not exists(select from deployed_state s
+            where s.environment_id=${env} and lower(s.resource_id)=lower(w.resource_id) and ${watchedDeployedState}) end
         and s.files ? ${path}
         and not exists(select from terraform_stage o where o.environment_id=${env} and o.status='observed'
           and o.pull->>'state'='merged' and (o.version,o.position)>(s.version,s.position) and o.files ? ${path})
-        and (job.version=s.version
+        and (job.version=s.version or job.status in ('deployed','superseded')
           or not (job.write_order_recorded or exists(select from arm_resource_write p where p.environment_id=${env}
             and p.version=job.version and p.id not like 'overwrite/%'))
           or exists(select from arm_resource_write p where p.environment_id=${env} and p.version=job.version
@@ -418,47 +447,116 @@ export async function confirmLateStages(
       order by w.kind='associateSubnet',s.version desc,s.position desc`.execute(
       trx,
     );
-    for (const write of rows) {
-      const id = write.resource_id.toLowerCase();
-      const sub = id.split("/")[2] ?? "";
-      if (
-        confirmed.has(id) ||
-        !verified.has(sub) ||
-        terraformContractPath(terraformRoot(settings.pathPattern, sub)) !== path
-      )
-        continue;
-      const { target } = write;
-      const merged =
-        contractTargets(write.bytes).get(id) ??
-        (target?.kind === "subnet"
-          ? { kind: "subnet" as const, nsgId: null }
-          : null);
-      const live = await arm.get(write.resource_id).catch(() => undefined);
-      if (
-        live === undefined ||
-        !azureShows(live, merged) ||
-        !azureShows(live, target)
-      )
-        continue;
-      // The contract holds an association only together with its NSG.
-      if (
-        target?.kind === "subnet" &&
-        target.nsgId &&
-        !(
-          await sql`select from deployed_state where environment_id=${env} and kind='nsg'
-            and lower(resource_id)=lower(${target.nsgId})`.execute(trx)
-        ).rows.length
-      )
-        continue;
-      await deployNetworkWrite(trx, env, write, target);
-      await sql`update arm_resource_write set status='confirmed',error=null,
-        confirmed_at=statement_timestamp(),succeeded_at=statement_timestamp()
-        where environment_id=${env} and version=${write.version} and id=${write.id}`.execute(
-        trx,
-      );
-      confirmed.add(id);
-      versions.add(write.version);
-    }
+    late.push(
+      ...rows.filter((write) => {
+        const sub = write.resource_id.split("/")[2]?.toLowerCase() ?? "";
+        return (
+          verified.has(sub) &&
+          terraformContractPath(terraformRoot(settings.pathPattern, sub)) ===
+            path
+        );
+      }),
+    );
+  }
+  return late;
+}
+
+/** What the merged contract of a late write put on its resource. */
+function mergedTarget({
+  bytes,
+  resource_id,
+  target,
+}: LateWrite): ArmTarget | null {
+  const id = resource_id.toLowerCase();
+  if (target?.kind === "asg") {
+    const asg = (
+      JSON.parse(bytes) as {
+        asgs?: Record<
+          string,
+          { location: string; tags: Record<string, string> }
+        >;
+      }
+    ).asgs?.[id];
+    return asg ? { kind: "asg", location: asg.location, tags: asg.tags } : null;
+  }
+  return (
+    contractTargets(bytes).get(id) ??
+    (target?.kind === "subnet" ? { kind: "subnet", nsgId: null } : null)
+  );
+}
+
+/**
+ * A merged stage that ended with the apply timeout can still reach Azure when
+ * the pipeline applies it late. Its NSGs and associations then exist in Azure
+ * and in the Terraform state, but not in the Deployed state, so the pre-check
+ * would stop every later stage of the root, and a contract without them would
+ * destroy them. This confirms each such write whose exact target Azure shows,
+ * as the observation would have, before the next plan reads the Deployed
+ * state. Only stages after the root's last observed one count, under its
+ * current path. Managed ASGs and memberships stay with terraformAhead.
+ *
+ * A copied stage is the previous Instance's. What it changed on a resource
+ * that Drift detection watches stays Drift until someone reviews it. The
+ * NSGs, associations and Managed ASGs it created have no checkpoint to drift
+ * from, and every later Commit and stage would stop at them, so they are
+ * confirmed here. The checkpoint gets this Instance's marker; the Handover
+ * listed the old one as accepted until the next pull request replaces it.
+ */
+export async function confirmLateStages(
+  trx: Db,
+  tenant: string,
+  env: string,
+  settings: TerraformSettings,
+  arm: ArmReader,
+  copiedOnly = false,
+) {
+  const late = await lateWrites(trx, tenant, env, settings, copiedOnly);
+  if (!late.length) return;
+  const { id: instance } = await trx
+    .selectFrom("nsgfw_instance")
+    .select("id")
+    .executeTakeFirstOrThrow();
+  const confirmed = new Set<string>();
+  const versions = new Set<number>();
+  for (const write of late) {
+    const id = write.resource_id.toLowerCase();
+    if (confirmed.has(id)) continue;
+    let { target } = write;
+    const live = await arm.get(write.resource_id).catch(() => undefined);
+    if (
+      live === undefined ||
+      !azureShows(live, mergedTarget(write)) ||
+      !azureShows(live, target)
+    )
+      continue;
+    // The contract holds an association only together with its NSG.
+    if (
+      target?.kind === "subnet" &&
+      target.nsgId &&
+      !(
+        await sql`select from deployed_state where environment_id=${env} and kind='nsg'
+          and lower(resource_id)=lower(${target.nsgId})`.execute(trx)
+      ).rows.length
+    )
+      continue;
+    if (write.copied && target && "tags" in target)
+      target = {
+        ...target,
+        tags: { ...target.tags, "nsgfw-managed-by": instance },
+      };
+    await (isMember(write) ? deployMemberWrite : deployNetworkWrite)(
+      trx,
+      env,
+      write,
+      target,
+    );
+    await sql`update arm_resource_write set status='confirmed',error=null,
+      confirmed_at=statement_timestamp(),succeeded_at=statement_timestamp()
+      where environment_id=${env} and version=${write.version} and id=${write.id}`.execute(
+      trx,
+    );
+    confirmed.add(id);
+    versions.add(write.version);
   }
   if (!versions.size) return;
   await sql`update terraform_stage s set status='observed'
@@ -470,6 +568,65 @@ export async function confirmLateStages(
     where d.environment_id=${env} and d.version=any(${[...versions]}::int[])
       and not exists(select from arm_resource_write w where w.environment_id=${env} and w.version=d.version
         and w.status<>'confirmed')`.execute(trx);
+}
+
+/**
+ * Confirms what copied pull requests created, with the Drift poll and not only
+ * before a plan: the next Commit already checks its writes against Azure, and
+ * it would find a resource where the Deployed state has none.
+ */
+export async function takeOverCopiedStages(
+  db: Db,
+  tenant: string,
+  env: string,
+  arm: ArmReader,
+) {
+  const [entry] = await environmentCatalog(db, tenant, env);
+  const settings = entry?.environment.terraform;
+  if (!settings) return;
+  const late = await lateWrites(db, tenant, env, settings, true);
+  if (!late.length) return;
+  // Azure is read before the publication lock is taken.
+  const lives = new Map<string, Awaited<ReturnType<ArmReader["get"]>>>();
+  await boundedMap(
+    [...new Set(late.map((write) => write.resource_id))],
+    precheckConcurrency,
+    async (id) => {
+      const live = await arm.get(id).catch(() => undefined);
+      if (live !== undefined) lives.set(id, live);
+    },
+  );
+  try {
+    await withRecoveryWrite(
+      db,
+      "automatic",
+      async (_resource, trx) => {
+        await publicationLock.execute(trx);
+        const active =
+          await sql`select from terraform_stage where environment_id=${env}
+          and status in ('publishing','open','merged')`.execute(trx);
+        if (active.rows.length) return;
+        await confirmLateStages(
+          trx,
+          tenant,
+          env,
+          settings,
+          {
+            get: (id) => {
+              const live = lives.get(id);
+              return live === undefined
+                ? Promise.reject(new Error("Unread Azure resource"))
+                : Promise.resolve(live);
+            },
+          },
+          true,
+        );
+      },
+      env,
+    );
+  } catch (error) {
+    if (!(error instanceof RecoveryWriteHeld)) throw error;
+  }
 }
 
 async function observeStage(
@@ -606,19 +763,7 @@ async function observeStage(
     }
     for (const write of writes) {
       if (isMember(write)) {
-        // As in ARM mode, a network interface that left every Managed ASG
-        // keeps its row for waits in other Environments.
-        const member = write.kind === "updateNic" ? "nic" : "asg";
-        if (write.target && write.engine_value)
-          await sql`insert into deployed_member(environment_id,kind,resource_id,value,arm_state,confirmed_at)
-            values(${env},${member},${write.resource_id},${JSON.stringify(write.engine_value)}::jsonb,${JSON.stringify(write.target)}::jsonb,clock_timestamp())
-            on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
-            trx,
-          );
-        else
-          await sql`delete from deployed_member where environment_id=${env} and kind=${member} and lower(resource_id)=lower(${write.resource_id})`.execute(
-            trx,
-          );
+        await deployMemberWrite(trx, env, write, write.target);
         continue;
       }
       await deployNetworkWrite(
@@ -909,17 +1054,18 @@ async function writeImports(
  * Only stages of the given root paths count: a root module that moved to a
  * new path starts with its own state. The walk starts at the root's last
  * observed stage without imports, so its cost follows the stages since then,
- * not the root's history. */
+ * not the root's history. `ownOnly` leaves out the copied stages. */
 export async function terraformAhead(
   db: Db,
   env: string,
   paths: Iterable<string>,
+  ownOnly = false,
 ) {
   type Key = { held: boolean; timedOut: boolean };
   const ahead = new Map<string, boolean>();
   for (const path of paths) {
     const merged = sql`environment_id=${env}
-      and status in ('observed','applyTimeout') and pull->>'state'='merged'`;
+      and status in ('observed','applyTimeout') and pull->>'state'='merged'${ownOnly ? sql` and (status='observed' or not copied)` : sql``}`;
     // From the apply of an observed stage without imports on, the state
     // holds that stage's file, and so does the Deployed state. Only the
     // timed-out and importing stages after it can set the state apart.
@@ -1120,6 +1266,9 @@ async function precheck(
       : undefined;
   const targets = await memberTargets(db, env, stage);
   const ahead = await terraformAhead(db, env, Object.keys(stage.files));
+  // What a copied pull request changed on a member that the Deployed state
+  // knows is Drift, also where this step writes the same.
+  const own = await terraformAhead(db, env, Object.keys(stage.files), true);
   const rewritten = aheadWrites(ahead, stage.files);
   const azure = await handoverReader(db, tenant, armReader);
   const read = async (id: string) => {
@@ -1158,7 +1307,7 @@ async function precheck(
       !(
         targets.has(key) &&
         armMatches(live, target) &&
-        aheadAsTarget(ahead, key, baseline, target)
+        aheadAsTarget(baseline ? own : ahead, key, baseline, target)
       ) &&
       !(checkpoints && acceptedDrift(id, live, checkpoints, accepted))
     )
@@ -1602,11 +1751,13 @@ export async function terraformStep(
   }
   const foreign =
     (await foreignMerge(settings, git, active, observed, expectedHead)) ??
-    ((await mergedInRecovery(trx, env, active, observed))
+    (!active.copied && (await mergedInRecovery(trx, env, active, observed))
       ? recoveryMergeFailure
       : undefined);
   rejection = foreign ?? rejection;
-  // Nobody follows the apply of a copied pull request. Azure shows it as Drift.
+  // Nobody waits for the apply of a copied pull request, whenever it merged.
+  // The Drift poll shows what it changes and confirmLateStages takes over
+  // what it creates.
   const status = foreign
     ? "closed"
     : active.copied && observed.state === "merged"

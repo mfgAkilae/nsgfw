@@ -82,7 +82,8 @@ const schedule = sql`
 `;
 // Initial onboarding seeds a pre-write observation for planning. Legacy
 // checkpoint fallback is available only for actual Deployed state.
-const baseline = sql`${managedDeployedResource} and (
+/** Whether Drift detection watches the deployed_state row s. */
+export const watchedDeployedState = sql`${managedDeployedResource} and (
   s.arm_state->>'kind'=s.kind or (
     s.arm_state is null and not (s.value ?| array['importSource','importBaseline'])
     and ((s.kind='subnet' and jsonb_typeof(s.value->'nsgId') in ('string','null'))
@@ -107,7 +108,7 @@ const baseline = sql`${managedDeployedResource} and (
 // Managed ASG without a Deployed row has no checkpoint (null), so its Drift
 // row does not match either.
 const driftCheckpointMatches = sql`((d.kind in ('nsg','subnet') and exists(select from deployed_state s where s.environment_id=d.environment_id
-      and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${baseline}))
+      and s.kind=d.kind and lower(s.resource_id)=d.resource_id and ${deployedArmCheckpoint}=d.baseline and ${watchedDeployedState}))
     or (d.kind in ('asg','nic') and coalesce(${memberDriftBaseline}-'managed'=d.baseline-'managed',false)))`;
 const withoutManaged = (checkpoint: unknown) =>
   checkpoint && typeof checkpoint === "object"
@@ -201,7 +202,7 @@ async function watchList(
       coalesce(w.active,false) as active,coalesce(w.recent,false) or exists(select from resource_drift d
         where d.environment_id=s.environment_id and d.kind=s.kind and d.resource_id=lower(s.resource_id)) as recent
     from deployed_state s left join writes w on w.id=lower(s.resource_id)
-    where s.environment_id=${env} and ${baseline}
+    where s.environment_id=${env} and ${watchedDeployedState}
   `.execute(db);
   // Managed ASGs and memberships the tool confirmed, network interfaces with
   // open membership Drift, and those the inventory shows in a Managed ASG.
