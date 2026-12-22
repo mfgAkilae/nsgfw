@@ -95,14 +95,22 @@ export async function zoneOperations(
       order by revision desc limit 1) p on true where o.set_id=${setId} order by o.revision`.execute(
     db,
   );
-  return rows.map((op) =>
-    op.pins.subnet
-      ? {
-          ...op,
-          value: { ...op.value, prefixes: [...op.pins.subnet.prefixes] },
-        }
-      : op,
-  );
+  return rows.map((op) => {
+    const { subnet, import: decision } = op.pins;
+    // A refreshed Import derives the flags again from the changed NSG. No edit
+    // is lost: settings open to an Author only once the Zone is committed.
+    const inheritedDefaults = decision?.inheritedDefaults;
+    return {
+      ...op,
+      value: {
+        ...op.value,
+        ...(subnet && { prefixes: [...subnet.prefixes] }),
+        ...(inheritedDefaults && {
+          settings: { ...op.value.settings, inheritedDefaults },
+        }),
+      },
+    };
+  });
 }
 
 export function pinnedInventory(
@@ -769,6 +777,7 @@ export function planOnboarding(
       disposition: candidate.disposition,
       preserveBehaviour,
       mode,
+      inheritedDefaults: defaults.flags,
       provenance: mapped.provenance,
       notes: [...blockers, ...mapped.notes],
       acknowledgments: [],

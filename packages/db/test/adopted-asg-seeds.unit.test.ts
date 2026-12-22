@@ -3,6 +3,7 @@ import type { RuleBase, Workload } from "@nsgfw/model";
 import {
   adoptedAsgSeeds,
   adoptsInPlace,
+  confirmedMembership,
   withAdoptedSeeds,
   type HeldMemberRow,
 } from "../src/deployment-members.js";
@@ -147,6 +148,52 @@ it("seeds an untagged ASG adopted in place with its IPv4 members and keeps their
     ["nic", nicId("app-1")],
     ["nic", nicId("APP-2")],
   ]);
+});
+
+const pool =
+  "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachineScaleSets/pool/virtualMachines/0/networkInterfaces/pool-nic";
+
+it("seeds an ASG adopted in place without the scale-set interface that joined it, also with an IPv6 IP configuration", () => {
+  const scaled = (change?: (asg: Observed) => void) =>
+    adoptedAsgSeeds(
+      addresses,
+      inventory,
+      catalog((a) => {
+        a.members.push({
+          id: pool,
+          addresses: [{ subnetId, address: "10.1.1.12" }],
+        });
+        change?.(a);
+      }),
+      held,
+      arm,
+    );
+  const seeds = adoptedAsgSeeds(addresses, inventory, catalog(), held, arm);
+  expect(seeds).toHaveLength(3);
+  expect(scaled()).toEqual(seeds);
+  expect(
+    scaled((a) => {
+      a.dualStackMemberIds = [pool];
+      a.ipv6OnlyMemberIds = [pool.replace("/0/", "/1/")];
+    }),
+  ).toEqual(seeds);
+  // It alone does not prove that the ASG is the adopted one.
+  expect(
+    scaled((a) => {
+      a.members = a.members.slice(2);
+    }),
+  ).toEqual([]);
+});
+
+it("counts no membership of a scale-set interface an earlier release seeded as Deployed", () => {
+  const row = held[0];
+  if (row?.kind !== "nic") throw Error("Missing row");
+  const seeded: HeldMemberRow = {
+    ...row,
+    resource_id: pool,
+    value: { ...row.value, nicId: pool.toLowerCase() },
+  };
+  expect(confirmedMembership([row, seeded]).members).toEqual([row.value]);
 });
 
 it.each([

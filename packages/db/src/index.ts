@@ -455,3 +455,4 @@ export {
   terraformPlanClosesOnly,
 } from "./deployment-plan.js";
 export { memberStepsRequired } from "./deployment-managed-asg.js";
+export { scaleSetNic, scaleSetNicRow } from "./scale-set.js";

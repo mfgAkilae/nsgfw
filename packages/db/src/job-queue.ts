@@ -6,6 +6,7 @@ import {
   driftQueues,
   deploymentQueues,
   migrateEnvironmentJobs,
+  migrateHeartbeatQueue,
   startEnvironmentJobs,
   type InventoryJobs,
 } from "./inventory-jobs.js";
@@ -54,14 +55,8 @@ export async function migrateJobQueue(url: string, schema = "pgboss") {
       approvalQueue,
       scheduledQueue,
       alertsQueue,
-    ]) {
-      await boss.createQueue(name, {
-        policy: "exclusive",
-        retryLimit: 3,
-        retryDelay: 30,
-        expireInSeconds: 3600,
-      });
-    }
+    ])
+      await migrateHeartbeatQueue(boss, name);
     await boss.schedule(permissionQueue, "* * * * *");
     // Check the durable admin request and UTC daily deadline together.
     await boss.schedule(auditQueue, "* * * * *", {}, { tz: "UTC" });

@@ -20,6 +20,7 @@ import {
   memberWrite,
   type DeployedNic,
 } from "./deployment-members.js";
+import { scaleSetNic, scaleSetNicRow } from "./scale-set.js";
 
 type Db = Kysely<Database>;
 const key = (id: string) => id.toLowerCase();
@@ -27,7 +28,14 @@ const key = (id: string) => id.toLowerCase();
 /** The network interface or Managed ASG a membership Drift is about. A
  * network interface that the tool never wrote has no Deployed row. */
 export type MemberFacts =
-  (DeployedNic & { privateEndpoint?: true }) | ManagedAsgState;
+  | (DeployedNic & {
+      /** The tool never writes this interface: a private endpoint's or a
+       * scale set's. The locks of migration 047 read this name. */
+      privateEndpoint?: true;
+      /** It belongs to a uniform scale set or an AKS node pool. */
+      scaleSet?: true;
+    })
+  | ManagedAsgState;
 
 /** The Deployed membership of a network interface, compared against every
  * Managed ASG of its VNet. Without a row it holds none of them. */
@@ -43,8 +51,15 @@ export function nicCheckpoint(
         and lower(g.value->>'vnetId')=lower(${vnet})) u))`;
 }
 
-/** The checkpoint of a deployed_member row m. */
-export const memberCheckpoint = sql`case m.kind when 'nic' then ${nicCheckpoint(sql`m.environment_id`, sql`m.arm_state`, sql`m.value->>'vnetId'`)} else m.arm_state end`;
+/** The checkpoint of a deployed_member row m. A scale-set interface that an
+ * earlier release counted as Deployed holds no Managed ASG either. */
+export const memberCheckpoint = sql`case m.kind when 'nic' then ${nicCheckpoint(sql`m.environment_id`, sql`(case when not ${scaleSetNicRow(sql`m.resource_id`)} then m.arm_state end)`, sql`m.value->>'vnetId'`)} else m.arm_state end`;
+
+/** What the locks, the report and the plans know a scale-set interface by. */
+export const scaleSetMarks = {
+  privateEndpoint: true as const,
+  scaleSet: true as const,
+};
 
 /** Drift row d of a Managed ASG adopted in place that the tool has not
  * marked yet. Its checkpoint expects no marker, and only a Handover takes
@@ -149,6 +164,7 @@ export function observedMembers(
         asgs: [],
         region: subnet?.region ?? null,
         ...(privateEndpoint && { privateEndpoint: true as const }),
+        ...(scaleSetNic(id) && scaleSetMarks),
       },
     };
     result.set(id, created);
@@ -207,8 +223,8 @@ export const deletedNic = (drift: Pick<MemberDrift, "differences">) =>
   drift.differences.some((d) => d.field === "resource");
 const endpoint = (drift: MemberDrift) =>
   !!drift.member && "privateEndpoint" in drift.member;
-/** Membership Drift an Overwrite can write back. A private endpoint and a
- * deleted network interface keep theirs (ADR 0006). */
+/** Membership Drift an Overwrite can write back. A private endpoint, a
+ * scale-set interface and a deleted network interface keep theirs (ADR 0006). */
 export const restorable = (drift: MemberDrift) =>
   !deletedNic(drift) && !endpoint(drift);
 
@@ -291,8 +307,8 @@ function azureMembership(
 
 /** Azure and Deployed membership of a VNet for an Overwrite: every open
  * membership Drift there forms the Azure state, the Deployed state is the
- * target. A private endpoint stays as Azure has it; a deleted network
- * interface is in neither. */
+ * target. A private endpoint and a scale-set interface stay as Azure has
+ * them; a deleted network interface is in neither. */
 async function memberOverwriteStates(
   trx: Db,
   tenant: string,
@@ -428,7 +444,7 @@ export async function planMemberOverwrite(
   if (overwrite.baseline.kind !== "nic") return "Incomplete write plan inputs.";
   const facts = overwrite.member;
   if (!facts || !("nicId" in facts) || facts.privateEndpoint)
-    return "Not adoptable or overwritable: private endpoint member.";
+    return "Not adoptable or overwritable: private endpoint or scale-set member.";
   if (!drifts.some((d) => key(d.resourceId) === key(overwrite.resourceId)))
     return "Incomplete write plan inputs.";
   const states = await memberOverwriteStates(

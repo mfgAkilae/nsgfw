@@ -48,12 +48,27 @@ function confirmedOnly(
 
 // #90 supplies the policy evaluation (including waivers) for this stage and
 // these writes. Drift and quota checks share the same pinned resource list.
+// Next to writes that only close traffic for the tool, a finding does not stop
+// the Deployment: stopped collects the resources whose writes fail while the
+// rest deploys. Drift stops such a write on its own and Azure decides about its
+// policies; every other write stops with the first finding (ADR 0022).
 export function deploymentPrecheck(
   arm: Reader,
   policy?: DeploymentPrecheck,
+  stopped?: Map<string, string>,
 ): DeploymentPrecheck {
   return async (resources, context) => {
-    let failure: string | null = null;
+    let failure = null as string | null;
+    let quota: string | null = null;
+    const closing = stopped ? resources.filter((r) => r.closesOnly) : [];
+    const others = closing.length
+      ? resources.filter((r) => !r.closesOnly)
+      : resources;
+    const drift = (item: PrecheckResource, resourceId: string) => {
+      const reason = "Drift: " + resourceId;
+      if (closing.length) stopped?.set(item.resourceId, reason);
+      failure ??= reason;
+    };
     const scopes = new Map<
       string,
       { subscription: string; region: string; creates: number }
@@ -85,7 +100,7 @@ export function deploymentPrecheck(
           (!item.related.previous ||
             !armMatches(related, item.related.previous))
         )
-          failure ??= "Drift: " + item.related.resourceId;
+          drift(item, item.related.resourceId);
         if (
           !(
             armMatches(live, item.previous) ||
@@ -107,7 +122,7 @@ export function deploymentPrecheck(
             typeof live?.location === "string" &&
             item.region.toLowerCase() !== live.location.toLowerCase())
         )
-          failure ??= "Drift: " + item.resourceId;
+          drift(item, item.resourceId);
         const region = (
           item.region ??
           (typeof live?.location === "string" ? live.location : "")
@@ -125,10 +140,20 @@ export function deploymentPrecheck(
           region,
         );
         if (currentValue + creates > limit)
-          failure ??= "NSG limit exceeded in " + subscription + "/" + region;
+          quota ??= "NSG limit exceeded in " + subscription + "/" + region;
       }
-      const restriction = policy ? await policy(resources, context) : null;
-      return failure ?? restriction;
+      const restriction =
+        policy && others.length ? await policy(others, context) : null;
+      if (!closing.length) return failure ?? quota ?? restriction;
+      if (quota) return quota;
+      // A reader of one Zone sees the error of its write but not of the others.
+      const reason = failure
+        ? "Drift on another resource of this Deployment."
+        : restriction;
+      if (reason)
+        for (const { resourceId } of others)
+          if (!stopped?.has(resourceId)) stopped?.set(resourceId, reason);
+      return null;
     } catch (error) {
       if (
         context.stage === "deployment" &&

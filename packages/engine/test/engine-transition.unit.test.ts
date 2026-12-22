@@ -100,7 +100,7 @@ it.each([true, false])(
   },
 );
 
-it.each([null, "1.2.0"])(
+it.each([null, "1.2.0", "1.3.0"])(
   "attributes only the Zone with changed resources when repairing engine %s",
   (priorEngine) => {
     const artifact = computeDraftPreview({

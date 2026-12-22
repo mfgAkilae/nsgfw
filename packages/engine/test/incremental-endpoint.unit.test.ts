@@ -96,3 +96,111 @@ describe("incremental translation after a private endpoint change in another Zon
     },
   );
 });
+
+// The deny's destination packs into one row per ASG object besides the row of
+// Zone db. A member that no NSG filters keeps its own row outside Zones.
+describe("incremental translation when one row of a destination leaves the Zones", () => {
+  const unfiltered = {
+    id: "subnet-pe",
+    vnetId: "spoke2",
+    region: "westeurope",
+    prefixes: ["10.2.9.0/24"],
+    asgUnsupported: false,
+    privateEndpointIps: ["10.2.9.4"],
+    privateEndpointNetworkPolicies: "Disabled" as const,
+  };
+  const endpoint = (subnetId: string, address: string): Workload => ({
+    id: `pe-${subnetId}`,
+    kind: "privateEndpoint",
+    name: subnetId,
+    environmentId: "example",
+    vnetId: "spoke2",
+    addresses: [{ subnetId, address }],
+  });
+  const nic: Workload = {
+    id: "nic-outside",
+    kind: "nic",
+    name: "outside",
+    environmentId: "example",
+    vnetId: "spoke2",
+    managedAsgId: "asg-servers-spoke2",
+    addresses: [{ subnetId: "subnet-pe", address: "10.2.9.5" }],
+  };
+
+  it.each([
+    {
+      shape: "an ASG object outside Zones and the Zone itself",
+      webVnet: "spoke1",
+      destination: ["db", "servers"],
+      members: [endpoint("subnet-pe", "10.2.9.4")],
+      kept: [["10.2.9.4"]],
+      row: ["10.2.3.0/24"],
+    },
+    {
+      // web writes the ASG reference and the endpoint's IP as separate rows.
+      // For a Zone in another VNet they share one row outside Zones.
+      shape: "the IP fallback beside an ASG reference",
+      webVnet: "spoke2",
+      destination: ["servers"],
+      members: [nic, endpoint("subnet-db", "10.2.3.250")],
+      kept: [["asg-servers-spoke2"]],
+      row: ["10.2.3.250"],
+    },
+  ])(
+    "follows the policy of the endpoint subnet with $shape",
+    ({ webVnet, destination, members, kept, row }) => {
+      const web = zone("web", "10.1.1.0/24", webVnet);
+      const base = ruleBaseSchema.parse({
+        ...estate(),
+        zones: [web, zone("db", "10.2.3.0/24", "spoke2")],
+        addresses: [
+          {
+            kind: "managedAsg",
+            id: "servers",
+            name: "servers",
+            workloads: members,
+          },
+        ],
+        rules: [{ ...rule("deny", "web", "db"), destination, action: "deny" }],
+      });
+      const inventory = (policy: "Enabled" | "Disabled") => {
+        const pinned = facts(true);
+        return {
+          ...pinned,
+          subnets: [
+            ...present(pinned.subnets).map((s) => ({
+              ...s,
+              region: "westeurope",
+              ...(s.id === "subnet-web" && { vnetId: webVnet }),
+              ...(s.id === "subnet-db" && {
+                privateEndpointNetworkPolicies: policy,
+              }),
+            })),
+            unfiltered,
+          ],
+        };
+      };
+      const denies = (nsgs: readonly ManagedNsg[]) =>
+        userRows(present(nsgs.find((n) => n.zoneId === "web")).outbound)
+          .map((r) => r.destination)
+          .sort();
+      const filtered = createTranslationSnapshot(base, inventory("Enabled"));
+      expect(denies(filtered.nsgs)).toEqual(kept);
+
+      const open = translateIncremental(filtered, base, inventory("Disabled"));
+      expect(denies(open.snapshot.nsgs)).toEqual([...kept, row].sort());
+      expect(open.snapshot.nsgs).toEqual(
+        translateWithDiagnostics(base, inventory("Disabled"), filtered.nsgs)
+          .nsgs,
+      );
+      expect(open.preview.affectedZoneIds).toEqual(["db", "web"]);
+
+      const closed = translateIncremental(
+        open.snapshot,
+        base,
+        inventory("Enabled"),
+      );
+      expect(denies(closed.snapshot.nsgs)).toEqual(kept);
+    },
+  );
+});

@@ -156,6 +156,53 @@ it("keeps a marked NSG and its inverse attachment evidence separate from ordinar
   ]);
 });
 
+it("counts an NSG or ASG whose owner marker is empty as unmanaged and keeps the inventory complete", async () => {
+  const subscription = randomUUID(),
+    sample = estate(subscription);
+  const cleared = sample.rows.find((row) => row.name === "occupied");
+  if (!cleared) throw Error("Missing NSG");
+  const markers = {
+    "nsgfw-managed-by": "",
+    "nsgfw-zone": "",
+    "nsgfw-version": "",
+  };
+  cleared.tags = markers;
+  const [group] = sample.vnet.split("/providers/");
+  const asgId =
+    (group ?? "") + "/providers/microsoft.network/applicationsecuritygroups/";
+  for (const [name, owner] of [
+    ["cleared", ""],
+    ["marked", "other-instance"],
+  ] as const)
+    sample.rows.push({
+      id: asgId + name,
+      type: "microsoft.network/applicationsecuritygroups",
+      tags: { "nsgfw-managed-by": owner },
+    });
+  const read = azureRead(
+    fakeCredential,
+    budget,
+    inventoryTransport(randomUUID(), () => sample.rows),
+  );
+  const result = await readNetworkInventory(read, [subscription], []);
+  expect(result.managedNsgs).toBeUndefined();
+  // The markers stay as Azure has them: a later GET is compared with them.
+  expect(result.nsgs).toMatchObject([{ recoveryMarkers: markers }]);
+  expect(result.externalAsgs).toEqual([
+    {
+      id: (asgId + "cleared").toLowerCase(),
+      members: [],
+      ipv6OnlyMemberIds: [],
+    },
+    {
+      id: (asgId + "marked").toLowerCase(),
+      owner: "other-instance",
+      members: [],
+      ipv6OnlyMemberIds: [],
+    },
+  ]);
+});
+
 it("rejects conflicting NSG and subnet attachment observations", async () => {
   const sub = randomUUID(),
     sample = estate(sub);

@@ -34,6 +34,7 @@ import {
   openDatabase,
   runArmDeployment,
   runDriftCheck,
+  runRuleExpiry,
   saveNetworkRead,
   submitPreparedExpiries,
   publishApprovedExpiries,
@@ -831,6 +832,39 @@ it("publishes a same-VNet External ASG through REST and plans only the ARM NSG w
         2,
       ) + "\n",
     );
+}, 30000);
+
+it("marks the expiry of an allow Rule as closing next to an External ASG reference", async () => {
+  await publishExternalAsgRule(false);
+  const admin = await session(randomUUID());
+  const temporary = await edit(admin, "temporary", "Temporary", "create", {
+    source: [zone.id],
+    destination: [zone.id],
+    action: "allow",
+    expiryDate: "2099-03-15",
+  });
+  const committed = await post(app, admin, temporary);
+  expect(committed.statusCode, committed.body).toBe(201);
+  await runRuleExpiry(
+    db,
+    {
+      tenantId,
+      publicOrigin: origin,
+      accessContact: options.accessContact,
+      paths: options.paths,
+    },
+    new Date("2099-03-16T00:00:00Z"),
+  );
+  expect(
+    (
+      await sql`select actor_id,terraform_close_only from version_commit order by number desc limit 2`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { actor_id: "tool:rule-expiry", terraform_close_only: true },
+    { actor_id: expect.any(String) as string, terraform_close_only: false },
+  ]);
 }, 30000);
 
 it.each([false, true])(

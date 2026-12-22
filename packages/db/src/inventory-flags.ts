@@ -129,6 +129,35 @@ export async function resolutionAllowed(
   );
 }
 
+/** Whether the subnet of a Retired NSG is deleted, not only unseen: the latest
+ * read of its Environment is complete, covers the subscription and lacks the
+ * subnet, and no read shows the NSG on another subnet, as after a VNet move. */
+export async function retiredSubnetDeleted(
+  db: Kysely<Database>,
+  environmentId: string,
+  subnetId: string,
+) {
+  const id = subnetId.toLowerCase();
+  const subscription = id.split("/")[2] ?? "";
+  const { rows } =
+    await sql`select from deployed_state s join environment e on e.id=s.environment_id and e.inventory='verified'
+    join environment_member m on m.environment_id=e.id and m.resource=${"/subscriptions/" + subscription}
+    join inventory_poll p on p.environment_id=e.id and p.revision=e.revision and p.available
+      and (p.facts->'members') ? ${subscription} and not (p.facts->'bindings') ? ${id}
+    join network_observation o on o.environment_id=e.id and o.complete
+    where s.environment_id=${environmentId} and s.kind='subnet' and lower(s.resource_id)=${id}
+      and not exists(select from rule_base_value z where z.kind='zone' and z.end_version is null and lower(z.value->>'subnetId')=${id})
+      and not exists(select from jsonb_array_elements(o.snapshot->'subnets') subnet where lower(subnet->>'id')=${id})
+      and not exists(select from network_observation other join environment peer on peer.id=other.environment_id and peer.tenant_id=e.tenant_id,
+        jsonb_array_elements(other.snapshot->'subnets') subnet where lower(subnet->>'nsgId')=lower(s.value->>'nsgId'))
+      and not exists(select from (select n from jsonb_array_elements(o.snapshot->'nsgs') n
+          union all select n->'snapshot' from jsonb_array_elements(o.snapshot->'managedNsgs') n) nsg
+        where lower(nsg.n->>'id')=lower(s.value->>'nsgId') and jsonb_array_length(nsg.n->'subnetIds')>0)`.execute(
+      db,
+    );
+  return rows.length === 1;
+}
+
 // Keep a held write and its dependencies in the plan. It is ineligible for
 // pre-check and dispatch until the responsible Zone has been resolved.
 export async function heldResourceIds(db: Kysely<Database>, tenant: string) {

@@ -21,7 +21,9 @@ import type { Database } from "./index.js";
 import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { recoveryStatus } from "./instance-recovery.js";
+import { retiredSubnetDeleted } from "./inventory-flags.js";
 import {
+  closingWrites,
   hasDeploymentPlan,
   prepareDeployment,
   publicationLock,
@@ -48,6 +50,7 @@ import { deployedBaseline, type DeploymentPrecheck } from "./precheck.js";
 import { withDeploymentLease, type LeaseGuard } from "./deployment-lease.js";
 import { memberStepsRequired } from "./deployment-managed-asg.js";
 import { adoptionKept } from "./terraform-drift.js";
+import { scaleSetNicRow } from "./scale-set.js";
 
 type Db = Kysely<Database>;
 export interface ArmWorkerClock {
@@ -272,13 +275,20 @@ async function checkDeploymentStart(
 
   // Stage 2 compares regular plan writes with their Deployed State. An
   // Overwrite checks its confirmed drift and current ETag at dispatch.
-  const { rows: writes } = await sql<
-    Pick<ArmWrite, "resource_id" | "region" | "kind" | "target" | "adopted"> & {
+  const closing = await closingWrites(db, tenant, env, job.version);
+  // Where stage 2 failed single writes, the retry of one of them must still
+  // see the Drift and the policies of the others.
+  const { rows: checked } = await sql<
+    Pick<
+      ArmWrite,
+      "id" | "resource_id" | "region" | "kind" | "target" | "adopted"
+    > & {
+      status: string;
       related: { resourceId: string; previous: ArmBaseline | null } | null;
       arm_state: ArmTarget | null;
       value: Parameters<typeof deployedBaseline>[1];
     }
-  >`select w.resource_id,${writeRegion} region,w.kind,w.target,coalesce(w.member_baseline,s.arm_state) arm_state,${adoptedDifferences} adopted,
+  >`select w.id,w.status,w.resource_id,${writeRegion} region,w.kind,w.target,coalesce(w.member_baseline,s.arm_state) arm_state,${adoptedDifferences} adopted,
     case when w.kind not in ('createAsg','deleteAsg','updateNic') then s.value end as value,
     case when s.value ? 'importSource' then jsonb_build_object('resourceId',s.value->>'importSource','previous',
       (select n.value->'importBaseline' from deployed_state n where n.environment_id=w.environment_id and n.kind='nsg' and lower(n.resource_id)=lower(s.value->>'importSource')))
@@ -287,15 +297,16 @@ async function checkDeploymentStart(
     end related
       from arm_resource_write w left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
       where w.environment_id=${env} and w.version=${job.version}
-        and w.status='pending' and w.id not like 'overwrite/%' and w.kind<>${memberBarrier} and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
+        and (w.status='pending' or (${closing !== null} and w.status='failed' and w.precheck_denied)) and w.id not like 'overwrite/%' and w.kind<>${memberBarrier} and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
         -- The first member step checks the Deployed membership of a network interface.
         and not (w.id like 'nic2:%' and exists(select from arm_resource_write first where first.version=w.version and first.id='nic1:'||substr(w.id,6)))
         order by w.position`.execute(db);
+  const writes = checked.filter((w) => w.status === "pending");
   let decision: Awaited<ReturnType<StartCheck>>;
   try {
     decision = writes.length
       ? await check(
-          writes.map((w) => ({
+          checked.map((w) => ({
             environmentId: env,
             resourceId: w.resource_id,
             region: w.region,
@@ -304,6 +315,7 @@ async function checkDeploymentStart(
             previous: deployedBaseline(w.arm_state, w.value),
             ...(w.related && { related: w.related }),
             ...(w.adopted && { adoptedDrift: w.adopted }),
+            ...(closing?.has(w.id) && { closesOnly: true as const }),
           })),
           { stage: "deployment", version: job.version, environmentId: env },
         )
@@ -867,18 +879,29 @@ async function runWrites(
       : { status: "confirmed" };
     if (!job.failure) {
       // Check the entire Environment in one pass. A retry repeats every GET.
+      // A flagged Zone waits for a person, so its missing subnet is no failure
+      // of this Deployment (ADR 0029).
       const { rows: targets } = await sql<{
         resource_id: string;
         checkpoint: DeployedArmCheckpoint | null;
       }>`
         select s.resource_id,${deployedArmCheckpoint} as checkpoint from deployed_state s
         where s.environment_id=${env} and ${managedDeployedResource}
+          and not exists(select from inventory_zone_flag f where f.environment_id=s.environment_id and lower(s.resource_id) in (lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
         union all select resource_id,arm_state from deployed_member where environment_id=${env} and value->'asgs' is distinct from '[]'::jsonb
+          and not ${scaleSetNicRow(sql`resource_id`)}
         union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed' and kind<>${memberBarrier}`.execute(
         db,
       );
       for (const item of targets) {
         result = await verify(item.resource_id, armBaseline(item.checkpoint));
+        // A Retired NSG can outlive its subnet (ADR 0029). Azure must still
+        // show no subnet: one created again under this ID is Drift.
+        if (
+          result.status === "failed" &&
+          (await retiredSubnetDeleted(db, env, item.resource_id))
+        )
+          result = await verify(item.resource_id, null);
         if (result.status !== "confirmed") {
           result.reason =
             item.resource_id +

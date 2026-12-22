@@ -86,7 +86,8 @@ function prefixPartitions(
   return partitions;
 }
 
-function partitions(side: ResolvedSide): Partition[] {
+/** The address sets that get an NSG rule of their own on this side. */
+export function partitions(side: ResolvedSide): Partition[] {
   if (side.any || side.prefixes.includes("*"))
     return [{ key: ["any"], values: ["*"] }];
   const result = prefixPartitions(side.prefixes);

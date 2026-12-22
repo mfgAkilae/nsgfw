@@ -1,5 +1,5 @@
 import type { ObservedNsg } from "@nsgfw/model/inventory";
-import type { RuleBase, Zone } from "@nsgfw/model";
+import type { RuleBase, Zone, ZoneSettings } from "@nsgfw/model";
 import type { ManagedNsg, PlacementInventory } from "../types.js";
 import { pinnedAsgMembers } from "../write-plan.js";
 import { legacyPolicy } from "./legacy.js";
@@ -142,6 +142,9 @@ export interface ImportDecision {
   disposition: "adopt" | "swap";
   preserveBehaviour: boolean;
   mode: "import" | "empty";
+  /** The Zone's flags as this mapping derived them. Imports staged by an
+   * earlier release have them in the onboarding operation only. */
+  inheritedDefaults?: ZoneSettings["inheritedDefaults"];
   provenance: ImportResult["provenance"];
   notes: ImportResult["notes"];
   acknowledgments: { index: number; author: string; at: string }[];

@@ -45,8 +45,8 @@ export interface Member {
   };
 }
 
-function addressSide(
-  members: Member[],
+export function addressSide(
+  members: readonly Member[],
   referenceVnet?: string,
   ownZone?: string,
 ): AddressSide {

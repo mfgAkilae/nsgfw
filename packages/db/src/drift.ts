@@ -43,11 +43,13 @@ import {
   nicCheckpoint,
   observedMembers,
   restorable,
+  scaleSetMarks,
   touchesPairedAsg,
   unmarkedAsgDrift,
   type MemberDrift,
   type MemberFacts,
 } from "./member-drift.js";
+import { scaleSetNic } from "./scale-set.js";
 import { targetMembership } from "@nsgfw/engine";
 import { ruleBaseIntervals, versionEntities } from "./version-values.js";
 import {
@@ -185,6 +187,8 @@ async function watchList(
   // PostgreSQL checks grants when it plans, and an ARM worker role may hold
   // none on terraform_stage.
   const inflight = terraform ? writeInflight("a") : sql`a.status='inflight'`;
+  // An open finding is read in every poll: an Overwrite needs a check that is
+  // newer than the last request (ADR 0026).
   const confirmed = await sql<Resource>`
     with writes as (
       select lower(resource_id) as id, bool_or(${inflight}) as active,
@@ -194,7 +198,8 @@ async function watchList(
       group by lower(resource_id)
     )
     select lower(s.resource_id) as id,s.kind,${deployedArmCheckpoint} as baseline,
-      coalesce(w.active,false) as active,coalesce(w.recent,false) as recent
+      coalesce(w.active,false) as active,coalesce(w.recent,false) or exists(select from resource_drift d
+        where d.environment_id=s.environment_id and d.kind=s.kind and d.resource_id=lower(s.resource_id)) as recent
     from deployed_state s left join writes w on w.id=lower(s.resource_id)
     where s.environment_id=${env} and ${baseline}
   `.execute(db);
@@ -226,6 +231,7 @@ async function watchList(
   const current = await zones(db, tenant, env);
   const resources = new Map(confirmed.rows.map((r) => [r.id, r]));
   for (const { drifted, ...row } of members.rows) {
+    if (drifted) row.recent = true;
     if (inventory) {
       const observed = inventory.members.get(row.id);
       row.member ??= observed?.member ?? null;
@@ -235,7 +241,6 @@ async function watchList(
           ? row.baseline.asgs.map((a) => a.toLowerCase()).sort()
           : [];
       if (
-        drifted ||
         (row.kind === "nic" &&
           (!isDeepStrictEqual(observed?.asgs ?? [], deployed) ||
             !!observed?.ipv6.length)) ||
@@ -243,6 +248,9 @@ async function watchList(
       )
         row.recent = true;
     }
+    // The row an earlier release seeded lacks the marks.
+    if (row.member && "nicId" in row.member && scaleSetNic(row.id))
+      row.member = { ...row.member, ...scaleSetMarks };
     resources.set(row.id, row);
   }
   for (const zone of current)
@@ -787,9 +795,9 @@ export async function driftReport(
     const restored = (group ? (groups.get(group) ?? []) : []).filter(
       restorable,
     );
-    // A private endpoint member, a deleted network interface and a Managed
-    // ASG adopted in place without marker have no Overwrite (ADR 0006): the
-    // tool cannot write them.
+    // A private endpoint or scale-set member, a deleted network interface and
+    // a Managed ASG adopted in place without marker have no Overwrite (ADR
+    // 0006): the tool cannot write them.
     const overwritable =
       !memberKind(row.kind) ||
       (!(member && "privateEndpoint" in member) &&
@@ -824,6 +832,7 @@ export async function driftReport(
             zones: scoped.map((zone) => zone.name),
             ...(row.kind === "nic" &&
               deletedNic(row) && { deleted: true as const }),
+            ...(member && "scaleSet" in member && { scaleSet: true as const }),
             ...(handover && { handover: true as const }),
             ...(asgPair && { asgPair: true as const }),
             ...(row.kind === "nic" &&

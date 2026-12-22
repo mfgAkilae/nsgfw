@@ -4,6 +4,7 @@ import { sql, type Kysely } from "kysely";
 import {
   armSecurityRules,
   closesOnlyNsgWrites,
+  closingNsgWrites,
   planWrites,
   pinnedAsgMembers,
   remainingSettleDependencies,
@@ -50,6 +51,7 @@ import {
 } from "./deployment-members.js";
 
 import type { LeaseGuard } from "./deployment-lease.js";
+import { scaleSetNicRow } from "./scale-set.js";
 
 export const publicationLock = sql`select pg_advisory_xact_lock(1314080582,69)`;
 // Modern plans record even an empty plan. Before that marker existed, only
@@ -312,6 +314,98 @@ export async function terraformPlanClosesOnly(
   }
 }
 
+/** The unfinished writes of a closing Commit of the tool that stage 2 treats
+ * on their own (ADR 0022), or null for any other Commit. The mark of the
+ * Commit describes only its own change, while the plan also carries what
+ * earlier Deployments did not deliver. So no Commit without the mark since
+ * the last complete Deployment may have changed a resource that this one
+ * writes, or the write itself must prove that it only closes traffic. */
+export async function closingWrites(
+  db: Kysely<Database>,
+  tenant: string,
+  env: string,
+  version: number,
+): Promise<ReadonlySet<string> | null> {
+  const {
+    rows: [plan],
+  } = await sql<{ version: number; marked: boolean }>`
+    select greatest(d.version,d.plan_version) version,
+      (select terraform_close_only from version_commit where number=d.version) marked
+    from arm_deployment d where d.environment_id=${env} and d.version=${version}`.execute(
+    db,
+  );
+  if (!plan?.marked) return null;
+  const { rows } = await sql<{
+    id: string;
+    resourceId: string;
+    kind: string;
+    policy: WriteState["nsgs"][number] | null;
+  }>`select id,resource_id as "resourceId",kind,engine_value as policy from arm_resource_write
+    where environment_id=${env} and version=${version} and status in ('pending','failed')
+      and id not like 'overwrite/%' and kind<>${memberBarrier}`.execute(db);
+  if (!(await carriesUnmarked(db, tenant, env, version, plan.version)))
+    return new Set(rows.map((write) => write.id));
+  try {
+    const { deployed, facts } = await deployedPlanInputs(
+      db,
+      tenant,
+      plan.version,
+    );
+    return new Set(
+      Array.from(closingNsgWrites(deployed, rows, facts), ({ id }) => id),
+    );
+  } catch {
+    // Missing or ambiguous policy inputs cannot earn the exemption.
+    return new Set();
+  }
+}
+
+/** Whether a Commit without the mark can have left something undelivered that
+ * this Deployment writes. A re-home brings what the Environment before did
+ * not deliver, and member steps follow the Zones of their VNet, so a changed
+ * Zone also counts for its NSG and for every member write. */
+async function carriesUnmarked(
+  db: Kysely<Database>,
+  tenant: string,
+  env: string,
+  version: number,
+  planVersion: number,
+) {
+  const { rows: commits } = await sql<{ number: number }>`
+    select c.number from version_commit c join change_set s on s.id=c.set_id
+    where s.tenant_id=${tenant} and not c.terraform_close_only and c.number<=${planVersion}
+      and c.number>coalesce((select max(done.version) from arm_deployment done
+        where done.environment_id=${env} and done.version<${version} and done.status='deployed'),0)`.execute(
+    db,
+  );
+  if (!commits.length) return false;
+  const numbers = sql`any(${commits.map((c) => c.number)}::int[])`;
+  const intervals = await ruleBaseIntervals(db);
+  const { rows } = await sql`
+    with written as materialized (
+      select lower(resource_id) id,kind=any(${memberWriteKinds}::text[]) member from arm_resource_write
+      where environment_id=${env} and version=${version} and id not like 'overwrite/%' and kind<>${memberBarrier}
+    ), entity as materialized (
+      select v.kind,v.value from ${intervals} v
+      where v.kind in ('zone','address') and (v.first_version=${numbers} or v.end_version=${numbers})
+    ), changed as (
+      select lower(coalesce(f.value->>'nsg',f.value->>'managedNsgId')) id from version_fact f
+      where f.kind in ('nsg','nsgRule') and (f.first_version=${numbers} or f.end_version=${numbers})
+      union all select lower(id) from entity z,lateral (values(z.value->>'subnetId'),(z.value->>'managedNsgId')) r(id) where z.kind='zone'
+      union all select lower(id) from entity a,lateral jsonb_array_elements(a.value->'workloads') w,
+        lateral (values(w->>'id'),(w->>'managedAsgId')) r(id) where a.value->>'kind'='managedAsg'
+    )
+    -- As a join, PostgreSQL compares every write with every changed Rule.
+    select where exists(select id from written intersect select id from changed)
+      or exists(select from entity z where z.kind='zone' and z.value->>'environmentId'=${env}
+        and exists(select from written where member))`.execute(db);
+  return rows.length > 0;
+}
+
+// A member write that an earlier release planned for a scale-set interface.
+const unsentScaleSetWrite = sql<boolean>`(kind='updateNic' and status in ('pending','failed')
+  and id not like 'overwrite/%' and ${scaleSetNicRow(sql`resource_id`)})`;
+
 export async function prepareDeployment(
   db: Kysely<Database>,
   tenant: string,
@@ -335,6 +429,7 @@ export async function prepareDeployment(
       member_steps_planned: boolean;
       member_writes_held: boolean;
       adopted_asg_gone: boolean;
+      scale_set_planned: boolean;
       peer_target_moved: boolean;
       error: string | null;
     }>`select version,status,write_order_recorded,plan_version,member_steps_planned,error,
@@ -346,6 +441,8 @@ export async function prepareDeployment(
           and jsonb_typeof(w.member_baseline->'tags'->'nsgfw-managed-by') is distinct from 'string'
           and not exists(select from deployed_member m where m.environment_id=w.environment_id and m.kind='asg'
             and lower(m.resource_id)=lower(w.resource_id))) as adopted_asg_gone,
+        exists(select from arm_resource_write where environment_id=d.environment_id and version=d.version
+          and ${unsentScaleSetWrite}) as scale_set_planned,
         ${hasDeploymentPlan} as has_plan,
         ${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
       trx,
@@ -472,14 +569,16 @@ export async function prepareDeployment(
     // a plain Retry of those must keep its plan, payloads and history. A
     // plan that writes the marker onto an ASG adopted in place that ARM has
     // since proven deleted is planned again too: it creates the ASG and joins
-    // its members.
+    // its members. So is a plan of an earlier release that writes a scale-set
+    // interface, which holds the writes behind it and which no Retry can send.
     const rematerialize =
       job.has_plan &&
       ((!job.member_steps_planned &&
         ((["running", "waiting"].includes(job.status) &&
           job.member_writes_held) ||
           (job.status === "failed" && job.error === memberStepsRequired))) ||
-        (["running", "waiting"].includes(job.status) && job.adopted_asg_gone));
+        (["running", "waiting"].includes(job.status) &&
+          (job.adopted_asg_gone || job.scale_set_planned)));
     if (rematerialize && job.status === "failed") {
       const resumed =
         await sql<DeploymentChange>`update arm_deployment set status='running',error=null
@@ -1260,7 +1359,7 @@ export async function prepareDeployment(
     if (rematerialize)
       await sql`update arm_resource_write set status='superseded' where environment_id=${env} and version=${version}
         and id not like 'overwrite/%' and not (id=any(${local.map((w) => w.id)}::text[]))
-        and (status='pending' or (status='failed' and error in (${memberStepsRequired},'Dependency failed.')))`.execute(
+        and (status='pending' or (status='failed' and error in (${memberStepsRequired},'Dependency failed.')) or ${unsentScaleSetWrite})`.execute(
         trx,
       );
     const started =

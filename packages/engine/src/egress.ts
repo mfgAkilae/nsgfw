@@ -1,6 +1,7 @@
 import type { Zone } from "@nsgfw/model";
 import ipaddr from "ipaddr.js";
 import {
+  addressRange,
   addressUnion,
   coveredBy,
   firstOverlap,
@@ -159,6 +160,11 @@ export function entirelyInside(
   return true;
 }
 
+/** The ranges of a packed side. A tag, wildcard or ASG reference has none. */
+export function sideRanges(values: readonly string[], read = addressRange) {
+  return values.every(isAddress) ? addressUnion(values, read) : undefined;
+}
+
 function servicesOverlap(a: PlacedRow, b: PlacedRow): boolean {
   if (a.protocol !== "*" && b.protocol !== "*" && a.protocol !== b.protocol)
     return false;
@@ -189,11 +195,7 @@ export function effectiveOutbound<T extends PlacedRow>(
   const denies: { row: T; source: Side; destination: Side }[] = [];
   const sides = new Map<readonly string[], Side>();
   function side(values: readonly string[]): Side {
-    if (!sides.has(values))
-      sides.set(
-        values,
-        values.every(isAddress) ? addressUnion(values) : undefined,
-      );
+    if (!sides.has(values)) sides.set(values, sideRanges(values));
     return sides.get(values);
   }
   for (const row of rows.toReversed()) {
