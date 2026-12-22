@@ -14,6 +14,8 @@ data "azuread_service_principal" "graph" {
 }
 
 resource "azuread_application" "instance" {
+  # azuread_application_identifier_uri.api sets the URI.
+  lifecycle { ignore_changes = [identifier_uris] }
   display_name = var.name
   web {
     redirect_uris = ["${local.origin}/auth/callback"]

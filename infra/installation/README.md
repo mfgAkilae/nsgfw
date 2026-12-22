@@ -467,8 +467,10 @@ describes the three network perspectives and the reports it requires.
 
    Check in the plan that the Container App and migration job move to the exact
    digest in `$release/infra/installation/release.auto.tfvars.json` before you
-   type `yes`. Terraform runs a new migration execution and the serving grants
-   before it deploys the new revision.
+   type `yes`. The plan must not change `zone` of a PostgreSQL server or
+   `identifier_uris` of the Entra application. Azure and a separate resource
+   set them, and the module leaves them alone. Terraform runs a new migration
+   execution and the serving grants before it deploys the new revision.
 
 5. Repeat the checks from [step 7](#7-check-ingress-sign-in-and-health).
 
@@ -680,6 +682,7 @@ still above the 2 s target. Raising the admission had no measurable effect.
 | `Set the App ID and the HTTPS Key Vault secret URI of the private key together.`            | A `github_app` value is empty, or the URI is no Key Vault secret URI.                                                    | See [GitHub App](#github-app).                                                                                                     |
 | `Use a debounce of 0 to 2000 ms, …`                                                         | A `preview_tuning` value is out of range, or the pool keeps fewer than 4 spare connections.                              | See [Size](#size).                                                                                                                 |
 | `psql` fails during `terraform_data.db_logins`                                              | The host cannot resolve the private DNS name or reach TCP 5432, or you are not `database_admin`.                         | Run from a host on the VNet. Sign in to `az` as the database administrator or a member of that group.                              |
+| Error that `zone` can only be changed when exchanged with the standby zone                  | An archive that does not ignore the zone Azure assigned tries to clear it.                                               | Run the installer of a newer archive.                                                                                              |
 | `Migration execution … ended with status …`                                                 | The migration job failed. Its log names the migration and the cause.                                                     | `az containerapp job execution list -n <instance-name>-migrate -g <resource-group> -o table`, then read its logs in Log Analytics. |
 | `Timed out waiting for migration execution …`                                               | The execution ran longer than 10 minutes.                                                                                | Check the execution as above, then run the installer again.                                                                        |
 | `Use a unique Environment filename ending in .tfvars.json`                                  | The Environment filename has other characters or is `default.tfvars.json`.                                               | Rename it, for example `production.tfvars.json`.                                                                                   |
