@@ -428,7 +428,8 @@ async function lateWrites(
   for (const path of paths) {
     // A plan orders its writes from the Deployed state it read. An unfinished
     // plan of another Version stays valid only where it writes the same
-    // content.
+    // content. For what a copied stage created, a failed one is planned again
+    // with its Retry (prepareDeployment).
     const { rows } = await sql<LateWrite>`
       select s.version,s.copied,s.files->>${path} as bytes,w.id,w.kind,w.resource_id,w.target,w.engine_value
       from terraform_stage s join arm_resource_write w
@@ -445,7 +446,7 @@ async function lateWrites(
         and s.files ? ${path}
         and not exists(select from terraform_stage o where o.environment_id=${env} and o.status='observed'
           and o.pull->>'state'='merged' and (o.version,o.position)>(s.version,s.position) and o.files ? ${path})
-        and (job.version=s.version or job.status in ('deployed','superseded')
+        and (job.version=s.version or job.status in ('deployed','superseded') or (s.copied and job.status='failed')
           or not (job.write_order_recorded or exists(select from arm_resource_write p where p.environment_id=${env}
             and p.version=job.version and p.id not like 'overwrite/%'))
           or exists(select from arm_resource_write p where p.environment_id=${env} and p.version=job.version
@@ -1471,7 +1472,8 @@ export async function terraformStep(
   if (deadlineOnly) return;
   if (!active) {
     if (job.status !== "running" || batched) return;
-    // A member-step barrier is no part of a pull request (issue 221).
+    // The newest Version supersedes only its own writes that a new plan
+    // dropped. A member-step barrier is no part of a pull request (issue 221).
     const barriers = (
       await sql<{
         id: string;
@@ -1496,7 +1498,7 @@ export async function terraformStep(
       PlannedWrite & { status: string; error: string | null }
     >`
       select id,position,terraform_step,resource_id,kind,target,engine_value,member_baseline,dependencies,status,error,due_at<=statement_timestamp() as ready
-      from arm_resource_write where environment_id=${env} and version=${job.version} order by position,id
+      from arm_resource_write where environment_id=${env} and version=${job.version} and status<>'superseded' order by position,id
     `.execute(trx);
     // A write held for member steps fails without a stage. Like an ARM
     // Deployment, this one ends once the writes behind it are all that is

@@ -444,6 +444,7 @@ export async function prepareDeployment(
       member_writes_held: boolean;
       adopted_asg_gone: boolean;
       scale_set_planned: boolean;
+      created_nsg_known: boolean;
       peer_target_moved: boolean;
       error: string | null;
     }>`select version,status,write_order_recorded,plan_version,member_steps_planned,error,
@@ -457,6 +458,10 @@ export async function prepareDeployment(
             and lower(m.resource_id)=lower(w.resource_id))) as adopted_asg_gone,
         exists(select from arm_resource_write where environment_id=d.environment_id and version=d.version
           and ${unsentScaleSetWrite}) as scale_set_planned,
+        exists(select from arm_resource_write w join deployed_state s on s.environment_id=w.environment_id and s.kind='nsg'
+          and lower(s.resource_id)=lower(w.resource_id) where w.environment_id=d.environment_id and w.version=d.version
+          and w.kind='createNsg' and w.status in ('pending','failed') and s.arm_state is not null
+          and s.value is distinct from w.engine_value) as created_nsg_known,
         ${hasDeploymentPlan} as has_plan,
         ${pendingPeerReplan} as held,(select max(c.number) from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}) latest from arm_deployment d where environment_id=${env} order by version desc limit 1`.execute(
       trx,
@@ -584,7 +589,9 @@ export async function prepareDeployment(
     // plan that writes the marker onto an ASG adopted in place that ARM has
     // since proven deleted is planned again too: it creates the ASG and joins
     // its members. So is a plan of an earlier release that writes a scale-set
-    // interface, which holds the writes behind it and which no Retry can send.
+    // interface, which holds the writes behind it and which no Retry can send,
+    // and one that creates an NSG with other content than the one that a late
+    // apply of a copied pull request put into the Deployed state since.
     const rematerialize =
       job.has_plan &&
       ((!job.member_steps_planned &&
@@ -592,7 +599,9 @@ export async function prepareDeployment(
           job.member_writes_held) ||
           (job.status === "failed" && job.error === memberStepsRequired))) ||
         (["running", "waiting"].includes(job.status) &&
-          (job.adopted_asg_gone || job.scale_set_planned)));
+          (job.adopted_asg_gone ||
+            job.scale_set_planned ||
+            job.created_nsg_known)));
     if (rematerialize && job.status === "failed") {
       const resumed =
         await sql<DeploymentChange>`update arm_deployment set status='running',error=null

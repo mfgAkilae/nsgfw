@@ -3275,6 +3275,67 @@ it("takes over the NSG and the association that a copied pull request created fo
   expect(await reconcile(azure)).toEqual([]);
 }, 90000);
 
+it("takes over the NSG that a copied pull request created beside a failed newer Version that writes other content, and lets its Retry continue", async () => {
+  const { azure, run, created } = await timedOutOnboarding();
+  const { current, confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  await publish(
+    10002,
+    {
+      ...onboarded,
+      nsgs: withFresh([]).nsgs.map((n) =>
+        n.zoneId === fresh.id
+          ? { ...n, inbound: [httpsRule, ...n.inbound] }
+          : n,
+      ),
+    },
+    1,
+  );
+  await sql`insert into arm_deployment(environment_id,version) values(${envId},10002) on conflict do nothing`.execute(
+    db,
+  );
+  // Version 10002 is planned before the late apply and creates the NSG with
+  // another Rule.
+  await run.terraform.deploy(tenantId, envId);
+  run.apply(created);
+  await run.settle(10002, "failed");
+  expect((await job())?.error).toContain("Drift: ");
+  const live = azure.get(freshIds.nsg);
+  if (!live) throw Error("Missing NSG");
+  const written = live.properties.securityRules as unknown[];
+  live.properties.securityRules = written.slice(1);
+  await reconcile(azure);
+  expect(await deployedFresh()).toEqual([]);
+  live.properties.securityRules = written;
+  expect(await reconcile(azure)).toEqual([]);
+  expect(await takenOver([freshIds.nsg])).toEqual([
+    { id: freshIds.nsg, owner: current },
+  ]);
+  expect(await deployedFresh()).toHaveLength(2);
+
+  // The Retry orders its writes from the NSG that exists now.
+  await retry(10002);
+  const [contract] = await run.deploy(10002, 1);
+  expect(await job()).toMatchObject({ error: null });
+  expect(
+    contract?.nsgs[freshIds.nsg]?.securityRules.map((r) => r.name),
+  ).toContain("https");
+  expect(contract?.subnetAssociations).toHaveProperty([freshIds.subnet]);
+  expect(
+    (
+      await sql`select kind,status from arm_resource_write where environment_id=${envId} and version=10002 order by kind`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([
+    { kind: "associateSubnet", status: "superseded" },
+    { kind: "updateNsg", status: "confirmed" },
+  ]);
+  expect(owners(azure)).toEqual([current]);
+  expect(freshNsg(azure)).toEqual({ id: freshIds.nsg });
+  expect(await reconcile(azure)).toEqual([]);
+}, 90000);
+
 it("keeps an API and a worker from before migration 060 away from the Handover of a Terraform Environment", async () => {
   await estate();
   const { confirm } = await copyInstance();
