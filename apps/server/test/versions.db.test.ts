@@ -6526,7 +6526,8 @@ it.each(["target", "previous", "drift"] as const)(
       if (!abandoned) throw new Error("Missing interrupted attempt.");
       expect(
         abandoned.available_at.getTime() - abandoned.closed_at.getTime(),
-      ).toBeGreaterThanOrEqual(315000);
+        // JavaScript cuts both timestamps to milliseconds.
+      ).toBeGreaterThanOrEqual(314999);
       if (outcome === "drift") {
         const done = once(interrupted, "exit");
         interrupted.postMessage("resume");
