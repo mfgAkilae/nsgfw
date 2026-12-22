@@ -1,6 +1,10 @@
-import { revertFolderLayout } from "./history-folders.js";
+import { requireWholeFolders, revertFolderLayout } from "./history-folders.js";
 import { isDeepStrictEqual } from "node:util";
-import { versionFolders, type FolderLayout } from "./folder-layout.js";
+import {
+  materializeFolders,
+  versionFolders,
+  type FolderLayout,
+} from "./folder-layout.js";
 import { asgPairRefusal } from "./external-asg.js";
 import { revertPublisher } from "./prepared-revert.js";
 import { rebaseOpenSets } from "./rebase.js";
@@ -9,7 +13,7 @@ import type { AuditEvent } from "./audit-log.js";
 import { excludedToolSubnets } from "./zone-onboarding.js";
 import { effectiveKeys } from "./effective-operations.js";
 import { sql, type Kysely } from "kysely";
-import { pastExpiry, replayRules } from "./rule-operations.js";
+import { pastExpiry, replayRules, type Operation } from "./rule-operations.js";
 import type { Database } from "./index.js";
 import {
   appendRuleOperations,
@@ -21,7 +25,11 @@ import {
   HistoryConflict,
   valueChanges,
 } from "./history-operations.js";
-import { defaultInternalAddressSpace, type Zone } from "@nsgfw/model";
+import {
+  defaultInternalAddressSpace,
+  type Rule,
+  type Zone,
+} from "@nsgfw/model";
 import { zoneScopes } from "./audit-log.js";
 import type { AccessActor } from "./access.js";
 import { withCoverage } from "./coverage-access.js";
@@ -208,11 +216,19 @@ async function historyPlan(
   }
   const folderRevert =
     inverse && folderDecisions
-      ? await revertFolders(trx, inverse, head, version, rules, folderDecisions)
+      ? await revertFolders(
+          trx,
+          inverse,
+          head,
+          version,
+          latest.rules,
+          rules,
+          folderDecisions,
+        )
       : undefined;
   const folderRestore = inverse
     ? folderRevert?.edits
-    : await restoreFolders(trx, head, version);
+    : await restoreFolders(trx, head, version, latest.rules, rules);
   return {
     folderRestore,
     folderChoices: folderRevert?.choices ?? [],
@@ -231,12 +247,55 @@ async function restoreFolders(
   db: Kysely<Database>,
   head: number,
   version: number,
+  rules: Rule[],
+  operations: Operation[],
 ) {
-  const [current, target] = await Promise.all([
+  const [layout, target] = await Promise.all([
     versionFolders(db, head),
     versionFolders(db, version),
   ]);
-  return folderHistoryEdits(current, target);
+  return placeInFolders({ rules, layout }, operations, target);
+}
+
+/** Record the Folder of each created or moved Rule, as an edit in the console
+ * does: the Folder of a Rule at the edge of a run does not follow from its
+ * neighbours. Only what these placements leave open becomes a Folder edit. */
+function placeInFolders(
+  current: { rules: Rule[]; layout: FolderLayout },
+  operations: Operation[],
+  target: FolderLayout,
+) {
+  if (!current.layout.folders.length && !target.folders.length)
+    return undefined;
+  for (const op of operations)
+    if (op.verb === "create" || op.verb === "move")
+      op.placement_folder_id = target.membership[op.value.id] ?? "";
+  const placed = materializeFolders(
+    current,
+    replayRules(current.rules, operations),
+    operations.map((op, index) => ({ ...op, revision: index + 1 })),
+  );
+  return folderHistoryEdits(placed, target);
+}
+
+/** The Commit moved Rules but changed no Folder, so each Rule keeps the Folder
+ * it has today. A move that would split such a Folder is a conflict. */
+function keepFolders(
+  rules: Rule[],
+  operations: Operation[],
+  { membership }: FolderLayout,
+) {
+  const loose = new Set<string>();
+  for (const op of operations) {
+    if (op.verb !== "create" && op.verb !== "move") continue;
+    const folder = membership[op.value.id];
+    if (folder) op.placement_folder_id = folder;
+    else loose.add(op.value.id);
+  }
+  requireWholeFolders(
+    replayRules(rules, operations).filter((rule) => !loose.has(rule.id)),
+    new Map(Object.entries(membership)),
+  );
 }
 
 function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
@@ -299,14 +358,20 @@ async function revertFolders(
   inverse: CommitSource,
   head: number,
   version: number,
-  operations: ReturnType<typeof historyRules>,
+  latest: Rule[],
+  operations: Operation[],
   decisions: NonNullable<HistorySelection["folders"]>,
 ) {
   const [parent, published] = await Promise.all([
     versionFolders(db, inverse.base_version),
     versionFolders(db, version),
   ]);
-  if (isDeepStrictEqual(parent, published)) return undefined;
+  if (isDeepStrictEqual(parent, published)) {
+    // Moves need the order, so `latest` then holds every Rule of the head.
+    if (operations.some((op) => op.verb === "move"))
+      keepFolders(latest, operations, await versionFolders(db, head));
+    return undefined;
+  }
   const [parentBase, headBase, current, movedRows] = await Promise.all([
     baseline(db, inverse.base_version),
     baseline(db, head),
@@ -345,7 +410,14 @@ async function revertFolders(
     moved,
     decisions,
   );
-  return { choices, edits: folderHistoryEdits(current, layout) };
+  return {
+    choices,
+    edits: placeInFolders(
+      { rules: headBase.rules, layout: current },
+      operations,
+      layout,
+    ),
+  };
 }
 
 type Plan = Awaited<ReturnType<typeof historyPlan>>;

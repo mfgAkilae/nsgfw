@@ -203,14 +203,8 @@ test("explains a refused Revert and a Zone outside the person's Scopes before an
     }),
   );
   await page.goto("/#/versions");
+  // English last: the choice stays with the person.
   for (const [language, action, create, message, zone] of [
-    [
-      null,
-      "Revert Commit V1",
-      "Create Change set",
-      /outside your Scopes\. An editor who can read all of them/,
-      "Remove Zone Payroll (Outside your Scopes)",
-    ],
     [
       "Deutsch",
       "Revert für Commit V1",
@@ -218,8 +212,15 @@ test("explains a refused Revert and a Zone outside the person's Scopes before an
       /außerhalb deiner Scopes ändern\. Ein Editor/,
       "Zone Payroll entfernen (Außerhalb deiner Scopes)",
     ],
+    [
+      "English",
+      "Revert Commit V1",
+      "Create Change set",
+      /outside your Scopes\. An editor who can read all of them/,
+      "Remove Zone Payroll (Outside your Scopes)",
+    ],
   ] as const) {
-    if (language) await page.getByRole("button", { name: language }).click();
+    await page.getByRole("button", { name: language }).click();
     const open = async (status: number, json: object) => {
       await page.route("**/api/versions/1/revert", (route) =>
         route.fulfill({ status, json }),

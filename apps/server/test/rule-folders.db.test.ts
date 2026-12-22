@@ -783,6 +783,133 @@ it("asks how to restore a removed Folder when newer Rules split its former run",
   await publish(draft);
 }, 40_000);
 
+/** A committed Folder F with A and B, X behind it, then A moved behind B. */
+async function reorderedFolder(owner: Cookies) {
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  const publish = async () => {
+    await readyPreview(owner);
+    const response = await post(
+      app,
+      owner,
+      commitRequest(await workspace(owner)),
+    );
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  const history = async (path: string, head: number) => {
+    const response = await request(owner, "/api/versions/" + path, {
+      head,
+      zoneIds: [],
+    });
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  for (const id of ["A", "B", "X"])
+    await edit(owner, id, id, "create", { enabled: false }, false);
+  const created = await action(owner, {
+    action: "create",
+    name: "F",
+    before: { kind: "rule", id: "A" },
+  });
+  const folder = created.folders?.[0];
+  assert(folder);
+  await action(owner, {
+    action: "place",
+    ids: ["A", "B"],
+    folderId: folder.id,
+  });
+  await publish();
+  const original = await layout(owner);
+  const moved = await request(owner, "/api/rules/actions", {
+    token: (await workspace(owner)).token,
+    verb: "move",
+    side: "after",
+    ids: ["A"],
+    target: "B",
+  });
+  expect(moved.statusCode, moved.body).toBe(200);
+  await publish();
+  return { folder, original, publish, history };
+}
+async function layout(cookies: Cookies) {
+  const { rules, folders, ruleFolders } = await workspace(cookies);
+  return { rules: rules.map(({ id }) => id), folders, ruleFolders };
+}
+
+it.each(["1/restore", "2/revert"])(
+  "keeps a reordered edge Rule in its Folder on %s",
+  async (path) => {
+    const owner = await session(randomUUID());
+    const { folder, original, publish, history } = await reorderedFolder(owner);
+    expect(original).toEqual({
+      rules: ["A", "B", "X"],
+      folders: [folder],
+      ruleFolders: { A: folder.id, B: folder.id },
+    });
+    await history(path, 2);
+    expect(await layout(owner)).toEqual(original);
+    // The placement says it all: no Folder edit joins the draft.
+    const { rows } =
+      await sql`select from folder_operation f join current_change_set c using(set_id)`.execute(
+        db,
+      );
+    expect(rows).toEqual([]);
+    await publish();
+    expect(await layout(owner)).toEqual(original);
+  },
+  60_000,
+);
+
+it("keeps a reverted Rule in the Folder that a later Commit gave it", async () => {
+  const owner = await session(randomUUID());
+  const { folder, publish, history } = await reorderedFolder(owner);
+  const { folders } = await action(owner, {
+    action: "create",
+    name: "Later",
+    before: { kind: "rule", id: "X" },
+  });
+  const later = folders?.find(({ name }) => name === "Later");
+  assert(later);
+  await action(owner, { action: "place", ids: ["A"], folderId: later.id });
+  await publish();
+  await history("2/revert", 3);
+  expect(await layout(owner)).toMatchObject({
+    rules: ["A", "B", "X"],
+    folders: [{ id: later.id }, { id: folder.id }],
+    ruleFolders: { A: later.id, B: folder.id },
+  });
+}, 60_000);
+
+it("reports a conflict instead of splitting a Folder that a later Commit filled", async () => {
+  const owner = await session(randomUUID());
+  const { publish } = await reorderedFolder(owner);
+  const { folders } = await action(owner, {
+    action: "create",
+    name: "Later",
+    before: { kind: "rule", id: "X" },
+  });
+  const later = folders?.find(({ name }) => name === "Later");
+  await action(owner, {
+    action: "place",
+    ids: ["A", "X"],
+    folderId: later?.id,
+  });
+  await publish();
+  const path = "/api/versions/2/revert";
+  const refused = {
+    status: 409,
+    body: { reason: "historyConflict", id: later?.id },
+  };
+  for (const payload of [undefined, { head: 3, zoneIds: [] }]) {
+    const response = await request(owner, path, payload);
+    expect({
+      status: response.statusCode,
+      body: response.json<unknown>(),
+    }).toEqual(refused);
+  }
+}, 60_000);
+
 it("resolves concurrent Folder renames with the current Draft token", async () => {
   const owner = await session(randomUUID());
   const other = await session(randomUUID());

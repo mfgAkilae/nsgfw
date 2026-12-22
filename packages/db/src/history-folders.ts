@@ -9,6 +9,22 @@ export interface RemovedFolderChoice {
   former: string[];
 }
 
+/** Folders are contiguous runs of Rules. Report the one that `order` splits. */
+export function requireWholeFolders(
+  order: Rule[],
+  membership: ReadonlyMap<string, string>,
+) {
+  const closed = new Set<string>();
+  let previous: string | undefined;
+  for (const rule of order) {
+    const next = membership.get(rule.id);
+    if (next === previous) continue;
+    if (previous) closed.add(previous);
+    if (next && closed.has(next)) throw new HistoryConflict(next);
+    previous = next;
+  }
+}
+
 export function revertFolderLayout(
   parent: { layout: FolderLayout; rules: Rule[] },
   published: FolderLayout,
@@ -96,15 +112,7 @@ export function revertFolderLayout(
     if (names.has(name)) throw new HistoryConflict(folder.id);
     names.add(name);
   }
-  const closed = new Set<string>();
-  let previous: string | undefined;
-  for (const rule of order) {
-    const next = membership.get(rule.id);
-    if (next === previous) continue;
-    if (previous) closed.add(previous);
-    if (next && closed.has(next)) throw new HistoryConflict(next);
-    previous = next;
-  }
+  requireWholeFolders(order, membership);
   return {
     layout: restoreFolderHeaders(
       current.layout,
