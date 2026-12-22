@@ -12,6 +12,7 @@ import {
   type RepositoryProvider,
 } from "@nsgfw/model/environments";
 import { useText } from "./messages.js";
+import { SessionRequestError } from "./session.js";
 import { TerraformContractFiles } from "./TerraformContractFiles.js";
 import "./environments.css";
 
@@ -141,7 +142,7 @@ export function Environments({
     queryFn: async ({ signal }) => {
       const res = await fetch(endpoint, { signal, cache: "no-store" });
       await invalidateSession(res);
-      if (!res.ok) throw new Error("Cannot load Environments.");
+      if (!res.ok) throw new SessionRequestError(res.status);
       return environmentView.array().parse(await res.json());
     },
   });

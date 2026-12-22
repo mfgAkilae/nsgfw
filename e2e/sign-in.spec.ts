@@ -62,3 +62,45 @@ test("a signed-in person without a Role sees their access contact", async ({
   ).toBeVisible();
   expect((await page.request.get("/api/environments")).status()).toBe(403);
 });
+
+test("one failed Session poll keeps unsaved input, and a lost access closes the console", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await page.getByRole("button", { name: "New Rule" }).click();
+  const name = page.getByRole("dialog").getByLabel("Name", { exact: true });
+  await name.fill("Typed Rule");
+  const poll = async (status?: number) => {
+    if (status)
+      await page.route("**/api/session", (route) => route.fulfill({ status }), {
+        times: 1,
+      });
+    const [response] = await Promise.all([
+      page.waitForResponse("**/api/session"),
+      // The Session is also read when the tab becomes visible again.
+      page.evaluate(() => {
+        window.dispatchEvent(new Event("visibilitychange"));
+      }),
+    ]);
+    expect(response.status()).toBe(status ?? 200);
+  };
+  await poll(503);
+  await poll();
+  await expect(name).toHaveValue("Typed Rule");
+  await poll(401);
+  await expect(name).toHaveCount(0);
+  const unavailable = page.getByText(
+    "The console could not load your session.",
+  );
+  await expect(unavailable).toBeVisible();
+  await page.getByRole("button", { name: "Try again" }).click();
+  // A sign-out leaves no console, even if the Session cannot be read after it.
+  const signOut = page.getByRole("button", { name: "Sign out" });
+  await expect(signOut).toBeVisible();
+  await page.route("**/api/session", (route) => route.fulfill({ status: 503 }));
+  await signOut.click();
+  await expect(unavailable).toBeVisible();
+  await expect(signOut).toHaveCount(0);
+});

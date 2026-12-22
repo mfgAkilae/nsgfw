@@ -199,7 +199,8 @@ export interface EmergencyPolicy {
 }
 
 export function EmergencyDrift({ resourceIds }: { resourceIds: string[] }) {
-  const report = useDeploymentRead("/api/deployments/drift")?.data;
+  const read = useDeploymentRead("/api/deployments/drift");
+  const report = read?.data;
   if (!report || report.overwriteMode !== "normal") return null;
   const ids = new Set(resourceIds.map((id) => id.toLowerCase()));
   const resources = report.resources.filter((r) =>
@@ -209,7 +210,7 @@ export function EmergencyDrift({ resourceIds }: { resourceIds: string[] }) {
     <Drift
       report={{ ...report, resources, unavailable: [] }}
       environment={null}
-      failed={false}
+      failed={read.failed}
       overwriteOnly
     />
   ) : null;

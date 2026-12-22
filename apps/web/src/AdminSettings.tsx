@@ -13,7 +13,12 @@ import {
   type RepositoryProvider,
 } from "@nsgfw/model/environments";
 import { useText } from "./messages.js";
-import { request, isAccessFailure, SessionRequestError } from "./session.js";
+import {
+  request,
+  isAccessFailure,
+  SessionRequestError,
+  shownData,
+} from "./session.js";
 import { ApprovalSetting } from "./Versions.js";
 
 export async function readAdmin<T>(
@@ -85,7 +90,7 @@ function SettingsForm({
   patch: (form: FormData, fields: DraftFields) => object;
   children: (fields: DraftFields) => ReactNode;
   queryKey: string;
-  conflict?: "alertChannelBusy";
+  conflict?: "alertChannelBusy" | "repositoryBusy";
 }) {
   const client = useQueryClient(),
     t = useText();
@@ -203,8 +208,22 @@ export function EnvironmentForm({ env }: { env: Environment }) {
       <SettingsForm
         url={"/api/environments/" + env.id + "/settings"}
         queryKey="environments"
-        patch={(f, fields) =>
-          environmentSettingsInput.partial().parse({
+        conflict="repositoryBusy"
+        patch={(f, fields) => {
+          const terraform = {
+            ...fields.edited({
+              provider: str(f, "provider"),
+              owner: str(f, "owner"),
+              name: str(f, "name"),
+              baseBranch: str(f, "baseBranch"),
+              pathPattern: str(f, "pathPattern"),
+              applyTimeoutMinutes: Number(f.get("applyTimeoutMinutes")),
+              autoMerge: f.has("autoMerge"),
+            }),
+            ...(str(f, "provider") === "AzureDevOps" &&
+              fields.edited({ project: str(f, "project") })),
+          };
+          return environmentSettingsInput.partial().parse({
             ...fields.edited({
               asgPattern: str(f, "asgPattern"),
               nsgPattern: str(f, "nsgPattern"),
@@ -214,23 +233,9 @@ export function EnvironmentForm({ env }: { env: Environment }) {
               flushConnection: f.has("flushConnection"),
               automaticOverwrite: f.has("automaticOverwrite"),
             }),
-            ...(env.terraform && {
-              terraform: {
-                ...fields.edited({
-                  provider: str(f, "provider"),
-                  owner: str(f, "owner"),
-                  name: str(f, "name"),
-                  baseBranch: str(f, "baseBranch"),
-                  pathPattern: str(f, "pathPattern"),
-                  applyTimeoutMinutes: Number(f.get("applyTimeoutMinutes")),
-                  autoMerge: f.has("autoMerge"),
-                }),
-                ...(str(f, "provider") === "AzureDevOps" &&
-                  fields.edited({ project: str(f, "project") })),
-              },
-            }),
-          })
-        }
+            ...(Object.keys(terraform).length > 0 && { terraform }),
+          });
+        }}
       >
         {(fields) => (
           <>
@@ -334,14 +339,13 @@ export function InstancePanel({
     queryFn: ({ signal }) => readAdmin<InstanceView>(path, signal),
     gcTime: 0,
   });
-  const view = data.data;
+  const view = shownData(data);
   return (
     <section className="sheet admin-settings">
       <h2>{t(alert ? "alertChannel" : "instance")}</h2>
-      {data.isError ? (
-        <p role="alert">{t("failure")}</p>
-      ) : !view ? (
-        <p>{t("loading")}</p>
+      {data.isError && <p role="alert">{t("failure")}</p>}
+      {!view ? (
+        !data.isError && <p>{t("loading")}</p>
       ) : alert ? (
         <>
           <ChannelForm current={view.settings.alertChannel} />
@@ -557,6 +561,7 @@ function ChannelDeliveries({ configured }: { configured: boolean }) {
     refetchInterval: 5000,
     gcTime: 0,
   });
+  const deliveries = shownData(history);
   const test = useMutation({
     mutationFn: () => request(url + "/test", { method: "POST" }),
     onSuccess: () => history.refetch(),
@@ -588,15 +593,14 @@ function ChannelDeliveries({ configured }: { configured: boolean }) {
       </button>
       {test.isError && <p role="alert">{t("failure")}</p>}
       <h3>{t("alertRecent")}</h3>
-      {history.isError ? (
-        <p role="alert">{t("failure")}</p>
-      ) : !history.data ? (
-        <p>{t("loading")}</p>
-      ) : !history.data.length ? (
+      {history.isError && <p role="alert">{t("failure")}</p>}
+      {!deliveries ? (
+        !history.isError && <p>{t("loading")}</p>
+      ) : !deliveries.length ? (
         <p>{t("alertNoDeliveries")}</p>
       ) : (
         <ul>
-          {history.data.map((row) => (
+          {deliveries.map((row) => (
             <li key={row.id}>
               {t(kinds[row.kind])} · {t(states[row.status])} ·{" "}
               <time dateTime={row.createdAt}>

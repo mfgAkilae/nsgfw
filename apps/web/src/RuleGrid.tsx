@@ -333,17 +333,18 @@ export function RuleGrid(
           const targetId = target.rule.id;
           const folderId = controls.data.ruleFolders?.[targetId];
           if (folderId) {
-            const next =
-              controls.data.rules[
-                controls.data.rules.findIndex((rule) => rule.id === targetId) +
-                  1
-              ];
+            const { rules, ruleFolders } = controls.data;
+            // The dragged Rules leave their places, so none can be the anchor.
+            const next = rules
+              .slice(rules.findIndex((rule) => rule.id === targetId) + 1)
+              .find(
+                (rule) =>
+                  ruleFolders?.[rule.id] === folderId && !ids.includes(rule.id),
+              );
             const before =
               side === "before"
                 ? asTarget(target)
-                : next && controls.data.ruleFolders?.[next.id] === folderId
-                  ? { kind: "rule" as const, id: next.id }
-                  : undefined;
+                : next && { kind: "rule" as const, id: next.id };
             controls.folderAction({
               action: "place",
               ids,

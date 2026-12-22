@@ -147,3 +147,102 @@ for (const german of [false, true]) {
     },
   );
 }
+
+test("drops ticked Rules of a Folder just below a member", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+  await page.getByRole("link", { name: "Test Rule editor" }).click();
+  await expect(page.getByRole("searchbox")).toBeVisible();
+  const read = async () =>
+    (await (await page.request.get("/api/rule-base")).json()) as RuleWorkspace;
+  const headers = { origin };
+  const before = await read();
+  const ids = ["drop-1", "drop-2", "drop-3", "drop-4"];
+  try {
+    for (const id of ids) {
+      const response = await page.request.put("/api/rules/" + id, {
+        headers,
+        data: {
+          token: (await read()).token,
+          verb: "create",
+          rule: {
+            id,
+            name: "Rule " + id,
+            source: ["builtin:any-address"],
+            destination: ["builtin:any-address"],
+            service: ["builtin:any-service"],
+            owner: { kind: "user", id: "net" },
+            enabled: true,
+            action: "allow",
+            comment: "",
+            ticketReference: "",
+          },
+        },
+      });
+      expect(response.ok(), await response.text()).toBe(true);
+    }
+    const act = async (action: object) => {
+      const response = await page.request.post("/api/folders/actions", {
+        headers,
+        data: { token: (await read()).token, ...action },
+      });
+      expect(response.ok(), await response.text()).toBe(true);
+    };
+    await act({ action: "create", name: "Drops" });
+    const folderId = (await read()).folders?.[0]?.id;
+    await act({ action: "place", folderId, ids });
+    await page.reload();
+    const rule = (id: string) => page.locator('.ag-row[row-id="' + id + '"]');
+    const dropBelow = async (dragged: string, member: string) => {
+      const grip = rule(dragged).locator(".ag-row-drag");
+      const target = rule(member);
+      // Trial actions wait until the rows have stopped moving.
+      await grip.hover({ trial: true });
+      await target.hover({ trial: true });
+      const from = await grip.boundingBox();
+      const to = await target.boundingBox();
+      if (!from || !to) throw new Error("Missing Rule drag surface");
+      const x = from.x + from.width / 2;
+      await page.mouse.move(x, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x, to.y + to.height - 5, { steps: 18 });
+      const [answer] = await Promise.all([
+        page.waitForResponse((response) =>
+          response.url().endsWith("/api/folders/actions"),
+        ),
+        page.mouse.up(),
+      ]);
+      expect(answer.request().postDataJSON()).toMatchObject({ folderId });
+      expect(answer.status()).toBe(200);
+      return (await read()).rules.map(({ id }) => id);
+    };
+    await rule("drop-2").getByRole("checkbox").check();
+    await rule("drop-4").getByRole("checkbox").check();
+    expect(await dropBelow("drop-4", "drop-1")).toEqual([
+      "drop-1",
+      "drop-2",
+      "drop-4",
+      "drop-3",
+    ]);
+    // Every later member is dragged, so the Rules go to the end of the Folder.
+    await rule("drop-3").getByRole("checkbox").check();
+    expect(await dropBelow("drop-4", "drop-1")).toEqual([
+      "drop-1",
+      "drop-2",
+      "drop-4",
+      "drop-3",
+    ]);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  } finally {
+    const current = await read();
+    if (current.changeSet && current.changeSet.id !== before.changeSet?.id)
+      expect(
+        (
+          await page.request.delete("/api/change-sets/current", {
+            headers,
+            data: { token: current.token },
+          })
+        ).status(),
+      ).toBe(204);
+  }
+});

@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useIntl } from "react-intl";
 import type { ZoneOverview } from "@nsgfw/model/inventory";
 import { useText } from "./messages.js";
-import { isAccessFailure, request } from "./session.js";
+import { isAccessFailure, request, shownData } from "./session.js";
 import "./zones.css";
 import { ZoneRemoval } from "./ZoneRemoval.js";
 import { ZoneOnboarding } from "./ZoneOnboarding.js";
@@ -30,28 +30,28 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
     if (inventory.error && isAccessFailure(inventory.error))
       void client.invalidateQueries({ queryKey: ["session"] });
   }, [inventory.error, client]);
-  const environment = inventory.data?.find((env) =>
+  const shown = shownData(inventory);
+  const environment = shown?.find((env) =>
     env.subnets.some((s) => s.id === selected),
   );
   const detail = environment?.subnets.find((s) => s.id === selected);
-  useEffect(() => {
-    if (detail && !dialog.current?.open) dialog.current?.showModal();
-  }, [detail]);
-  if (inventory.isError)
-    return (
-      <div role="alert">
-        {t("inventoryError")}{" "}
-        <button
-          className="basic-button"
-          onClick={() => void inventory.refetch()}
-        >
-          {t("retry")}
-        </button>
-      </div>
-    );
-  if (!inventory.data) return <p role="status">{t("inventoryLoading")}</p>;
+  // Every new dialog element has to open, also for the same subnet.
+  const showDialog = useCallback((element: HTMLDialogElement | null) => {
+    dialog.current = element;
+    element?.showModal();
+  }, []);
+  const failure = inventory.isError && (
+    <div role="alert">
+      {t("inventoryError")}{" "}
+      <button className="basic-button" onClick={() => void inventory.refetch()}>
+        {t("retry")}
+      </button>
+    </div>
+  );
+  if (!shown) return failure || <p role="status">{t("inventoryLoading")}</p>;
   return (
     <section className="zone-overview">
+      {failure}
       {canEdit && (
         <div className="zone-controls">
           {([false, true] as const).map((value) => (
@@ -68,8 +68,8 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
           ))}
         </div>
       )}
-      {!inventory.data.length && <p>{t("noEnvironments")}</p>}
-      {inventory.data.map((env) => {
+      {!shown.length && <p>{t("noEnvironments")}</p>}
+      {shown.map((env) => {
         const rows = env.subnets.filter(
           (s) =>
             (s.classification === "notZone" ||
@@ -185,7 +185,7 @@ export function Zones({ canEdit }: { canEdit: boolean }) {
               ? "wide-import"
               : undefined
           }
-          ref={dialog}
+          ref={showDialog}
           aria-labelledby="subnet-title"
           onClose={() => {
             setSelected(undefined);

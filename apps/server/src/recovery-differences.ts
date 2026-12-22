@@ -17,6 +17,8 @@ import type { ArmBaseline } from "@nsgfw/model/environments";
 
 export interface RecoveryDifference {
   environmentId: string;
+  /** Every network interface that a membership Overwrite writes. */
+  overwrites?: string[];
   flowPreview?: NonNullable<
     import("@nsgfw/model/deployments").DriftReport["resources"][number]["flowPreview"]
   >;
@@ -246,6 +248,8 @@ export async function recoveryDifferences(
         resourceId: entry.resourceId,
         revision,
         group: "changed",
+        ...(entry.overwrites && { overwrites: entry.overwrites }),
+        ...(entry.flowPreview && { flowPreview: entry.flowPreview }),
         database: { kind: "nic", asgs: asgs("deployed"), managed: [] },
         azure: { applicationSecurityGroups: asgs("azure") },
         zoneId: null,

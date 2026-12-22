@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { draftChanged } from "./draft-events.js";
 import { useText } from "./messages.js";
+import { request, shownData } from "./session.js";
 import "./conflicts.css";
 
 type Value = Record<string, unknown> | boolean | null;
@@ -275,15 +276,13 @@ export function Conflicts({
     gcTime: 0,
     refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
-      const response = await fetch("/api/change-sets/current/conflicts", {
+      const response = await request("/api/change-sets/current/conflicts", {
         signal,
-        cache: "no-store",
       });
-      if (!response.ok) throw new Error("Conflicts unavailable");
       return response.json() as Promise<Report | null>;
     },
   });
-  const report = query.data,
+  const report = shownData(query),
     item =
       report?.conflicts.find((c) => c.id === selected) ?? report?.conflicts[0];
   return (
@@ -300,10 +299,9 @@ export function Conflicts({
         </button>
       </header>
       {stale && <p role="alert">{t("conflictRefresh")}</p>}
-      {query.isPending ? (
-        <p role="status">{t("loading")}</p>
-      ) : query.isError ? (
-        <p role="alert">{t("workspaceFailure")}</p>
+      {query.isError && <p role="alert">{t("workspaceFailure")}</p>}
+      {report === undefined ? (
+        !query.isError && <p role="status">{t("loading")}</p>
       ) : report && item ? (
         <div className="conflict-layout">
           <nav aria-label={t("conflictList")}>

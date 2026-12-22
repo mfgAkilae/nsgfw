@@ -11,6 +11,7 @@ import type {
 import { useText, type MessageId } from "./messages.js";
 import {
   deploymentLink,
+  overwriteWrites,
   retryDeployment,
   useDeploymentRead,
   type useDeploymentOverview,
@@ -207,7 +208,8 @@ export function WritePlan({ job }: { job: DeploymentDetail }) {
                 <div>
                   <strong>
                     {t(
-                      write.id.startsWith("overwrite/")
+                      write.id.startsWith("overwrite/") &&
+                        write.kind !== "memberBarrier"
                         ? "driftOverwrite"
                         : operation(write.kind),
                     )}
@@ -313,10 +315,9 @@ function Detail({
   return (
     <>
       <a href="#/deployments">{t("depBack")}</a>
-      {result?.failed ? (
-        <p role="alert">{t("depFailure")}</p>
-      ) : !job ? (
-        <p role="status">{t("depLoading")}</p>
+      {result?.failed && <p role="alert">{t("depFailure")}</p>}
+      {!job ? (
+        !result?.failed && <p role="status">{t("depLoading")}</p>
       ) : (
         <>
           <nav className="dep-links" aria-label={t("depEnvironments")}>
@@ -453,7 +454,7 @@ function HistoryWrites({ job }: { job: DeploymentSummary }) {
           ? {
               ...detail,
               canRetry: false,
-              writes: detail.writes.filter((w) => w.id === job.overwriteId),
+              writes: overwriteWrites(detail.writes, job.overwriteId),
             }
           : detail
       }
@@ -657,10 +658,9 @@ export function Deployments({
               {t("depAll")}
             </button>
           )}
-          {history?.failed ? (
-            <p role="alert">{t("depFailure")}</p>
-          ) : !jobs ? (
-            <p role="status">{t("depLoading")}</p>
+          {history?.failed && <p role="alert">{t("depFailure")}</p>}
+          {!jobs ? (
+            !history?.failed && <p role="status">{t("depLoading")}</p>
           ) : !jobs.length ? (
             <p>{t("depEmpty")}</p>
           ) : (

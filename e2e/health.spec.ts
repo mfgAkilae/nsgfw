@@ -30,6 +30,20 @@ test("Instance admin reads Health and grouped actions in English and German", as
   await expect(group).toContainText(
     "Affected Zones: App subnet, Hidden peer, and Second subnet",
   );
+  // After a failed read the state is unknown, but the known problems stay.
+  const readiness = "**/api/health/readiness";
+  await page.route(readiness, (route) => route.fulfill({ status: 503 }));
+  const permissions = strip.locator("div", { hasText: "Azure permissions" });
+  // A read that is still running since the page opened swallows the event.
+  await expect(async () => {
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect(permissions).toContainText("Unavailable", { timeout: 500 });
+  }).toPass();
+  await expect(group.getByRole("listitem")).toHaveCount(2);
+  await page.unroute(readiness);
+  await page.reload();
   await page.getByRole("button", { name: "Deutsch" }).click();
   await expect(
     page.getByRole("heading", { name: "Zustand", exact: true }),

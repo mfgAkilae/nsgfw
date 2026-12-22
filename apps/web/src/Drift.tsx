@@ -1,4 +1,4 @@
-import { driftFlowText } from "./drift-flow-preview.js";
+import { overwriteText } from "./drift-flow-preview.js";
 import { draftChanged } from "./draft-events.js";
 import { historyReviewEvent } from "./HistoryDialog.js";
 import { useState } from "react";
@@ -77,22 +77,7 @@ export function Drift({
           { resource: item.resourceId },
         ) +
           "\n" +
-          (item.overwrites && item.overwrites.length > 1
-            ? t("driftOverwriteMembers") +
-              "\n" +
-              item.overwrites.join("\n") +
-              "\n"
-            : "") +
-          driftFlowText(item.flowPreview, t) +
-          "\n" +
-          (item.differences.some((d) =>
-            d.field.startsWith("ipv6ApplicationSecurityGroups/"),
-          )
-            ? t("driftIpv6Leave") + "\n"
-            : "") +
-          item.differences
-            .map((d) => d.field + ": " + d.azure + " → " + d.deployed)
-            .join("\n"),
+          overwriteText(item, t),
       )
     )
       return;
@@ -167,10 +152,9 @@ export function Drift({
             {t("driftUnavailable", { environment: row.environmentName })}
           </p>
         ))}
-      {failed ? (
-        <p role="alert">{t("driftFailure")}</p>
-      ) : !filtered ? (
-        <p role="status">{t("depLoading")}</p>
+      {failed && <p role="alert">{t("driftFailure")}</p>}
+      {!filtered ? (
+        !failed && <p role="status">{t("depLoading")}</p>
       ) : !active ? (
         !roots.length && <p>{t("driftEmpty")}</p>
       ) : (
@@ -287,7 +271,7 @@ export function Drift({
           </div>
         </div>
       )}
-      {!failed && filtered && (
+      {filtered && (
         <TerraformRoots
           roots={roots}
           dialogKey={terraformDialog}

@@ -333,6 +333,73 @@ test.describe("selected Recovery actions", () => {
             await expect(confirmation).toContainText(
               language === "de" ? "Keine" : "None",
             );
+            // One failed poll keeps the open review.
+            const differences = "**/api/instance/recovery/differences";
+            await page.route(differences, (route) =>
+              route.fulfill({ status: 503 }),
+            );
+            await page.evaluate(() =>
+              window.dispatchEvent(new Event("visibilitychange")),
+            );
+            await expect(
+              page.locator('.recovery-differences [role="alert"]'),
+            ).toBeVisible();
+            await expect(confirmation).toContainText("app-nsg-old");
+            await page.unroute(differences);
+            // The fixture has no membership Drift, so add an interface.
+            await page.route(differences, async (route) => {
+              const response = await route.fetch();
+              const rows = (await response.json()) as object[];
+              const nic = "/subscriptions/s/networkinterfaces/vm-web";
+              await route.fulfill({
+                response,
+                json: [
+                  ...rows,
+                  {
+                    ...rows[0],
+                    resourceId: nic + "1",
+                    revision: "membership",
+                    group: "changed",
+                    database: { kind: "nic", asgs: ["asg-admins"] },
+                    azure: { applicationSecurityGroups: [] },
+                    overwrites: [nic + "1", nic + "2"],
+                    flowPreview: [{ opens: true, flow: "10.0.0.4 → db" }],
+                    resolved: false,
+                    handoverPending: false,
+                    selection: {
+                      checkedAt: "2026-12-21T00:00:00.000Z",
+                      differences: [
+                        {
+                          field: "applicationSecurityGroups/asg-admins",
+                          azure: "false",
+                          deployed: "true",
+                        },
+                      ],
+                    },
+                  },
+                ],
+              });
+            });
+            await confirmation
+              .getByRole("button", {
+                name: language === "de" ? "Abbrechen" : "Cancel",
+              })
+              .click();
+            await page.reload();
+            await page.getByRole("button", { name: "West · vm-web1" }).click();
+            await page
+              .getByRole("button", {
+                name: language === "de" ? "Überschreiben" : "Overwrite",
+                exact: true,
+              })
+              .click();
+            for (const text of [
+              "networkinterfaces/vm-web2",
+              "10.0.0.4 → db",
+              "applicationSecurityGroups/asg-admins: false → true",
+            ])
+              await expect(confirmation).toContainText(text);
+            await page.unroute(differences);
             await confirmation
               .getByRole("button", {
                 name: language === "de" ? "Abbrechen" : "Cancel",

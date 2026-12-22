@@ -10,6 +10,7 @@ import { RuleGrid } from "./RuleGrid.js";
 import { RuleEditor } from "./RuleEditor.js";
 import {
   readWorkspace,
+  writeConflict,
   writeRule,
   writeTableAction,
   writeFolderAction,
@@ -80,7 +81,12 @@ export function RuleWorkspace({
           : "verb" in change
             ? await writeTableAction(change, data.token)
             : await writeRule(change, data.token, "edit", undefined);
-      if (response.status === 409 || response.status === 404)
+      if (
+        response.status === 409 &&
+        (await writeConflict(response)).reason === "unresolvedConflicts"
+      )
+        setEditError("settingsConflict");
+      else if (response.status === 409 || response.status === 404)
         setFailure("stale");
       else if (response.status === 422) {
         const body = (await response.json()) as { errors: FieldError[] };

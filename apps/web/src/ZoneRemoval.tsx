@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { afterDraftWrite } from "./draft-events.js";
 import { useText } from "./messages.js";
-import { request } from "./session.js";
+import { request, shownData } from "./session.js";
 
 export function ZoneRemoval({ id, close }: { id: string; close: () => void }) {
   const t = useText();
@@ -18,9 +18,11 @@ export function ZoneRemoval({ id, close }: { id: string; close: () => void }) {
     queryFn: async ({ signal }) =>
       (await request(url, { signal })).json() as Promise<ZoneRemovalProposal>,
   });
-  if (proposal.isError) return <p role="alert">{t("removalUnavailable")}</p>;
-  const data = proposal.data;
-  if (!data) return <p role="status">{t("loading")}</p>;
+  const failure = proposal.isError && (
+    <p role="alert">{t("removalUnavailable")}</p>
+  );
+  const data = shownData(proposal);
+  if (!data) return failure || <p role="status">{t("loading")}</p>;
   const references = Boolean(data.rules.length || data.groups.length);
   async function remove(resolution?: "remove" | "forget" | "rehome") {
     if (!data) return;
@@ -49,6 +51,7 @@ export function ZoneRemoval({ id, close }: { id: string; close: () => void }) {
   }
   return (
     <>
+      {failure}
       <p>{t(data.flag ? data.flag.reason : "retirementEffect")}</p>
       {data.flag?.reason === "subscriptionLeft" && <p>{t("forgetWarning")}</p>}
       {data.gateway && <p>{t("gatewayEgress")}</p>}

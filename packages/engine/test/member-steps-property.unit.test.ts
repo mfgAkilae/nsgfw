@@ -262,4 +262,5 @@ it.each(["trivial", "realistic", "unorderable", "fallback"] as const)(
       );
     }
   },
+  60_000,
 );

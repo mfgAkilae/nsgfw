@@ -25,7 +25,7 @@ import {
   type TranslationSnapshot,
 } from "@nsgfw/engine";
 import type { AddressObject, Zone } from "@nsgfw/model";
-import type { DriftReport } from "@nsgfw/model/deployments";
+import type { DeploymentSummary, DriftReport } from "@nsgfw/model/deployments";
 import type {
   NetworkObservation,
   ObservedExternalAsg,
@@ -789,6 +789,8 @@ it("shows Managed ASGs as known tool resources in Recovery and overwrites member
     database: { kind: "nic", asgs: [asgId("admins")] },
     azure: { applicationSecurityGroups: [] },
     selection: { checkedAt: finding.checkedAt },
+    overwrites: [nicId("vm-web1")],
+    flowPreview: [{ opens: true }],
   });
 
   const response = await app.inject({
@@ -1318,13 +1320,41 @@ async function overwriteSteps() {
     )
   ).rows;
 }
+/** The Deployment history shows one row per Overwrite with all its writes. */
+async function overwriteHistory() {
+  const response = await app.inject({
+    url: "/api/deployments",
+    cookies: await session(randomUUID()),
+  });
+  return response
+    .json<DeploymentSummary[]>()
+    .filter((row) => row.overwriteId)
+    .map((row) => [
+      row.status,
+      row.confirmedWrites,
+      row.totalWrites,
+      row.error,
+    ]);
+}
 
 it("restores a membership swap of a whole VNet through one barrier row, which waits for every leave and holds every join a Settle time", async () => {
   const swap = await estate();
   const { jobs, sent } = swap;
   await membershipSwap(swap);
+  expect(await overwriteHistory()).toEqual([["queued", 0, 1, null]]);
   sent.length = 0;
+  // The joins still wait for the Settle time of the leaves.
+  await expect
+    .poll(
+      async () => {
+        await jobs.deploy(tenantId, envId);
+        return overwriteHistory();
+      },
+      { timeout: 10000, interval: 100 },
+    )
+    .toEqual([["running", 3, 6, null]]);
   await settleOverwrites(jobs);
+  expect(await overwriteHistory()).toEqual([["deployed", 6, 6, null]]);
   const steps = await overwriteSteps();
   const barrier = steps.find((w) => w.kind === "memberBarrier");
   if (!barrier?.succeeded) throw Error("No confirmed barrier row");
@@ -1415,6 +1445,7 @@ it("fails the barrier of a membership Overwrite whose leave failed as a dependen
   expect(joins.map((w) => [w.status, w.error])).toEqual(
     joins.map(() => ["failed", "Dependency failed."]),
   );
+  expect(await overwriteHistory()).toEqual([["failed", 2, 6, "ARM HTTP 412"]]);
   // Only the leaves went to Azure.
   expect(sent.map((s) => s.nic).sort()).toEqual(
     ["vm-app1", "vm-web1", "vm-web2"].map(nicId).sort(),

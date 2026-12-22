@@ -380,6 +380,38 @@ for (const [language, subnet] of [
     await expect(
       form.getByLabel(german ? "Name der Managed NSG" : "Managed NSG name"),
     ).toHaveValue("nsg-" + subnet);
+    if (subnet === "dual")
+      await test.step("a stale proposal keeps the choices and says so", async () => {
+        const { token } = (await (
+          await page.request.get("/api/rule-base")
+        ).json()) as RuleWorkspace;
+        const id = "edit-in-another-tab";
+        const edit = await page.request.put("/api/objects/addresses/" + id, {
+          headers: { origin: new URL(page.url()).origin },
+          data: {
+            token,
+            verb: "create",
+            object: { kind: "ip", id, name: id, address: "10.26.4.9" },
+          },
+        });
+        expect(edit.status(), await edit.text()).toBe(200);
+        const proposal = page.waitForResponse(
+          (response) =>
+            response.request().method() === "GET" &&
+            response.url().includes("/api/zones/onboarding?"),
+        );
+        await form
+          .getByRole("button", { name: "Add Zone to Change set" })
+          .click();
+        expect((await proposal).status()).toBe(200);
+        await expect(form.getByRole("alert")).toHaveText(
+          "The Change set or subnet changed. Review the current proposal.",
+        );
+        await expect(form.getByLabel("Egress posture")).toHaveValue("strict");
+        await expect(form.getByLabel("Zone name", { exact: true })).toHaveValue(
+          name,
+        );
+      });
     await form
       .getByRole("button", {
         name: german

@@ -4,7 +4,7 @@ import { useEffect, useState, type SubmitEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ZoneSettings } from "@nsgfw/model";
 import { useText } from "./messages.js";
-import { isAccessFailure, request } from "./session.js";
+import { isAccessFailure, request, shownData } from "./session.js";
 import { afterDraftWrite } from "./draft-events.js";
 import { EditWarning } from "./EditWarning.js";
 
@@ -53,27 +53,28 @@ export function PolicySettings({
     if (query.error && isAccessFailure(query.error))
       void client.invalidateQueries({ queryKey: ["session"] });
   }, [query.error, client]);
-  if (query.isError)
-    return (
-      <p role="alert">
-        {t("settingsLoadError")}{" "}
-        <button onClick={() => void query.refetch()}>{t("retry")}</button>
-      </p>
-    );
-  if (!query.data) return <p role="status">{t("loading")}</p>;
+  const shown = shownData(query);
+  const failure = query.isError && (
+    <p role="alert">
+      {t("settingsLoadError")}{" "}
+      <button onClick={() => void query.refetch()}>{t("retry")}</button>
+    </p>
+  );
+  if (!shown) return failure || <p role="status">{t("loading")}</p>;
   return (
     <>
+      {failure}
       {canEdit && encodedId && (
         <EditWarning kind="zone" id={decodeURIComponent(encodedId)} />
       )}
       <SettingsForm
-        key={editing?.initial ?? query.data.token}
-        token={editing?.token ?? query.data.token}
+        key={editing?.initial ?? shown.token}
+        token={editing?.token ?? shown.token}
         evidencePath={encodedId ? "/api/zones/" + encodedId : undefined}
         onFlowWrite={(token) => {
           void client.cancelQueries({ queryKey: key });
           client.setQueryData<Detail>(key, (current) =>
-            current && current.token === query.data.token
+            current && current.token === shown.token
               ? { ...current, token }
               : current,
           );
@@ -82,11 +83,11 @@ export function PolicySettings({
         startEditing={() => {
           setEditing(
             (current) =>
-              current ?? { initial: query.data.token, token: query.data.token },
+              current ?? { initial: shown.token, token: shown.token },
           );
         }}
         path={path}
-        detail={query.data}
+        detail={shown}
         canEdit={canEdit}
         saved={async (data) => {
           await client.cancelQueries({ queryKey: key });

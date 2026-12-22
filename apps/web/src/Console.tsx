@@ -125,10 +125,8 @@ function ScheduleInbox() {
   return (
     <section className="sheet">
       <h2>{t("inbox")}</h2>
-      {result?.failed ? (
-        <p role="alert">{t("workspaceFailure")}</p>
-      ) : (
-        result?.data &&
+      {result?.failed && <p role="alert">{t("workspaceFailure")}</p>}
+      {result?.data &&
         (result.data.length ? (
           <ul>
             {result.data.map((n) => (
@@ -155,8 +153,7 @@ function ScheduleInbox() {
           </ul>
         ) : (
           <p>{t("noScheduleFailures")}</p>
-        ))
-      )}
+        ))}
     </section>
   );
 }
