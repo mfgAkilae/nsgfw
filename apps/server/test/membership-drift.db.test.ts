@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
 import {
+  applyManualRecovery,
+  auditTransaction,
+  checkRecovery,
   runDriftCheck,
   saveNetworkRead,
   sharedReadBudget,
@@ -41,7 +44,9 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { memberDriftBaseline } from "../../../packages/db/src/member-drift.js";
+import { up as transferMarkers } from "../../../packages/db/src/migrations/060-handover-markers.js";
 import { up as releaseLeftMembers } from "../../../packages/db/src/migrations/059-left-members.js";
+import { applyHandover } from "../src/recovery-handover.js";
 import { armDeploymentJobs } from "../src/arm-deployment.js";
 import { driftJobs } from "../src/drift-worker.js";
 import { recoveryDifferences } from "../src/recovery-differences.js";
@@ -167,14 +172,18 @@ const v1 = version(
   ],
 );
 
-async function publish(number: number, snapshot: TranslationSnapshot) {
+async function publish(
+  number: number,
+  snapshot: TranslationSnapshot,
+  previous = number - 1,
+) {
   const setId = randomUUID();
   await db.transaction().execute(async (trx) => {
     await publicationLock.execute(trx);
     await sql`insert into user_preferences(tenant_id,object_id) values(${tenantId},${actor.id}) on conflict do nothing`.execute(
       trx,
     );
-    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${number - 1},1)`.execute(
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${previous},1)`.execute(
       trx,
     );
     await publishVersion(
@@ -3124,3 +3133,147 @@ function deployedMembers(environmentId: string) {
     })),
   ];
 }
+
+/** The database starts as a copy under another Tool identity, Recovery mode
+ * ends, and an admin confirms the Handover of the Environment. */
+async function copyAndHandOver(fake: Estate["fake"]) {
+  const instance = async () =>
+    (
+      await db
+        .selectFrom("nsgfw_instance")
+        .select("id")
+        .executeTakeFirstOrThrow()
+    ).id;
+  const previous = await instance();
+  const objectId = randomUUID(),
+    clientId = randomUUID();
+  await checkRecovery(db, {
+    tenantId,
+    clientId,
+    observe: () => Promise.resolve({ objectId, highest: 1 }),
+  });
+  const manual = async (
+    intent: Omit<Parameters<typeof applyManualRecovery>[4], "recoveryReason">,
+  ) => {
+    const admin = randomUUID();
+    await session(admin);
+    const { session_hash } = await db
+      .selectFrom("auth_session")
+      .select("session_hash")
+      .where("object_id", "=", admin)
+      .executeTakeFirstOrThrow();
+    await sql`update auth_session set auth_time=clock_timestamp() where session_hash=${session_hash}`.execute(
+      db,
+    );
+    expect(
+      await auditTransaction(db, (trx, record) =>
+        applyManualRecovery(trx, record, tenantId, session_hash, {
+          recoveryReason: "copy",
+          ...intent,
+        }),
+      ),
+    ).toMatchObject({ status: 204 });
+  };
+  const {
+    rows: [mode],
+  } = await sql<{ since: Date }>`select since from instance_recovery`.execute(
+    db,
+  );
+  if (!mode) throw Error("Missing Recovery mode");
+  const since = mode.since.toISOString();
+  await manual({
+    identityChoice: { action: "copy", since, objectId, clientId },
+  });
+  const current = await instance();
+  await manual({ endSince: since });
+  await manual({ handover: { environmentId: envId, instanceId: current } });
+  type Tagged = { id: string; etag: string; tags?: Record<string, string> };
+  const tagged = () =>
+    ([...fake.resources.values()] as Tagged[]).filter(
+      (r) => r.tags?.["nsgfw-managed-by"],
+    );
+  await applyHandover(
+    db,
+    tenantId,
+    envId,
+    current,
+    () => Promise.resolve(tagged() as unknown as Record<string, unknown>[]),
+    {
+      handover: async (id, before, after, gate) => {
+        const resource = tagged().find((r) => r.id.toLowerCase() === id);
+        expect(resource?.tags?.["nsgfw-managed-by"]).toBe(before);
+        await gate(() => {
+          if (resource) {
+            resource.tags = { ...resource.tags, "nsgfw-managed-by": after };
+            resource.etag = '"handover"';
+          }
+          return Promise.resolve(undefined as never);
+        });
+      },
+    },
+  );
+  return {
+    previous,
+    current,
+    ids: tagged().map((r) => r.id),
+    owners: () => [
+      ...new Set(tagged().map((r) => r.tags?.["nsgfw-managed-by"])),
+    ],
+  };
+}
+
+it("takes the marker of Managed ASGs over with a confirmed Handover, so they show no Drift and later Deployments succeed", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  const { previous, current, ids, owners } = await copyAndHandOver(fake);
+  expect(ids).toContain(asgId("admins"));
+  expect(owners()).toEqual([current]);
+  await poll(drift, fake, ...ids);
+  expect(await drifts()).toEqual([]);
+  await publish(10002, v1, 1);
+  await sql`insert into arm_deployment(environment_id,version) values(${envId},10002) on conflict do nothing`.execute(
+    db,
+  );
+  await deploy(jobs, 10002, "deployed");
+
+  // An installation that confirmed its Handover before migration 060. The
+  // poll reported the ASGs, and someone deleted a member of one of them.
+  await sql`update deployed_member set arm_state=jsonb_set(arm_state,'{tags,nsgfw-managed-by}',to_jsonb(${previous}::text)) where kind='asg'`.execute(
+    db,
+  );
+  await poll(drift, fake, ...ids);
+  expect((await drifts()).map((d) => d.differences)).toEqual(
+    ["admins", "batch"].map(() => [
+      {
+        field: "tags/nsgfw-managed-by",
+        deployed: JSON.stringify(previous),
+        azure: JSON.stringify(current),
+      },
+    ]),
+  );
+  const version = {
+    field: "tags/nsgfw-version",
+    deployed: '"1"',
+    azure: '"7"',
+  };
+  await sql`update resource_drift set differences=differences||${JSON.stringify([version])}::jsonb where resource_id=${asgId("batch")}`.execute(
+    db,
+  );
+  await db.transaction().execute((trx) => transferMarkers(trx));
+  expect(await drifts()).toEqual([
+    { kind: "asg", resource_id: asgId("batch"), differences: [version] },
+  ]);
+  expect(
+    (
+      await sql`select distinct m.arm_state#>>'{tags,nsgfw-managed-by}' marker from deployed_member m where kind='asg'`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ marker: current }]);
+  // The remaining finding still belongs to the current checkpoint.
+  expect((await report(await session(randomUUID()))).resources).toMatchObject([
+    { resourceId: asgId("batch"), canResolve: true },
+  ]);
+}, 60000);
