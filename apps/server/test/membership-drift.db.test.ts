@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
 import {
+  pendingHandoverMarkers,
   runDriftCheck,
   saveNetworkRead,
   sharedReadBudget,
+  verifyHandoverMarkers,
   type DriftReader,
 } from "@nsgfw/db";
 import {
@@ -2942,6 +2944,9 @@ async function leaveSubscription(destination?: string) {
         id: destination,
         name: "Destination",
         scope: JSON.stringify(old.scope),
+        terraform_settings:
+          old.terraform_settings &&
+          JSON.stringify({ ...old.terraform_settings, name: "destination" }),
       })
       .execute();
     await sql`update environment_member set environment_id=${destination} where environment_id=${envId} and resource=${left}`.execute(
@@ -2964,6 +2969,7 @@ async function resolveFlags(
   resolved: Zone[],
   remaining: Zone[],
   destination?: string,
+  previous = number - 1,
 ) {
   const setId = randomUUID();
   const kept = [
@@ -2979,7 +2985,7 @@ async function resolveFlags(
   };
   await db.transaction().execute(async (trx) => {
     await publicationLock.execute(trx);
-    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${number - 1},${resolved.length})`.execute(
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${previous},${resolved.length})`.execute(
       trx,
     );
     for (const [i, z] of resolved.entries())
@@ -3134,8 +3140,12 @@ function deployedMembers(environmentId: string) {
 }
 
 /** A copied database whose admin confirms the Handover of the Environment. */
-async function copyAndHandOver(fake: Estate["fake"]) {
+async function copyAndHandOver(
+  fake: Estate["fake"],
+  beforeConfirm = () => Promise.resolve(),
+) {
   const { previous, current, confirm } = await copyInstance();
+  await beforeConfirm();
   expect(await confirm()).toMatchObject({ status: 204 });
   type Tagged = { id: string; etag: string; tags?: Record<string, string> };
   const tagged = () =>
@@ -3226,4 +3236,75 @@ it("takes the marker of Managed ASGs over with a confirmed Handover, so they sho
   expect((await report(await session(randomUUID()))).resources).toMatchObject([
     { resourceId: asgId("batch"), canResolve: true },
   ]);
+}, 60000);
+
+it("takes over a marker that an earlier Copy left when the Handover of the next Copy was still open at the upgrade", async () => {
+  const { fake, jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  const oldest = await copyAndHandOver(fake);
+  // Before migration 060 the first Handover left the ASG checkpoints alone,
+  // and the poll reported them.
+  await sql`update deployed_member set arm_state=jsonb_set(arm_state,'{tags,nsgfw-managed-by}',to_jsonb(${oldest.previous}::text)) where kind='asg'`.execute(
+    db,
+  );
+  await poll(drift, fake, ...oldest.ids);
+  expect(await drifts()).toHaveLength(2);
+  const { current, ids, owners } = await copyAndHandOver(fake, () =>
+    db.transaction().execute((trx) => transferMarkers(trx)),
+  );
+  expect(owners()).toEqual([current]);
+  expect(
+    (
+      await sql`select distinct arm_state#>>'{tags,nsgfw-managed-by}' marker from deployed_member where kind='asg'`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ marker: current }]);
+  await poll(drift, fake, ...ids);
+  expect(await drifts()).toEqual([]);
+}, 60000);
+
+it("keeps accepting the old marker of NSGs and Managed ASGs that a re-home takes to another Terraform Environment", async () => {
+  const { jobs, drift } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  await sql`update deployed_state set arm_state=jsonb_set(arm_state,'{tags,nsgfw-managed-by}',to_jsonb((select id::text from nsgfw_instance)))
+    where environment_id=${envId} and kind='nsg'`.execute(db);
+  await sql`update environment set deployment_mode='Terraform',terraform_bootstrapped=true,
+    terraform_settings=${JSON.stringify({
+      owner: "test",
+      name: "terraform",
+      baseBranch: "main",
+      pathPattern: ".",
+      autoMerge: false,
+      contractVersion: 1,
+      applyTimeoutMinutes: 120,
+    })}::jsonb where id=${envId}`.execute(db);
+  const { previous, current, confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  const ids = [
+    asgId("admins"),
+    asgId("batch"),
+    data.managedNsgId.toLowerCase(),
+    zone.managedNsgId.toLowerCase(),
+  ].sort();
+  const accepted = async () =>
+    [...(await pendingHandoverMarkers(db, tenantId))].sort(([a], [b]) =>
+      a < b ? -1 : 1,
+    );
+  const markers = ids.map((id) => [id, { current, previous: [previous] }]);
+  expect(await accepted()).toEqual(markers);
+
+  const destination = randomUUID();
+  await leaveSubscription(destination);
+  await resolveFlags(10002, [zone], [data], destination, 1);
+  await resolveFlags(10003, [data], [], destination, 10002);
+  expect(await memberRows()).toEqual(membersOf(destination));
+  expect(await accepted()).toEqual(markers);
+  // The destination's next pull request replaces the old marker for good.
+  await verifyHandoverMarkers(db, destination, ids);
+  expect(await accepted()).toEqual([]);
 }, 60000);

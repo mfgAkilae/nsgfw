@@ -8,9 +8,25 @@ export async function up(db: Kysely<unknown>) {
   // them and their Drift to its new Environment. Otherwise they stay while a
   // Zone of the VNet is still flagged, and the tool releases them with the
   // last one: the old Environment can neither read nor write them.
+  // The accepted markers of previous Instances follow their resources to the
+  // Environment that writes them now (ADR 0019).
+  await sql`create or replace function move_handover_resources(source uuid, dest uuid, ids text[]) returns void
+    language sql security definer as $$
+      with moved as (delete from recovery_handover_resource where environment_id=source and resource_id=any(ids) returning *)
+      insert into recovery_handover_resource(environment_id,new_instance,resource_id,previous_instance,verified_at)
+        select dest,new_instance,resource_id,previous_instance,verified_at from moved
+        on conflict(environment_id,new_instance,resource_id) do update
+          set previous_instance=excluded.previous_instance,verified_at=excluded.verified_at
+    $$`.execute(db);
   await sql`create or replace function release_left_members(left_env uuid, homes jsonb, flagged text[]) returns void
     language plpgsql security definer as $$
     begin
+      perform move_handover_resources(left_env,(homes->>h.vnet)::uuid,h.ids) from (
+        select lower(m.value->>'vnetId') vnet,array_agg(lower(m.resource_id)) ids from deployed_member m
+          where m.environment_id=left_env and m.kind='asg' and homes ? lower(m.value->>'vnetId')
+            and not exists(select from environment_member s where s.environment_id=left_env
+              and s.resource='/subscriptions/'||lower(split_part(m.resource_id,'/',3)))
+          group by 1) h;
       update resource_drift d set environment_id=(homes->>r.vnet)::uuid,member=jsonb_set(d.member,'{environmentId}',homes->r.vnet)
         from left_member_drift(left_env) r where d.environment_id=left_env and d.kind=r.kind and d.resource_id=r.resource_id
         and homes ? r.vnet and not exists(select from resource_drift t
@@ -60,6 +76,7 @@ export async function up(db: Kysely<unknown>) {
               and m.resource='/subscriptions/'||lower(split_part(op.value->>'subnetId','/',3));
           update deployed_state set environment_id=dest where environment_id=op.environment_id and
             lower(resource_id) in(lower(op.value->>'subnetId'),lower(op.value->>'managedNsgId'));
+          perform move_handover_resources(op.environment_id,dest,array[lower(op.value->>'managedNsgId')]);
           homes := homes||jsonb_build_object(lower(op.value->>'vnetId'),dest);
         elsif (op.r->>'action'='forget' and op.reason='subscriptionLeft') or (op.r->>'action'='remove' and op.reason='subnetDeleted') then
           delete from deployed_state where environment_id=op.environment_id and
@@ -76,6 +93,7 @@ export async function up(db: Kysely<unknown>) {
       return null;
     end $$`.execute(db);
   for (const signature of [
+    "move_handover_resources(uuid,uuid,text[])",
     "release_left_members(uuid,jsonb,text[])",
     "left_member_drift(uuid)",
     "resolve_inventory_flag()",
@@ -83,7 +101,7 @@ export async function up(db: Kysely<unknown>) {
     await sql`do $$ begin execute format('alter function %s set search_path to pg_catalog, %I, pg_temp',${sql.lit(signature)},current_schema()); end $$`.execute(
       db,
     );
-  await sql`revoke all on function release_left_members(uuid,jsonb,text[]),left_member_drift(uuid) from public`.execute(
+  await sql`revoke all on function move_handover_resources(uuid,uuid,text[]),release_left_members(uuid,jsonb,text[]),left_member_drift(uuid) from public`.execute(
     db,
   );
   // Flags that were resolved before: the active Zones show where a VNet went.

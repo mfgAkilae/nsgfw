@@ -3148,6 +3148,29 @@ it.each([
   90000,
 );
 
+it("accepts the marker of the oldest Instance on a Managed ASG that a pull request created before two Copies", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  await publish(1, v1);
+  const contract = await run.step(false);
+  await run.terraform.deploy(tenantId, envId);
+  const oldest = await copyInstance();
+  expect(await oldest.confirm()).toMatchObject({ status: 204 });
+  const { current, confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  run.apply(contract);
+  expect(await reconcile(azure)).toEqual([]);
+  expect(await takenOver([asgId("admins"), nsgData])).toEqual([
+    { id: asgId("admins"), owner: current },
+    { id: nsgData, owner: current },
+  ]);
+  expect(owners(azure)).toEqual([oldest.previous]);
+  setOwner(azure, asgId("batch"), randomUUID());
+  expect(await reconcile(azure)).toEqual([
+    { resource_id: asgId("batch"), fields: ["tags/" + marker] },
+  ]);
+}, 90000);
+
 it("does not take over a Managed ASG that differs from what the copied pull request wrote, or that nobody merged", async () => {
   const azure = await estate();
   const run = pipeline(azure);

@@ -60,14 +60,19 @@ export async function up(db: Kysely<unknown>) {
   // shows it, verified_at stays open and the old marker counts as this
   // Instance's own. As at ARM dispatch, the copied Deployments write nothing:
   // the next Version plans their changes again.
+  // A checkpoint can still hold the marker of an earlier Copy: 031 left the
+  // Managed ASGs out of the Handovers that were confirmed before. Every
+  // previous_instance on record is a former ID of this Instance.
   await sql`create or replace function record_handover_marker() returns trigger language plpgsql security definer as $$
+    declare previous text[] := new.previous_instances::text[]||array(select r.previous_instance::text
+      from recovery_handover_resource r where r.previous_instance<>new.new_instance);
     begin
       if exists(select from environment where id=new.environment_id and deployment_mode='Terraform') then
         insert into recovery_handover_resource(environment_id,new_instance,resource_id,previous_instance)
           select new.environment_id,new.new_instance,lower(d.resource_id),(d.arm_state#>>'{tags,nsgfw-managed-by}')::uuid
           from (select resource_id,arm_state from deployed_state where environment_id=new.environment_id and kind='nsg'
             union all select resource_id,arm_state from deployed_member where environment_id=new.environment_id and kind='asg') d
-          where d.arm_state#>>'{tags,nsgfw-managed-by}'=any(new.previous_instances::text[])
+          where d.arm_state#>>'{tags,nsgfw-managed-by}'=any(previous)
           on conflict(environment_id,new_instance,resource_id) do nothing;
         update terraform_stage set copied=true,status=case status when 'merged' then 'applyTimeout' else status end
           where environment_id=new.environment_id and status in ('publishing','open','merged','applyTimeout');
@@ -89,7 +94,7 @@ export async function up(db: Kysely<unknown>) {
         update arm_deployment set status='superseded',error=null
           where environment_id=new.environment_id and version<=new.copied_through and status in ('queued','running','waiting','failed');
       end if;
-      perform transfer_handover_marker(new.environment_id,new.previous_instances::text[],new.new_instance);
+      perform transfer_handover_marker(new.environment_id,previous,new.new_instance);
       return null;
     end $$`.execute(db);
   for (const signature of [
@@ -128,7 +133,7 @@ export async function up(db: Kysely<unknown>) {
   // Handovers that were confirmed before, also of an earlier Copy.
   await sql`do $$ declare h record; begin
     for h in select environment_id,new_instance,previous_instances::text[]||array(select r.previous_instance::text
-        from recovery_handover_resource r where r.environment_id=c.environment_id and r.previous_instance<>c.new_instance) previous
+        from recovery_handover_resource r where r.previous_instance<>c.new_instance) previous
       from recovery_handover c where confirmed_at is not null
     loop perform transfer_handover_marker(h.environment_id,h.previous,h.new_instance); end loop;
   end $$`.execute(db);
