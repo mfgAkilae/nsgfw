@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { EvaluationRow } from "@nsgfw/engine";
 import type { Zone, ZoneSecurityLayers } from "@nsgfw/model";
 import { useText } from "./messages.js";
-import { isAccessFailure, request } from "./session.js";
+import { isAccessFailure, request, shownData } from "./session.js";
 import { formatPorts } from "./format-ports.js";
 
 import { PolicySettings } from "./PolicySettings.js";
@@ -158,16 +158,16 @@ export function ZoneRules({
     if (query.error && isAccessFailure(query.error))
       void client.invalidateQueries({ queryKey: ["session"] });
   }, [query.error, client]);
-  if (query.isError)
-    return (
-      <p role="alert">
-        {t("zoneRuleError")}{" "}
-        <button className="basic-button" onClick={() => void query.refetch()}>
-          {t("retry")}
-        </button>
-      </p>
-    );
-  if (!query.data) return <p role="status">{t("loadingRules")}</p>;
+  const shown = shownData(query);
+  const failure = query.isError && (
+    <p role="alert">
+      {t("zoneRuleError")}{" "}
+      <button className="basic-button" onClick={() => void query.refetch()}>
+        {t("retry")}
+      </button>
+    </p>
+  );
+  if (!shown) return failure || <p role="status">{t("loadingRules")}</p>;
   const {
     zone,
     rules,
@@ -176,10 +176,11 @@ export function ZoneRules({
     version,
     exceptions,
     securityLayers,
-  } = query.data;
+  } = shown;
   const labels = new Map(rules.map((rule) => [rule.id, rule]));
   return (
     <section className="zone-overview zone-rules" aria-labelledby="zone-title">
+      {failure}
       <a href="#/zones">{t("managedZones")}</a>
       <h2 id="zone-title">{zone.name}</h2>
       <p>

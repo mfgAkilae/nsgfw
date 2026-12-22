@@ -81,7 +81,34 @@ test("a network editor sees the observed subnets, their admission reasons and th
     await expect(page.getByRole("dialog")).toContainText(
       "Azure reserves this subnet for its infrastructure.",
     );
+    // One failed poll keeps the page and its open dialog. A lost access clears
+    // both, and the dialog opens again once the access is back.
+    for (const status of [503, 403]) {
+      let failed = false;
+      await page.route("**/api/zones", async (route) => {
+        if (failed) return route.fallback();
+        failed = true;
+        await route.fulfill({ status });
+      });
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("visibilitychange")),
+      );
+      const failure = page.locator('[role="alert"]', { hasText: "Try again" });
+      await expect(failure).toHaveCount(1);
+      await expect(page.locator("dialog[open]")).toHaveCount(
+        status === 503 ? 1 : 0,
+      );
+      await expect(page.locator(".zone-overview")).toHaveCount(
+        status === 503 ? 1 : 0,
+      );
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("visibilitychange")),
+      );
+      await expect(failure).toHaveCount(0);
+      await expect(page.getByRole("dialog")).toContainText("GatewaySubnet");
+    }
     await page.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(page.locator("dialog")).toHaveCount(0);
     await saveNetworkRead(db, env.id, env.revision, null);
     await page.getByRole("button", { name: "Deutsch", exact: true }).click();
     await page.reload();

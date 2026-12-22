@@ -40,6 +40,20 @@ for (const language of ["en", "de"] as const) {
         })
         .uncheck();
       await page.getByRole("textbox", { name: extraPrefixes }).fill(extra);
+      const failed = new Set<string>();
+      await page.route("**/api/zones/" + target + "/*", async (route) => {
+        const url = route.request().url();
+        if (failed.has(url)) return route.fallback();
+        failed.add(url);
+        await route.fulfill({ status: 503 });
+      });
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("visibilitychange")),
+      );
+      await expect(page.getByRole("alert")).toHaveCount(2);
+      await expect(
+        page.getByRole("textbox", { name: extraPrefixes }),
+      ).toHaveValue(extra);
       await save.click();
       await expect(page.getByRole("note")).toContainText(other);
       await expect(page.getByRole("note")).toContainText(extra);

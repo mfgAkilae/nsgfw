@@ -333,6 +333,19 @@ test.describe("selected Recovery actions", () => {
             await expect(confirmation).toContainText(
               language === "de" ? "Keine" : "None",
             );
+            // One failed poll keeps the open review.
+            const differences = "**/api/instance/recovery/differences";
+            await page.route(differences, (route) =>
+              route.fulfill({ status: 503 }),
+            );
+            await page.evaluate(() =>
+              window.dispatchEvent(new Event("visibilitychange")),
+            );
+            await expect(
+              page.locator('.recovery-differences [role="alert"]'),
+            ).toBeVisible();
+            await expect(confirmation).toContainText("app-nsg-old");
+            await page.unroute(differences);
             await confirmation
               .getByRole("button", {
                 name: language === "de" ? "Abbrechen" : "Cancel",

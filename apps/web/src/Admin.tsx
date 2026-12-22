@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import { useText, type MessageId } from "./messages.js";
-import { request } from "./session.js";
+import { request, shownData } from "./session.js";
 import { RecoveryPanel } from "./RecoveryPanel.js";
 import { Access } from "./Access.js";
 import { Health } from "./Health.js";
@@ -65,6 +65,7 @@ export function Admin({
     if (instance && (page === url("setup") || page === "#/admin"))
       void client.invalidateQueries({ queryKey: ["admin-setup"] });
   }, [instance, page, client]);
+  const progress = shownData(setup);
   const remaining = steps.filter(
     ([id]) => id !== "ingress" && !setup.data?.[id],
   ).length;
@@ -125,10 +126,9 @@ export function Admin({
       {current === "setup" ? (
         <section className="sheet admin-setup">
           <h2>{t("setup")}</h2>
-          {setup.isError ? (
-            <p role="alert">{t("failure")}</p>
-          ) : !setup.data ? (
-            <p>{t("loading")}</p>
+          {setup.isError && <p role="alert">{t("failure")}</p>}
+          {!progress ? (
+            !setup.isError && <p>{t("loading")}</p>
           ) : (
             <>
               <p>
@@ -146,7 +146,7 @@ export function Admin({
                       {t(
                         id === "ingress"
                           ? "setupInfo"
-                          : setup.data[id]
+                          : progress[id]
                             ? "setupDone"
                             : "setupNeeded",
                       )}

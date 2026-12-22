@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useIntl } from "react-intl";
 import { terraformContractFileSchema } from "@nsgfw/model/deployments";
 import { useText } from "./messages.js";
+import { request, shownData } from "./session.js";
 
 /** Data contract files of a Terraform Environment, for its readers. */
 export function TerraformContractFiles({
@@ -15,14 +16,14 @@ export function TerraformContractFiles({
     queryKey: ["terraform-contract", environmentId],
     gcTime: 0,
     queryFn: async ({ signal }) => {
-      const res = await fetch(
+      const res = await request(
         `/api/environments/${encodeURIComponent(environmentId)}/terraform-contract`,
-        { signal, cache: "no-store" },
+        { signal },
       );
-      if (!res.ok) throw new Error("Cannot load Data contract files.");
       return terraformContractFileSchema.array().parse(await res.json());
     },
   });
+  const shown = shownData(files);
   const time = (value: string | null) =>
     value ? (
       <time dateTime={value}>
@@ -37,11 +38,10 @@ export function TerraformContractFiles({
   return (
     <section aria-label={t("driftContractTitle")}>
       <h3>{t("driftContractTitle")}</h3>
-      {files.isError ? (
-        <p role="alert">{t("envContractFailure")}</p>
-      ) : !files.data ? (
-        <p role="status">{t("envContractLoading")}</p>
-      ) : !files.data.length ? (
+      {files.isError && <p role="alert">{t("envContractFailure")}</p>}
+      {!shown ? (
+        !files.isError && <p role="status">{t("envContractLoading")}</p>
+      ) : !shown.length ? (
         <p>{t("envContractNone")}</p>
       ) : (
         <table>
@@ -55,7 +55,7 @@ export function TerraformContractFiles({
             </tr>
           </thead>
           <tbody>
-            {files.data.map((file) => (
+            {shown.map((file) => (
               <tr key={file.path}>
                 <th scope="row">
                   <code>{file.path}</code>

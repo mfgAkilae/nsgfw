@@ -1,9 +1,9 @@
 import { driftFlowText } from "./drift-flow-preview.js";
 import { ZoneRemoval } from "./ZoneRemoval.js";
-import { useState, useEffect, useRef } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useText } from "./messages.js";
-import { request } from "./session.js";
+import { request, shownData } from "./session.js";
 import { ZoneOnboarding } from "./ZoneOnboarding.js";
 
 interface Difference {
@@ -94,6 +94,11 @@ export function useRecoveryDifferences(since: string | null | undefined) {
     refetchInterval: 60000,
   });
 }
+// Every new dialog element has to open, also for the same difference.
+function showDialog(element: HTMLDialogElement | null) {
+  element?.showModal();
+}
+
 export function RecoveryDifferences({
   since,
   locked,
@@ -114,7 +119,8 @@ export function RecoveryDifferences({
     [review, setReview] = useState(""),
     [environment, setEnvironment] = useState(""),
     [groupFilter, setGroupFilter] = useState("");
-  const filtered = result.data?.rows.filter(
+  const shown = shownData(result);
+  const filtered = shown?.rows.filter(
     (d) =>
       (!environment || d.environmentId === environment) &&
       (!groupFilter || d.group === groupFilter),
@@ -123,10 +129,6 @@ export function RecoveryDifferences({
     filtered?.find((d) => d.revision === selected) ?? filtered?.[0];
   const selectionKey =
     (active?.revision ?? "") + "/" + (active?.selection?.checkedAt ?? "");
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (review) dialog.current?.showModal();
-  }, [review]);
   const before = policyRows(active?.azure?.properties?.securityRules),
     after = policyRows(active?.database?.rules);
   const association = active?.database?.kind === "subnet";
@@ -168,12 +170,12 @@ export function RecoveryDifferences({
       await client.invalidateQueries({ queryKey: ["recovery-differences"] });
     },
   });
-  if (result.isError) return <p role="alert">{t("failure")}</p>;
-  if (!result.data) return <p role="status">{t("loading")}</p>;
+  const failure = result.isError && <p role="alert">{t("failure")}</p>;
+  if (!shown) return failure || <p role="status">{t("loading")}</p>;
   const terraform = active?.deploymentMode === "Terraform";
   // Terraform Environments get no pull requests while the mode lasts.
   const terraformOpen = [
-    ...result.data.rows
+    ...shown.rows
       .filter(
         (d) =>
           d.deploymentMode === "Terraform" &&
@@ -195,6 +197,7 @@ export function RecoveryDifferences({
       <section>
         <h2>{t("recoveryDifferences")}</h2>
         <p>{t("recoveryScope")}</p>
+        {failure}
         {terraformOpen.map(([name, count]) => (
           <p key={name} role="status">
             {t("recoveryTerraformOpen", { environment: name, count })}
@@ -213,10 +216,7 @@ export function RecoveryDifferences({
             <option value="">{t("recoveryAll")}</option>
             {[
               ...new Map(
-                result.data.rows.map((d) => [
-                  d.environmentId,
-                  d.environmentName,
-                ]),
+                shown.rows.map((d) => [d.environmentId, d.environmentName]),
               ),
             ].map(([key, name]) => (
               <option key={key} value={key}>
@@ -400,7 +400,7 @@ export function RecoveryDifferences({
           )}
           {review === selectionKey && !locked && !active.handoverPending && (
             <dialog
-              ref={dialog}
+              ref={showDialog}
               aria-label={t("recoveryReview")}
               onCancel={() => {
                 setReview("");
