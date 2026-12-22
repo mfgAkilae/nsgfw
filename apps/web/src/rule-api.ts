@@ -1,5 +1,6 @@
 import type { Rule, RuleBase, RuleHit, TableAction } from "@nsgfw/model";
 import { afterDraftWrite } from "./draft-events.js";
+import { SessionRequestError } from "./session.js";
 
 const rulesSearch = "#/rules?";
 export function rulesLink(query: string) {
@@ -74,8 +75,20 @@ export async function readWorkspace(
     cache: "no-store",
     ...(signal && { signal }),
   });
-  if (!response.ok) throw new Error("Workspace unavailable");
+  if (!response.ok) throw new SessionRequestError(response.status);
   return response.json() as Promise<RuleWorkspace>;
+}
+/** What a 409 to a draft write says about its cause. Without one the token is
+ * stale, and only then does reading the workspace again help. */
+export async function writeConflict(
+  response: Response,
+): Promise<{ code?: string; reason?: string }> {
+  return (
+    ((await response.json().catch(() => null)) as {
+      code?: string;
+      reason?: string;
+    } | null) ?? {}
+  );
 }
 export function writeRule(
   rule: Rule,

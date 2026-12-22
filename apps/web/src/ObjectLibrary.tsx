@@ -1,11 +1,14 @@
+import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useText } from "./Console.js";
 import { ObjectEditor, blankObject, type ObjectDraft } from "./ObjectEditor.js";
 import { objectDetail, matchesObject } from "./object-api.js";
 import { readWorkspace, type RuleWorkspace } from "./rule-api.js";
+import { isAccessFailure, sessionKey } from "./session.js";
 import "./rules.css";
 
 export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
+  const client = useQueryClient();
   const t = useText(),
     [data, setData] = useState<RuleWorkspace>(),
     [error, setError] = useState(false);
@@ -27,10 +30,16 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
       setData(next);
       setError(false);
       return next;
-    } catch {
-      if (!controller.signal.aborted) setError(true);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setError(true);
+      if (error instanceof Error && isAccessFailure(error)) {
+        setData(undefined);
+        setEditing(null);
+        void client.invalidateQueries({ queryKey: sessionKey });
+      }
     }
-  }, []);
+  }, [client]);
   useEffect(() => {
     void load();
     return () => {
@@ -191,11 +200,9 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
             if (!next) return "workspaceFailure";
             const { creating, object } = editing.draft;
             const current = next.objects.find((o) => o.id === object.id);
-            if (
-              creating
-                ? current
-                : JSON.stringify(current) !== JSON.stringify(object)
-            )
+            // The answer of a save and a read order the keys of an Object
+            // differently, so compare a form that sorts them.
+            if (creating ? current : hashKey([current]) !== hashKey([object]))
               return "objectChanged";
             setEditing({ draft: editing.draft, data: next });
           }}

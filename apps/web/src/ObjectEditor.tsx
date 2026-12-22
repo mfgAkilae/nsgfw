@@ -4,7 +4,12 @@ import { useState, useEffect, useRef } from "react";
 import { useText } from "./Console.js";
 import type { MessageId } from "./messages.js";
 import { writeObject } from "./object-api.js";
-import type { LibraryObject, RuleWorkspace, FieldError } from "./rule-api.js";
+import {
+  writeConflict,
+  type LibraryObject,
+  type RuleWorkspace,
+  type FieldError,
+} from "./rule-api.js";
 
 const asgErrors = new Set([
   "asgPrivateEndpoint",
@@ -144,12 +149,15 @@ export function ObjectEditor({
                       .join(", "),
         );
       } else if (res.status === 409) {
-        const body = (await res.json().catch(() => ({}))) as {
-          code?: string;
-        };
-        const disabled = body.code === "asgAutoAdoptDisabled";
-        setStale(!disabled);
-        setError(t(disabled ? "asgAutoAdoptDisabled" : "stale"));
+        const { code, reason } = await writeConflict(res);
+        const cause =
+          code === "asgAutoAdoptDisabled"
+            ? code
+            : reason === "unresolvedConflicts"
+              ? "settingsConflict"
+              : "stale";
+        setStale(cause === "stale");
+        setError(t(cause));
       } else setError(t("editFailure"));
     } catch {
       setError(t("editFailure"));

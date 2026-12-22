@@ -10,6 +10,7 @@ import type { Rule } from "@nsgfw/model";
 import { useText } from "./Console.js";
 import type { MessageId } from "./messages.js";
 import {
+  writeConflict,
   writeRule,
   writtenWorkspace,
   type FieldError,
@@ -54,7 +55,7 @@ export function RuleEditor({
     [errors, setErrors] = useState<FieldError[]>([]),
     [incompleteExpiry, setIncompleteExpiry] = useState(false),
     [failure, setFailure] = useState<
-      "editFailure" | "refreshFailure" | "stale" | null
+      "editFailure" | "refreshFailure" | "settingsConflict" | "stale" | null
     >(null),
     [busy, setBusy] = useState(false);
   type Selection = "source" | "destination" | "service";
@@ -121,6 +122,13 @@ export function RuleEditor({
           return false;
         }
         if (response.status === 409) {
+          if (
+            (await writeConflict(response)).reason === "unresolvedConflicts"
+          ) {
+            setErrors([]);
+            setFailure("settingsConflict");
+            return false;
+          }
           stale.current = true;
           setFailure("stale");
           return false;
