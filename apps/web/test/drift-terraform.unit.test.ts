@@ -1,12 +1,25 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { IntlProvider } from "react-intl";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { DriftReport } from "@nsgfw/model/deployments";
+import type * as DeploymentApi from "../src/deployment-api.js";
 import { Drift } from "../src/Drift.js";
+import { EmergencyDrift } from "../src/EmergencyReview.js";
 import { messages } from "../src/messages.js";
 
-function render(deploymentMode: "ARM" | "Terraform", failed = false) {
+const read = vi.hoisted(() => vi.fn());
+vi.mock("../src/deployment-api.js", async (original) => ({
+  ...(await original<typeof DeploymentApi>()),
+  useDeploymentRead: read,
+}));
+
+const resourceId = "/subscriptions/sub/networksecuritygroups/web";
+function render(
+  deploymentMode: "ARM" | "Terraform",
+  failed = false,
+  emergency = false,
+) {
   const report: DriftReport = {
     overwriteMode: "normal",
     unavailable: [],
@@ -14,7 +27,7 @@ function render(deploymentMode: "ARM" | "Terraform", failed = false) {
       {
         environmentId: "env",
         environmentName: "Production",
-        resourceId: "/subscriptions/sub/networksecuritygroups/web",
+        resourceId,
         kind: "nsg",
         deploymentMode,
         canResolve: true,
@@ -32,16 +45,15 @@ function render(deploymentMode: "ARM" | "Terraform", failed = false) {
       },
     ],
   };
+  read.mockReturnValue({ data: report, failed });
   return renderToStaticMarkup(
     createElement(IntlProvider, {
       locale: "en",
       messages: messages.en,
       timeZone: "UTC",
-      children: createElement(Drift, {
-        report,
-        failed,
-        environment: null,
-      }),
+      children: emergency
+        ? createElement(EmergencyDrift, { resourceIds: [resourceId] })
+        : createElement(Drift, { report, failed, environment: null }),
     }),
   );
 }
@@ -58,7 +70,10 @@ it("offers Adopt but no ARM Overwrite for Terraform Drift whose root module the 
 });
 
 it("keeps the shown Drift beside the message after a failed poll", () => {
-  const drift = render("ARM", true);
-  expect(drift).toContain('role="alert"');
-  expect(drift).toContain("hand-allow-rdp");
+  for (const emergency of [false, true]) {
+    const drift = render("ARM", true, emergency);
+    expect(drift).toContain(messages.en.driftFailure);
+    expect(drift).toContain("hand-allow-rdp");
+    expect(render("ARM", false, emergency)).not.toContain('role="alert"');
+  }
 });
