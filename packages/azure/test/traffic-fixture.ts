@@ -65,6 +65,8 @@ export function localTraffic(target: FlowTarget) {
     recordTypes: undefined as string | undefined,
     hitRows: [] as unknown[][],
     multiNic: false,
+    /** References in the subnet's ipConfigurations besides its NICs. */
+    references: [] as string[],
     graphQuery: "",
     missingWatcher: false,
   };
@@ -99,6 +101,7 @@ export function localTraffic(target: FlowTarget) {
             ...(state.multiNic
               ? [{ id: nic + "-extra/ipConfigurations/other" }]
               : []),
+            ...state.references.map((id) => ({ id })),
           ],
         },
       };

@@ -102,3 +102,49 @@ it("queries two workspaces once, preserves NSG identity and requires evidence fo
     rows: [],
   });
 });
+
+it("reads flows and hits of a subnet that also holds load balancer and gateway addresses", async () => {
+  const fixture = localTraffic(target);
+  const network = target.subnetId.split("/virtualnetworks/")[0] ?? "";
+  fixture.state.references = [
+    network + "/loadBalancers/internal/frontendIPConfigurations/web",
+    network + "/applicationGateways/edge/gatewayIPConfigurations/main",
+    network + "/virtualNetworkGateways/vpn/ipConfigurations/default",
+  ];
+  fixture.state.hitRows = [
+    [
+      sub + "/test/nsg",
+      "userrule_test",
+      17,
+      seen,
+      seen,
+      fixture.workspace.toLowerCase(),
+      seen,
+      seen,
+      0,
+    ],
+  ];
+  await expect(
+    fixture.reader.read(target, "inbound", 7),
+  ).resolves.toMatchObject({ status: "ready", filtered: false });
+  await expect(fixture.hits([target], 7, now)).resolves.toMatchObject({
+    completeGroups: [target.managedNsgId],
+    rows: [{ count: 17 }],
+  });
+
+  // The NIC has its own log with Traffic Analytics off. The other addresses
+  // still depend on the VNet's log.
+  fixture.state.nicOverride = true;
+  await expect(fixture.hits([target], 7, now)).resolves.toMatchObject({
+    completeGroups: [],
+    rows: [{ count: 17 }],
+  });
+
+  fixture.state.references = [network + "/networkInterfaces/broken"];
+  await expect(
+    fixture.reader.read(target, "inbound", 7),
+  ).resolves.toMatchObject({ status: "unavailable" });
+  await expect(fixture.hits([target], 7, now)).rejects.toThrow(
+    "Invalid NIC reference.",
+  );
+});
