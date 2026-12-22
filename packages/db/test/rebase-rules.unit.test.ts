@@ -259,6 +259,33 @@ it("carries an independently added member when rebasing a Folder move", () => {
   });
 });
 
+it("leaves a member behind that the draft took out of the Folder it moves", () => {
+  const other = make("other");
+  const a = make("a");
+  const taken = make("taken");
+  const extra = make("extra");
+  const folder = { id: "1", name: "Network", position: 1 };
+  const membership = { a: "1", taken: "1" };
+  const head = [other, a, taken, extra];
+  const result = rebaseRules(
+    [other, a, taken],
+    head,
+    [op("move", a, null, "other")],
+    {
+      base: { folders: [folder], membership },
+      head: { folders: [folder], membership: { ...membership, extra: "1" } },
+      ours: {
+        folders: [{ ...folder, position: 0 }],
+        membership: { a: "1" },
+      },
+      localMoves: new Set(["1"]),
+    },
+  );
+  expect(result.rules).toEqual([a, extra, other, taken]);
+  expect(replayRules(head, result.normalized)).toEqual(result.rules);
+  expect(result.normalized.map((row) => row.value.id)).toEqual(["a", "extra"]);
+});
+
 it.each(["moved", "moved away", "deleted"] as const)(
   "anchors a membership-only placement when the nearest Folder neighbor is %s",
   (change) => {
@@ -294,5 +321,111 @@ it.each(["moved", "moved away", "deleted"] as const)(
           : [other, a, member],
     );
     expect(replayRules(head, result.normalized)).toEqual(result.rules);
+  },
+);
+
+it.each([
+  {
+    name: "the end of its Folder",
+    order: ["p", "a", "IN", "OUT", "x"],
+    position: 1,
+    members: ["a"],
+  },
+  {
+    name: "a Folder that was empty",
+    order: ["p", "IN", "OUT", "x"],
+    position: 1,
+    members: [],
+  },
+  {
+    name: "the start of the next Folder",
+    order: ["p", "OUT", "IN", "a", "x"],
+    position: 1,
+    members: ["a"],
+  },
+])(
+  "keeps the order of an outside placement at $name",
+  ({ order, position, members }) => {
+    const placed = ["IN", "OUT"];
+    const base = order
+      .filter((id) => !placed.includes(id))
+      .map((id) => make(id));
+    const operations = order.flatMap((id, index) =>
+      placed.includes(id)
+        ? [op("create", make(id), order[index - 1], order[index + 1])]
+        : [],
+    );
+    const folder = { id: "1", name: "Network", position };
+    const membership = Object.fromEntries(members.map((id) => [id, "1"]));
+    const result = rebaseRules(base, base, operations, {
+      head: { folders: [folder], membership },
+      ours: {
+        folders: [
+          {
+            ...folder,
+            position: order.findIndex(
+              (id) => id === "IN" || members.includes(id),
+            ),
+          },
+        ],
+        membership: { ...membership, IN: "1" },
+      },
+    });
+    expect(result.rules.map((rule) => rule.id)).toEqual(order);
+    expect(replayRules(base, result.normalized)).toEqual(result.rules);
+  },
+);
+
+it("keeps an outside placement between the former members of a removed Folder", () => {
+  const base = [make("a"), make("b"), make("x")];
+  const result = rebaseRules(
+    base,
+    base,
+    [op("create", make("OUT"), "a", "b")],
+    {
+      head: { folders: [], membership: { a: "1", b: "1" } },
+      ours: { folders: [], membership: {} },
+    },
+  );
+  expect(result.rules.map((rule) => rule.id)).toEqual(["a", "OUT", "b", "x"]);
+});
+
+it.each(["removed", "created"])(
+  "keeps a new Rule at the top of a Folder below one that the draft %s",
+  (change) => {
+    const [r0, r1, r2, x] = ["r0", "r1", "r2", "x"].map((id) => make(id));
+    const top = make("n1");
+    if (!r0 || !r1 || !r2 || !x) throw new Error("Missing Rule");
+    const other = { id: "0", name: "Other", position: 0 };
+    const kept = { id: "1", name: "Kept" };
+    const removed = change === "removed";
+    const base = [r0, r1, r2, x];
+    const headFolders = [
+      ...(removed ? [other] : []),
+      { ...kept, position: removed ? 3 : 2 },
+    ];
+    const result = rebaseRules(base, base, [op("create", top, "r1", "r2")], {
+      head: {
+        // The caller drops Folders the draft removed and adds those it created.
+        folders: removed ? headFolders.slice(1) : [other, ...headFolders],
+        membership: { r2: "1", ...(removed && { r0: "0" }) },
+      },
+      headFolders,
+      ours: {
+        folders: [
+          ...(removed ? [] : [other]),
+          { ...kept, position: removed ? 2 : 3 },
+        ],
+        membership: { n1: "1", r2: "1" },
+      },
+      localMoves: new Set(removed ? [] : ["0"]),
+    });
+    expect(result.rules.map((rule) => rule.id)).toEqual([
+      "r0",
+      "r1",
+      "n1",
+      "r2",
+      "x",
+    ]);
   },
 );

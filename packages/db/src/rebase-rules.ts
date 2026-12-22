@@ -1,5 +1,5 @@
 import type { Rule } from "@nsgfw/model";
-import type { FolderLayout } from "./folder-layout.js";
+import type { Folder, FolderLayout } from "./folder-layout.js";
 import { replayRules, type Operation } from "./rule-operations.js";
 
 export type AuthoredOperation = Operation & {
@@ -29,8 +29,12 @@ export function rebaseRules(
   head: Rule[],
   operations: AuthoredOperation[],
   layout?: {
+    base?: FolderLayout;
     ours: FolderLayout;
     head: FolderLayout;
+    /** Every Folder of the head, when `head` lacks some or adds the draft's.
+     * A stored position counts each header above it, also a removed one. */
+    headFolders?: Folder[];
     localMoves?: ReadonlySet<string>;
     memberPlacements?: ReadonlyMap<string, AuthoredOperation> | undefined;
   },
@@ -66,16 +70,17 @@ export function rebaseRules(
   const folderRank = new Map(
     layout?.head.folders.map((folder, index) => [folder.id, index]),
   );
-  const placementRank = new Map<string, number>();
+  const landing = new Map<string, string>();
   const lastMember = new Map<string, string>();
   const beforeFolder = new Map<string, string | null>();
+  const headFolders = layout?.headFolders ?? layout?.head.folders ?? [];
   let preceding: string | null = null;
   let folderIndex = 0;
   for (const [index, rule] of head.entries()) {
     for (
-      let folder = layout?.head.folders[folderIndex];
+      let folder = headFolders[folderIndex];
       folder && folder.position - folderIndex <= index;
-      folder = layout?.head.folders[++folderIndex]
+      folder = headFolders[++folderIndex]
     ) {
       beforeFolder.set(folder.id, preceding);
     }
@@ -84,7 +89,7 @@ export function rebaseRules(
     const parent = layout?.head.membership[rule.id];
     if (parent) lastMember.set(parent, rule.id);
   }
-  for (const folder of layout?.head.folders.slice(folderIndex) ?? [])
+  for (const folder of headFolders.slice(folderIndex))
     beforeFolder.set(folder.id, preceding);
 
   if (layout?.localMoves?.size) {
@@ -122,10 +127,10 @@ export function rebaseRules(
     const anchorFolder = anchor && layout?.head.membership[anchor];
     const after = target
       ? (ownAnchor.get(target) ?? beforeFolder.get(target) ?? null)
-      : anchorFolder
+      : anchorFolder && folderRank.has(anchorFolder)
         ? (lastMember.get(anchorFolder) ?? anchor)
         : anchor;
-    if (target) placementRank.set(rule.id, folderRank.get(target) ?? 0);
+    if (target) landing.set(rule.id, target);
     const group = groups.get(after) ?? [];
     group.push(value);
     groups.set(after, group);
@@ -138,14 +143,27 @@ export function rebaseRules(
           !!(folder && !target) || placement.placement_folder_lost || null,
       });
   }
-  // An outside placement and the start of the next Folder can share a gap.
-  // Keep the outside placement ahead of the Folder's first new member.
-  const following = (id: string | null) =>
-    (groups.get(id) ?? []).toSorted(
-      (left, right) =>
-        (placementRank.get(left.id) ?? -1) -
-        (placementRank.get(right.id) ?? -1),
-    );
+  // Placements outside every Folder can share a gap with new members of several
+  // Folders. New members of the preceding Rule's own Folder come first, and a
+  // Folder that continues below the gap comes last. A Folder whose members are
+  // all new keeps its place in the draft relative to the outside placements.
+  const following = (id: string | null) => {
+    const own = id === null ? undefined : layout?.head.membership[id];
+    let outside = -1;
+    return (groups.get(id) ?? [])
+      .map((rule) => {
+        const folder = landing.get(rule.id);
+        if (!folder) return { rule, rank: outside };
+        if (folder === own) return { rule, rank: -2 };
+        const rank = folderRank.get(folder) ?? 0;
+        if (lastMember.has(folder))
+          return { rule, rank: folderRank.size + rank };
+        outside = rank + 0.5;
+        return { rule, rank };
+      })
+      .toSorted((left, right) => left.rank - right.rank)
+      .map(({ rule }) => rule);
+  };
   const rules = following(null);
   for (const row of head) {
     const value = retained.get(row.id);
@@ -158,6 +176,7 @@ export function rebaseRules(
   for (const folder of layout?.localMoves ?? []) {
     // A concurrent placement can introduce a new member of the Folder.
     // Carry it with the moved block and retain its order among remote peers.
+    // A member that the draft took out of the Folder stays where it is.
     const owner = [...placements.values()].find(
       (op) => op.placement_folder_id === folder,
     );
@@ -166,7 +185,9 @@ export function rebaseRules(
       (rule) =>
         layout.head.membership[rule.id] === folder &&
         retained.has(rule.id) &&
-        !placed.has(rule.id),
+        !placed.has(rule.id) &&
+        (layout.base?.membership[rule.id] !== folder ||
+          layout.ours.membership[rule.id] === folder),
     );
     if (!extra.length) continue;
     const ids = new Set(extra.map((rule) => rule.id));

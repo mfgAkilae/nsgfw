@@ -1,6 +1,14 @@
-import { revertFolderLayout } from "./history-folders.js";
+import {
+  changesHiddenFolder,
+  requireWholeFolders,
+  revertFolderLayout,
+} from "./history-folders.js";
 import { isDeepStrictEqual } from "node:util";
-import { versionFolders, type FolderLayout } from "./folder-layout.js";
+import {
+  materializeFolders,
+  versionFolders,
+  type FolderLayout,
+} from "./folder-layout.js";
 import { asgPairRefusal } from "./external-asg.js";
 import { revertPublisher } from "./prepared-revert.js";
 import { rebaseOpenSets } from "./rebase.js";
@@ -9,7 +17,7 @@ import type { AuditEvent } from "./audit-log.js";
 import { excludedToolSubnets } from "./zone-onboarding.js";
 import { effectiveKeys } from "./effective-operations.js";
 import { sql, type Kysely } from "kysely";
-import { pastExpiry, replayRules } from "./rule-operations.js";
+import { pastExpiry, replayRules, type Operation } from "./rule-operations.js";
 import type { Database } from "./index.js";
 import {
   appendRuleOperations,
@@ -21,7 +29,11 @@ import {
   HistoryConflict,
   valueChanges,
 } from "./history-operations.js";
-import { defaultInternalAddressSpace, type Zone } from "@nsgfw/model";
+import {
+  defaultInternalAddressSpace,
+  type Rule,
+  type Zone,
+} from "@nsgfw/model";
 import { zoneScopes } from "./audit-log.js";
 import type { AccessActor } from "./access.js";
 import { withCoverage } from "./coverage-access.js";
@@ -76,6 +88,7 @@ async function historyPlan(
   head: number,
   inverse: CommitSource | undefined,
   folderDecisions?: NonNullable<HistorySelection["folders"]>,
+  readable?: ReadonlySet<string>,
 ) {
   const retained = inverse && (await retainedEdits(trx, inverse));
   const keys = retained?.keys;
@@ -83,6 +96,12 @@ async function historyPlan(
   const latest = await baseline(trx, head, keys);
   const after =
     inverse && (version === head ? latest : await baseline(trx, version, keys));
+  const restored = inverse
+    ? undefined
+    : {
+        layout: await versionFolders(trx, head),
+        target: await versionFolders(trx, version),
+      };
   const rules = historyRules(
     latest.rules,
     target.rules,
@@ -93,6 +112,9 @@ async function historyPlan(
           placements: retained.placements,
         }
       : undefined,
+    (rule) => !readable || readable.has(rule.id),
+    ({ id }) =>
+      restored?.layout.membership[id] === restored?.target.membership[id],
   );
   // A later Commit may have moved a Rule without changing its value.
   // Removing a later-moved Rule would also erase its independent placement.
@@ -208,11 +230,23 @@ async function historyPlan(
   }
   const folderRevert =
     inverse && folderDecisions
-      ? await revertFolders(trx, inverse, head, version, rules, folderDecisions)
+      ? await revertFolders(
+          trx,
+          inverse,
+          head,
+          version,
+          latest.rules,
+          rules,
+          folderDecisions,
+        )
       : undefined;
-  const folderRestore = inverse
-    ? folderRevert?.edits
-    : await restoreFolders(trx, head, version);
+  const folderRestore = restored
+    ? placeInFolders(
+        { rules: latest.rules, layout: restored.layout },
+        rules,
+        restored.target,
+      )
+    : folderRevert?.edits;
   return {
     folderRestore,
     folderChoices: folderRevert?.choices ?? [],
@@ -227,19 +261,56 @@ async function historyPlan(
   };
 }
 
-async function restoreFolders(
-  db: Kysely<Database>,
-  head: number,
-  version: number,
+/** Record the Folder of each created or moved Rule, as an edit in the console
+ * does: the Folder of a Rule at the edge of a run does not follow from its
+ * neighbours. Only what these placements leave open becomes a Folder edit. */
+export function placeInFolders(
+  current: { rules: Rule[]; layout: FolderLayout },
+  operations: Operation[],
+  target: FolderLayout,
 ) {
-  const [current, target] = await Promise.all([
-    versionFolders(db, head),
-    versionFolders(db, version),
-  ]);
-  return folderHistoryEdits(current, target);
+  if (!current.layout.folders.length && !target.folders.length)
+    return undefined;
+  for (const op of operations)
+    if (op.verb === "create" || op.verb === "move")
+      op.placement_folder_id = target.membership[op.value.id] ?? "";
+  const placed = materializeFolders(
+    current,
+    replayRules(current.rules, operations),
+    operations.map((op, index) => ({ ...op, revision: index + 1 })),
+  );
+  const moved = new Set(
+    operations.filter((op) => op.verb === "move").map((op) => op.value.id),
+  );
+  return folderHistoryEdits(current.layout, placed, target, moved);
 }
 
-function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
+/** The Commit moved Rules but changed no Folder, so each Rule keeps the Folder
+ * it has today. A move that would split such a Folder is a conflict. */
+function keepFolders(
+  rules: Rule[],
+  operations: Operation[],
+  { membership }: FolderLayout,
+) {
+  const loose = new Set<string>();
+  for (const op of operations) {
+    if (op.verb !== "create" && op.verb !== "move") continue;
+    const folder = membership[op.value.id];
+    if (folder) op.placement_folder_id = folder;
+    else loose.add(op.value.id);
+  }
+  requireWholeFolders(
+    replayRules(rules, operations).filter((rule) => !loose.has(rule.id)),
+    new Map(Object.entries(membership)),
+  );
+}
+
+function folderHistoryEdits(
+  latest: FolderLayout,
+  current: FolderLayout,
+  target: FolderLayout,
+  movedRules: ReadonlySet<string>,
+) {
   const before = new Map(current.folders.map((folder) => [folder.id, folder]));
   const after = new Map(target.folders.map((folder) => [folder.id, folder]));
   const byFolder = (layout: FolderLayout) => {
@@ -260,8 +331,20 @@ function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
       const next = after.get(id);
       const oldMembers = beforeMembers.get(id) ?? [];
       const newMembers = afterMembers.get(id) ?? [];
+      // A Folder follows a member that stays in its place. Its new position
+      // then only counts the rows above it, and is no move of the Folder.
+      // A Folder whose kept members all move goes with them. Rebase needs that
+      // move, or it would put the Rules back where the Folder stands.
+      const follows = newMembers.some(
+        (rule) => current.membership[rule] === id && !movedRules.has(rule),
+      );
+      const moved =
+        !follows &&
+        (prior?.position !== next?.position ||
+          newMembers.some((rule) => latest.membership[rule] === id));
       if (
-        isDeepStrictEqual(prior, next) &&
+        prior?.name === next?.name &&
+        !moved &&
         isDeepStrictEqual(oldMembers, newMembers)
       )
         return [];
@@ -269,7 +352,7 @@ function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
         ? "create"
         : !next
           ? "delete"
-          : prior.position !== next.position
+          : moved
             ? "move"
             : "edit";
       return [
@@ -290,14 +373,20 @@ async function revertFolders(
   inverse: CommitSource,
   head: number,
   version: number,
-  operations: ReturnType<typeof historyRules>,
+  latest: Rule[],
+  operations: Operation[],
   decisions: NonNullable<HistorySelection["folders"]>,
 ) {
   const [parent, published] = await Promise.all([
     versionFolders(db, inverse.base_version),
     versionFolders(db, version),
   ]);
-  if (isDeepStrictEqual(parent, published)) return undefined;
+  if (isDeepStrictEqual(parent, published)) {
+    // Moves need the order, so `latest` then holds every Rule of the head.
+    if (operations.some((op) => op.verb === "move"))
+      keepFolders(latest, operations, await versionFolders(db, head));
+    return undefined;
+  }
   const [parentBase, headBase, current, movedRows] = await Promise.all([
     baseline(db, inverse.base_version),
     baseline(db, head),
@@ -336,10 +425,18 @@ async function revertFolders(
     moved,
     decisions,
   );
-  return { choices, edits: folderHistoryEdits(current, layout) };
+  return {
+    choices,
+    edits: placeInFolders(
+      { rules: headBase.rules, layout: current },
+      operations,
+      layout,
+    ),
+  };
 }
 
 type Plan = Awaited<ReturnType<typeof historyPlan>>;
+type VersionVisibility = Awaited<ReturnType<typeof versionVisibility>>;
 
 async function historyScopes(
   trx: Kysely<Database>,
@@ -422,6 +519,75 @@ async function historyScopes(
   return [...scopes, ...editScopes(candidate, after, inventory)];
 }
 
+/** A prepared draft makes its person the Author of every operation, and Authors
+ * read what they edit. Check what the plan replaces against the latest Version
+ * and what it brings back against the Version that held it. Optional Zone steps
+ * count only once chosen. */
+function touchesHidden(
+  plan: Plan,
+  { before, after }: Record<"before" | "after", VersionVisibility>,
+) {
+  const kinds = {
+    addresses: "address",
+    services: "service",
+    serviceGroups: "serviceGroup",
+  } as const;
+  return (
+    // Only Roles in the instance Scope read the Internal address space.
+    !!plan.internalSpace ||
+    plan.rules.some(
+      ({ verb, value }) =>
+        (verb !== "create" && !before.rules.has(value.id)) ||
+        ((verb === "create" || verb === "edit") && !after.rules.has(value.id)),
+    ) ||
+    plan.objects.some(({ kind, id, before: prior, value }) => {
+      const entry = { kind: kinds[kind], id };
+      return (
+        (prior && !before.allows({ ...entry, value: prior })) ||
+        (value && !after.allows({ ...entry, value }))
+      );
+    })
+  );
+}
+
+/** Whether the draft would hold a Folder change that this person could not make
+ * through the Folder actions, or would show them a hidden Folder. */
+async function touchesHiddenFolder(
+  trx: Kysely<Database>,
+  head: number,
+  source: number,
+  plan: Plan,
+  { before, after }: Record<"before" | "after", VersionVisibility>,
+  latest: () => Promise<Rule[]>,
+) {
+  if (
+    plan.folderChoices.some(
+      ({ former }) => !former.some((id) => after.rules.has(id)),
+    )
+  )
+    return true;
+  const placing = plan.rules.some((op) => op.verb !== "edit");
+  if (!plan.folderRestore && !placing) return false;
+  const current = await versionFolders(trx, head);
+  let next = plan.folderRestore?.layout;
+  if (!next) {
+    const rules = await latest();
+    next = materializeFolders(
+      { rules, layout: current },
+      replayRules(rules, plan.rules),
+      plan.rules.map((op, index) => ({ ...op, revision: index + 1 })),
+    );
+  }
+  return changesHiddenFolder(
+    { layout: current, visible: before.rules },
+    next,
+    { layout: await versionFolders(trx, source), visible: after.rules },
+    new Set(
+      plan.rules.filter((op) => op.verb === "create").map((op) => op.value.id),
+    ),
+  );
+}
+
 /** The refusal of a history draft whose Objects leave an External ASG object
  * and a Managed ASG on an ASG that Version `head` does not pair. */
 async function historyPairRefusal(
@@ -498,44 +664,67 @@ export async function historyDraft(
         (action === "restore" && version === head)
       )
         return { status: 409, body: { reason: "noChanges" } } as const;
+      const visibility = instance
+        ? undefined
+        : {
+            before: await versionVisibility(trx, access, tenant, author, head),
+            after: await versionVisibility(
+              trx,
+              access,
+              tenant,
+              author,
+              inverse?.base_version ?? version,
+            ),
+          };
       const plan = await historyPlan(
         trx,
         version,
         head,
         inverse,
         selection?.folders ?? {},
+        visibility?.before.rules,
       );
-      const visibility =
-        instance || (selection && !plan.folderChoices.length)
-          ? undefined
-          : [
-              await versionVisibility(trx, access, tenant, author, head),
-              await versionVisibility(
-                trx,
-                access,
-                tenant,
-                author,
-                inverse?.base_version ?? version,
-              ),
-            ];
+      const { rules, objects, zoneChanges, zones, subnets, internalSpace } =
+        plan;
+      const created = new Set(
+        rules.filter((op) => op.verb === "create").map((op) => op.value.id),
+      );
       const canReadRule = (id: string) =>
-        !visibility || visibility.some((v) => v.rules.has(id));
-      const readableFolderChoices = plan.folderChoices.filter(({ former }) =>
-        former.some(canReadRule),
+        !visibility || visibility.before.rules.has(id) || created.has(id);
+      const readableZones = new Set(
+        zoneChanges.flatMap(({ id, before, value }) =>
+          [before, value].every((z) => !z || access.canReadZone(z)) ? [id] : [],
+        ),
       );
       if (
+        visibility &&
+        (touchesHidden(plan, visibility) ||
+          (await touchesHiddenFolder(
+            trx,
+            head,
+            inverse?.base_version ?? version,
+            plan,
+            visibility,
+            async () =>
+              (inverse ? await baseline(trx, head) : plan.latest).rules,
+          )) ||
+          zoneChanges.some(
+            (c) =>
+              !readableZones.has(c.id) &&
+              ((c.before && c.value) || selection?.zoneIds.includes(c.id)),
+          ))
+      )
+        return { status: 403, body: { reason: "hiddenContent" } } as const;
+      if (
         selection &&
-        (readableFolderChoices.length !== plan.folderChoices.length ||
-          plan.folderChoices.some(
-            (choice) => !Object.hasOwn(selection.folders ?? {}, choice.id),
-          ) ||
+        (plan.folderChoices.some(
+          (choice) => !Object.hasOwn(selection.folders ?? {}, choice.id),
+        ) ||
           Object.keys(selection.folders ?? {}).some(
             (id) => !plan.folderChoices.some((choice) => choice.id === id),
           ))
       )
         return { status: 409, body: { reason: "historyConflict" } } as const;
-      const { rules, objects, zoneChanges, zones, subnets, internalSpace } =
-        plan;
       const expired = rules.find(
         (op) =>
           (op.verb === "create" || op.verb === "edit") && pastExpiry(op.value),
@@ -572,12 +761,12 @@ export async function historyDraft(
           },
         } as const;
       if (!selection) {
-        const readableZones = new Set(
-          zoneChanges.flatMap((c) => {
-            const z = c.value ?? c.before;
-            return z && access.canReadZone(z) ? [z.id] : [];
-          }),
-        );
+        const edits =
+          rules.length +
+          objects.length +
+          zoneChanges.filter((c) => c.before && c.value).length +
+          Number(!!internalSpace) +
+          (plan.folderRestore?.edits.length ?? 0);
         return {
           status: 200,
           body: {
@@ -595,38 +784,14 @@ export async function historyDraft(
                     },
               ),
             ...(plan.folderChoices.length && {
-              folders: readableFolderChoices.map(({ id, name, members }) => ({
+              folders: plan.folderChoices.map(({ id, name, members }) => ({
                 id,
                 name,
                 count: members.filter(canReadRule).length,
               })),
             }),
-            hasEdits: !!(
-              rules.length ||
-              objects.length ||
-              zoneChanges.some((c) => c.before && c.value) ||
-              internalSpace ||
-              plan.folderRestore
-            ),
-            edits:
-              rules.filter(
-                (op) =>
-                  !visibility ||
-                  visibility.some((v) => v.rules.has(op.value.id)),
-              ).length +
-              objects.length +
-              zoneChanges.filter(
-                (c) => c.before && c.value && readableZones.has(c.id),
-              ).length +
-              Number(!!internalSpace && instance) +
-              (plan.folderRestore?.edits.filter(
-                (edit) =>
-                  !visibility ||
-                  !edit.members.length ||
-                  edit.members.some((id) =>
-                    visibility.some((v) => v.rules.has(id)),
-                  ),
-              ).length ?? 0),
+            hasEdits: edits > 0,
+            edits,
           },
         } as const;
       }

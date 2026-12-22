@@ -295,8 +295,30 @@ async function resolveRule(
       peer = rules.find((r) => r.id === conflict.peer);
     if (!rule || !peer) return request.choice === "confirm" ? 200 : 422;
     if (request.choice !== "above" && request.choice !== "below") return 422;
-    rules = positionChoice(rules, rule, peer, request.choice === "above");
-    placements.set(id, authored("move", rule));
+    const { membership } = materializeFolders(
+      { rules: head.rules, layout: await versionFolders(db, set.base_version) },
+      rules,
+      ops,
+      (await folderOperations(db, set.id)).at(-1),
+    );
+    const order = positionChoice(rules, rule, peer, request.choice === "above");
+    const index = order.indexOf(rule);
+    const folderOf = (other: Rule | undefined) => other && membership[other.id];
+    const [left, right] = [order[index - 1], order[index + 1]].map(folderOf);
+    const own = membership[id];
+    // The Rule keeps its Folder while it still borders on it. Between two
+    // members of another Folder it joins that one, as in an ordinary move.
+    const folder =
+      order === rules || (own && (left === own || right === own))
+        ? own
+        : left === right
+          ? left
+          : undefined;
+    rules = order;
+    placements.set(id, {
+      ...authored("move", rule),
+      placement_folder_id: folder ?? "",
+    });
   } else {
     const committed = head.rules.find((r) => r.id === id) ?? null;
     let chosen = rules.find((r) => r.id === id) ?? null;
@@ -481,7 +503,7 @@ export function resolveConflict(
     await lockSelection(trx, owner);
     const set = await currentSet(trx, owner, hasRole(access.grants, "editor"));
     if (!set) return 404;
-    if (!(await isChangeSetAuthor(trx, set.id, owner.id))) return 403;
+    if (!(await isChangeSetAuthor(trx, set.id, owner.id, true))) return 403;
     if (
       set.revision !== request.revision ||
       JSON.stringify([set.token, set.base_version]) !== request.token

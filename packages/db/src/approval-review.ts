@@ -21,6 +21,7 @@ import type { Database } from "./index.js";
 import {
   committedZonePath,
   type AccessActor,
+  type ScheduledActor,
   lockAccess,
   scopeNodes,
   zonePath,
@@ -36,6 +37,7 @@ import {
   effectiveApprovalLevel,
 } from "./scoped-approval.js";
 import { auditTransaction, zoneScopes, type AuditEvent } from "./audit-log.js";
+import { failSchedule } from "./commit-schedules.js";
 import { loadPreviewSource, materializePreview } from "./draft-previews.js";
 import { validInventoryProposal } from "./inventory-flags.js";
 import {
@@ -1204,6 +1206,7 @@ export async function invalidateRebasedApprovals(
   tenant: string,
   setId: string,
   revision: number,
+  record: (event: AuditEvent) => void,
 ) {
   const active =
     await sql`select from change_set_approval where set_id=${setId} and invalidated_at is null union all select from scheduled_commit where set_id=${setId} limit 1`.execute(
@@ -1259,12 +1262,30 @@ export async function invalidateRebasedApprovals(
      (artifact->'handoverConfirmationId') is distinct from (${JSON.stringify(evidence)}::jsonb -> scope -> 'handoverConfirmationId'))`.execute(
     db,
   );
-  if (
-    (await sql`select from scheduled_commit where set_id=${setId}`.execute(db))
-      .rows.length &&
-    (!ready ||
-      (await missingApprovals(db, tenant, setId, revision, requirements))
-        .length)
-  )
-    await sql`delete from scheduled_commit where set_id=${setId}`.execute(db);
+  const schedule = (
+    await sql<ScheduledActor & { owner: string }>`
+      select q.id as "scheduleId",q.actor_id as id,q.actor_name as name,q.actor_kind as kind,s.owner_id as owner
+      from scheduled_commit q join change_set s on s.id=q.set_id where q.set_id=${setId}`.execute(
+      db,
+    )
+  ).rows[0];
+  if (!schedule) return;
+  const { owner, ...actor } = schedule;
+  const missing = await missingApprovals(
+    db,
+    tenant,
+    setId,
+    revision,
+    requirements,
+  );
+  if (ready && !missing.length) return;
+  await failSchedule(
+    db,
+    tenant,
+    actor,
+    setId,
+    owner,
+    missing.length ? "approvalRequired" : "previewRequired",
+    record,
+  );
 }

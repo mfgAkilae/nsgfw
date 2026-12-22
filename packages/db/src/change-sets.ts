@@ -56,19 +56,23 @@ export function contributions(
     union all select author_id,1 from zone_operation where set_id=${setId}
     union all select author_id,1 from internal_space_operation where set_id=${setId}
     union all select distinct resolver_id,0 from rebase_conflict where set_id=${setId} and resolver_id is not null
+      and (${includeLayout} or kind<>'folder' or peer<>'' or coalesce(ours->>'moved','false')='true')
     union all select distinct operation->>'author_id',0 from superseded_operation where set_id=${setId} and operation ? 'author_id'
+      and (${includeLayout} or (kind<>'folder' and coalesce(operation->>'folder_layout','false')<>'true'))
     union all select "actorId",0 from audit_entry where "setId"=${setId} and action in ('claimExpiredDeny','claimInventoryAdopt','takeOverToolChangeSet') and result='success'`;
 }
 
 // A layout-only contribution does not make an approver the author of the
-// reviewed rule changes or grant the review's expanded Scope projection.
+// reviewed rule changes or grant the review's expanded Scope projection. It is
+// enough to resolve a conflict.
 export async function isChangeSetAuthor(
   db: Db,
   setId: string,
   actorId: string,
+  includeLayout = false,
 ) {
   const result =
-    await sql`select from (${contributions(sql`${setId}::uuid`, false)}) e where lower(author_id)=lower(${actorId}) limit 1`.execute(
+    await sql`select from (${contributions(sql`${setId}::uuid`, includeLayout)}) e where lower(author_id)=lower(${actorId}) limit 1`.execute(
       db,
     );
   return result.rows.length > 0;

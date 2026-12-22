@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { assert, expect, it } from "vitest";
 import { sql } from "kysely";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
+import { isChangeSetAuthor } from "../../../packages/db/src/change-sets.js";
 import {
   addSecondZone,
   app,
@@ -679,6 +680,186 @@ it("reverts both the name and header position changed by a Restore", async () =>
   );
 }, 35_000);
 
+it("keeps a Folder that a Restore moved back in its place during Rebase", async () => {
+  const owner = await session(randomUUID());
+  const other = await session(randomUUID());
+  const publish = async (cookies: Cookies) => {
+    await readyPreview(cookies);
+    const result = await post(
+      app,
+      cookies,
+      commitRequest(await workspace(cookies)),
+    );
+    expect(result.statusCode, result.body).toBe(201);
+  };
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  for (const id of ["A", "B", "C", "D", "E"])
+    await edit(owner, id, id, "create", { enabled: false }, false);
+  const { folders } = await action(owner, {
+    action: "create",
+    name: "Moved",
+    before: { kind: "rule", id: "A" },
+  });
+  const id = folders?.[0]?.id;
+  await action(owner, {
+    action: "place",
+    ids: ["A", "B"],
+    folderId: id,
+  });
+  await publish(owner);
+  const first = await workspace(owner);
+  await action(owner, { action: "move", id });
+  await publish(owner);
+
+  const restore = await request(owner, "/api/versions/1/restore", {
+    head: 2,
+    zoneIds: [],
+  });
+  expect(restore.statusCode, restore.body).toBe(201);
+  await edit(other, "E", "Unrelated", "edit", { enabled: false }, false);
+  await publish(other);
+  const rebased = await workspace(owner);
+  expect(rebased.rules.map((rule) => rule.id)).toEqual(
+    first.rules.map((rule) => rule.id),
+  );
+  expect(rebased.folders).toEqual(first.folders);
+  expect(rebased.ruleFolders).toEqual(first.ruleFolders);
+}, 35_000);
+
+it.each([
+  { change: "placed in", order: ["E", "B", "X"], members: ["B"] },
+  {
+    change: "taken out of",
+    order: ["A", "E", "B", "X"],
+    members: ["A", "E", "B"],
+  },
+])(
+  "keeps a restored Rule that was $change a Folder in its place during Rebase",
+  async ({ change, order, members }) => {
+    const owner = await session(randomUUID());
+    const other = await session(randomUUID());
+    const publish = async (cookies: Cookies) => {
+      await readyPreview(cookies);
+      const result = await post(
+        app,
+        cookies,
+        commitRequest(await workspace(cookies)),
+      );
+      expect(result.statusCode, result.body).toBe(201);
+    };
+    expect(
+      (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+        .statusCode,
+    ).toBe(204);
+    for (const id of order)
+      await edit(
+        owner,
+        id,
+        id,
+        "create",
+        { action: id === "E" ? "deny" : "allow" },
+        false,
+      );
+    const { folders } = await action(owner, {
+      action: "create",
+      name: "Folder",
+      before: { kind: "rule", id: members[0] },
+    });
+    const id = folders?.[0]?.id;
+    assert(id);
+    await action(owner, { action: "place", ids: members, folderId: id });
+    await publish(owner);
+    const first = await workspace(owner);
+    expect(first.rules.map((rule) => rule.id)).toEqual(order);
+    const changed = await action(owner, {
+      action: "place",
+      ids: ["E"],
+      ...(change === "placed in"
+        ? { folderId: id }
+        : { folderId: null, before: { kind: "rule", id: "X" } }),
+    });
+    expect(changed.rules.map((rule) => rule.id)).toEqual(
+      order.filter((rule) => rule !== "E").toSpliced(-1, 0, "E"),
+    );
+    await publish(owner);
+
+    const restore = await request(owner, "/api/versions/1/restore", {
+      head: 2,
+      zoneIds: [],
+    });
+    expect(restore.statusCode, restore.body).toBe(201);
+    await edit(
+      other,
+      "X",
+      "Unrelated",
+      "edit",
+      { action: "allow", comment: "Unrelated" },
+      false,
+    );
+    await publish(other);
+    const expectRestored = async () => {
+      const state = await workspace(owner);
+      expect(state.rules.map((rule) => rule.id)).toEqual(order);
+      expect(state.folders).toEqual(first.folders);
+      expect(state.ruleFolders).toEqual(first.ruleFolders);
+    };
+    await expectRestored();
+    expect(
+      (await request(owner, "/api/change-sets/current/conflicts")).json(),
+    ).toMatchObject({ conflicts: [] });
+    await publish(owner);
+    await expectRestored();
+  },
+  35_000,
+);
+
+it("keeps a Rule outside the Folder it left when Rebase moves that Folder", async () => {
+  const owner = await session(randomUUID());
+  const other = await session(randomUUID());
+  const publish = async (cookies: Cookies) => {
+    await readyPreview(cookies);
+    const result = await post(
+      app,
+      cookies,
+      commitRequest(await workspace(cookies)),
+    );
+    expect(result.statusCode, result.body).toBe(201);
+  };
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  for (const id of ["X", "A", "E"])
+    await edit(owner, id, id, "create", { enabled: false }, false);
+  const { folders } = await action(owner, {
+    action: "create",
+    name: "Moved",
+    before: { kind: "rule", id: "A" },
+  });
+  const id = folders?.[0]?.id;
+  assert(id);
+  await action(owner, { action: "place", ids: ["A", "E"], folderId: id });
+  await publish(owner);
+
+  await action(owner, { action: "place", ids: ["E"], folderId: null });
+  const draft = await action(owner, {
+    action: "move",
+    id,
+    before: { kind: "rule", id: "X" },
+  });
+  expect(draft.rules.map((rule) => rule.id)).toEqual(["A", "X", "E"]);
+  expect(draft.ruleFolders).toEqual({ A: id });
+  await edit(other, "X", "Unrelated", "edit", { enabled: false }, false);
+  await publish(other);
+  const rebased = await workspace(owner);
+  expect(rebased.rules.map((rule) => rule.id)).toEqual(["A", "X", "E"]);
+  expect(rebased.folders).toEqual(draft.folders);
+  expect(rebased.ruleFolders).toEqual(draft.ruleFolders);
+}, 35_000);
+
 it("reverts a Folder rename and keeps the Folder from a newer Version", async () => {
   const owner = await session(randomUUID());
   const first = await action(owner, { action: "create", name: "Original" });
@@ -782,6 +963,133 @@ it("asks how to restore a removed Folder when newer Rules split its former run",
   expect(draft.ruleFolders).toEqual({ A: folder.id });
   await publish(draft);
 }, 40_000);
+
+/** A committed Folder F with A and B, X behind it, then A moved behind B. */
+async function reorderedFolder(owner: Cookies) {
+  expect(
+    (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+      .statusCode,
+  ).toBe(204);
+  const publish = async () => {
+    await readyPreview(owner);
+    const response = await post(
+      app,
+      owner,
+      commitRequest(await workspace(owner)),
+    );
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  const history = async (path: string, head: number) => {
+    const response = await request(owner, "/api/versions/" + path, {
+      head,
+      zoneIds: [],
+    });
+    expect(response.statusCode, response.body).toBe(201);
+  };
+  for (const id of ["A", "B", "X"])
+    await edit(owner, id, id, "create", { enabled: false }, false);
+  const created = await action(owner, {
+    action: "create",
+    name: "F",
+    before: { kind: "rule", id: "A" },
+  });
+  const folder = created.folders?.[0];
+  assert(folder);
+  await action(owner, {
+    action: "place",
+    ids: ["A", "B"],
+    folderId: folder.id,
+  });
+  await publish();
+  const original = await layout(owner);
+  const moved = await request(owner, "/api/rules/actions", {
+    token: (await workspace(owner)).token,
+    verb: "move",
+    side: "after",
+    ids: ["A"],
+    target: "B",
+  });
+  expect(moved.statusCode, moved.body).toBe(200);
+  await publish();
+  return { folder, original, publish, history };
+}
+async function layout(cookies: Cookies) {
+  const { rules, folders, ruleFolders } = await workspace(cookies);
+  return { rules: rules.map(({ id }) => id), folders, ruleFolders };
+}
+
+it.each(["1/restore", "2/revert"])(
+  "keeps a reordered edge Rule in its Folder on %s",
+  async (path) => {
+    const owner = await session(randomUUID());
+    const { folder, original, publish, history } = await reorderedFolder(owner);
+    expect(original).toEqual({
+      rules: ["A", "B", "X"],
+      folders: [folder],
+      ruleFolders: { A: folder.id, B: folder.id },
+    });
+    await history(path, 2);
+    expect(await layout(owner)).toEqual(original);
+    // The placement says it all: no Folder edit joins the draft.
+    const { rows } =
+      await sql`select from folder_operation f join current_change_set c using(set_id)`.execute(
+        db,
+      );
+    expect(rows).toEqual([]);
+    await publish();
+    expect(await layout(owner)).toEqual(original);
+  },
+  60_000,
+);
+
+it("keeps a reverted Rule in the Folder that a later Commit gave it", async () => {
+  const owner = await session(randomUUID());
+  const { folder, publish, history } = await reorderedFolder(owner);
+  const { folders } = await action(owner, {
+    action: "create",
+    name: "Later",
+    before: { kind: "rule", id: "X" },
+  });
+  const later = folders?.find(({ name }) => name === "Later");
+  assert(later);
+  await action(owner, { action: "place", ids: ["A"], folderId: later.id });
+  await publish();
+  await history("2/revert", 3);
+  expect(await layout(owner)).toMatchObject({
+    rules: ["A", "B", "X"],
+    folders: [{ id: later.id }, { id: folder.id }],
+    ruleFolders: { A: later.id, B: folder.id },
+  });
+}, 60_000);
+
+it("reports a conflict instead of splitting a Folder that a later Commit filled", async () => {
+  const owner = await session(randomUUID());
+  const { publish } = await reorderedFolder(owner);
+  const { folders } = await action(owner, {
+    action: "create",
+    name: "Later",
+    before: { kind: "rule", id: "X" },
+  });
+  const later = folders?.find(({ name }) => name === "Later");
+  await action(owner, {
+    action: "place",
+    ids: ["A", "X"],
+    folderId: later?.id,
+  });
+  await publish();
+  const path = "/api/versions/2/revert";
+  const refused = {
+    status: 409,
+    body: { reason: "historyConflict", id: later?.id },
+  };
+  for (const payload of [undefined, { head: 3, zoneIds: [] }]) {
+    const response = await request(owner, path, payload);
+    expect({
+      status: response.statusCode,
+      body: response.json<unknown>(),
+    }).toEqual(refused);
+  }
+}, 60_000);
 
 it("resolves concurrent Folder renames with the current Draft token", async () => {
   const owner = await session(randomUUID());
@@ -1084,4 +1392,157 @@ it.each([
     expect(persisted.ruleFolders).toEqual({ A: folder.id, B: folder.id });
   },
   30_000,
+);
+
+it.each(["a clean Rebase", "a resolved Folder conflict"] as const)(
+  "keeps the Approval of a co-editor with only Folder edits after %s",
+  async (scenario) => {
+    const owner = await session(randomUUID());
+    const author = await session(randomUUID());
+    const coEditorId = randomUUID(),
+      coEditor = await session(coEditorId, false);
+    await grant(owner, coEditorId, "environment:" + envId, "approver");
+    await sql`update instance_commit_policy set sharing_enabled=true`.execute(
+      db,
+    );
+    const publish = async (cookies: Cookies, state: RuleWorkspace) => {
+      await readyPreview(cookies);
+      return post(app, cookies, commitRequest(state));
+    };
+    const created = await action(owner, { action: "create", name: "Shared" });
+    const folder = created.folders?.[0];
+    assert(folder);
+    expect((await publish(owner, created)).statusCode).toBe(201);
+
+    await edit(author, "reviewed", "Reviewed", "create", {}, false);
+    const set = commitRequest(await workspace(author)).setId;
+    const path = "/api/change-sets/" + set;
+    const manage = async (cookies: Cookies, suffix: string, body = {}) => {
+      const { token } = (await request(cookies, "/api/change-sets")).json<{
+        token: string;
+      }>();
+      const result = await request(
+        cookies,
+        path + suffix,
+        { token, ...body },
+        "PUT",
+      );
+      expect(result.statusCode, result.body).toBe(204);
+    };
+    await manage(author, "/details", { description: "Reviewed", ticket: "" });
+    await manage(author, "/co-editors/" + coEditorId);
+    await manage(coEditor, "/current");
+    await action(coEditor, { action: "rename", id: folder.id, name: "Tidy" });
+    await readyPreview(author);
+    const { revision } = commitRequest(await workspace(author));
+    const submitted = await request(author, path + "/decision", {
+      revision,
+      decision: "submit",
+    });
+    expect(submitted.statusCode, submitted.body).toBe(204);
+    const approved = await request(coEditor, path + "/decision", {
+      revision,
+      decision: "approve",
+      approvalKey: await approvalKey(coEditor, path, revision),
+    });
+    expect(approved.statusCode, approved.body).toBe(204);
+
+    const other = await publish(
+      owner,
+      await action(
+        owner,
+        scenario === "a clean Rebase"
+          ? { action: "create", name: "Unrelated" }
+          : { action: "rename", id: folder.id, name: "Published" },
+      ),
+    );
+    expect(other.statusCode, other.body).toBe(201);
+    const conflicts = "/api/change-sets/current/conflicts";
+    const report = (await request(coEditor, conflicts)).json<{
+      token: string;
+      revision: number;
+      conflicts: { id: string }[];
+    }>();
+    expect(report.conflicts).toHaveLength(
+      scenario === "a clean Rebase" ? 0 : 1,
+    );
+    for (const { id } of report.conflicts) {
+      const resolved = await request(coEditor, conflicts + "/" + id, {
+        choice: "ours",
+        revision: report.revision,
+        token: report.token,
+      });
+      expect(resolved.statusCode, resolved.body).toBe(204);
+    }
+    // Authorship would also widen the co-editor's Preview beyond their Scopes.
+    expect(await isChangeSetAuthor(db, set, coEditorId)).toBe(false);
+    const committed = await publish(author, await workspace(author));
+    expect(committed.statusCode, committed.body).toBe(201);
+  },
+  40_000,
+);
+
+it.each(["remove", "create"])(
+  "keeps a new Rule at the top of its Folder on Rebase when the draft %ss a Folder above",
+  async (change) => {
+    const owner = await session(randomUUID());
+    const other = await session(randomUUID());
+    const publish = async (cookies: Cookies) => {
+      await readyPreview(cookies);
+      const result = await post(
+        app,
+        cookies,
+        commitRequest(await workspace(cookies)),
+      );
+      expect(result.statusCode, result.body).toBe(201);
+    };
+    expect(
+      (await request(owner, "/api/instance/approval", { level: "none" }, "PUT"))
+        .statusCode,
+    ).toBe(204);
+    for (const id of ["A", "B", "C", "X"])
+      await edit(owner, id, id, "create", { enabled: false }, false);
+    const folderBefore = async (name: string, id: string) => {
+      const { folders } = await action(owner, {
+        action: "create",
+        name,
+        before: { kind: "rule", id },
+      });
+      const folder = folders?.find((row) => row.name === name);
+      assert(folder);
+      return folder.id;
+    };
+    const kept = await folderBefore("Kept", "C");
+    await action(owner, { action: "place", ids: ["C"], folderId: kept });
+    const above =
+      change === "remove" ? await folderBefore("Above", "A") : undefined;
+    await publish(owner);
+
+    if (above) await action(owner, { action: "remove", id: above });
+    else await folderBefore("Above", "A");
+    await edit(owner, "N", "N", "create", { enabled: false }, false);
+    await action(owner, {
+      action: "place",
+      ids: ["N"],
+      folderId: kept,
+      before: { kind: "rule", id: "C" },
+    });
+    const draft = await workspace(owner);
+    expect(draft.rules.map((rule) => rule.id)).toEqual([
+      "A",
+      "B",
+      "N",
+      "C",
+      "X",
+    ]);
+    await edit(other, "X", "Unrelated", "edit", { enabled: false }, false);
+    await publish(other);
+    const rebased = await workspace(owner);
+    expect(rebased.rules.map((rule) => rule.id)).toEqual(
+      draft.rules.map((rule) => rule.id),
+    );
+    expect(rebased.folders).toEqual(draft.folders);
+    expect(rebased.ruleFolders).toEqual(draft.ruleFolders);
+  },
+  35_000,
 );
