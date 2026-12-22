@@ -25,7 +25,7 @@ import {
   type TerraformBootstrapState,
   type TerraformBootstrapReceipt,
 } from "@nsgfw/db";
-import { terraformStep } from "./terraform-stages.js";
+import { confirmLateStages, terraformStep } from "./terraform-stages.js";
 import { withdrawAutoMerge, withdrawalsDue } from "./terraform-recovery.js";
 import {
   TerraformMembershipChanged,
@@ -201,7 +201,7 @@ export function terraformGithubJobs(
               !git.providers.includes(repositoryProvider(settings)))
           )
             return;
-          const runStep = async (deadlineOnly = false) => {
+          const guarded = async <T>(run: (trx: Db) => Promise<T>) => {
             try {
               return await withRecoveryWrite(
                 conn,
@@ -209,15 +209,7 @@ export function terraformGithubJobs(
                 async (_resource, trx) => {
                   await publicationLock.execute(trx);
                   await guard(trx);
-                  return terraformStep(
-                    trx,
-                    tenant,
-                    id,
-                    settings,
-                    git,
-                    arm,
-                    deadlineOnly,
-                  );
+                  return run(trx);
                 },
                 id,
               );
@@ -225,6 +217,10 @@ export function terraformGithubJobs(
               if (!(error instanceof RecoveryWriteHeld)) throw error;
             }
           };
+          const runStep = (deadlineOnly = false) =>
+            guarded((trx) =>
+              terraformStep(trx, tenant, id, settings, git, arm, deadlineOnly),
+            );
           const current = await conn
             .selectFrom("environment")
             .select(["terraform_bootstrap_state", "terraform_bootstrap_pr"])
@@ -271,7 +267,12 @@ export function terraformGithubJobs(
               !active?.active &&
               (await recoveryStatus(conn)).mode === "normal" &&
               (await terraformPlanNeeded(conn, id))
-            )
+            ) {
+              // The plan and the step's files both start from the Deployed
+              // state, so a late apply has to be in it first.
+              await guarded((trx) =>
+                confirmLateStages(trx, tenant, id, settings, arm),
+              );
               await prepareDeployment(
                 conn,
                 tenant,
@@ -279,6 +280,7 @@ export function terraformGithubJobs(
                 guard,
                 new Date(0).toISOString(),
               );
+            }
             await runStep();
             return;
           }

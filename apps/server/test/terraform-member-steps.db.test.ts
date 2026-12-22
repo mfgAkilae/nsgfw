@@ -360,8 +360,8 @@ function apply(
   prior: Contract | undefined,
 ) {
   for (const [id, nsg] of Object.entries(contract.nsgs)) {
-    const live = azure.get(id);
-    if (!live) throw Error("Missing NSG " + id);
+    const live = azure.get(id) ?? { id, properties: {} };
+    azure.set(id, live);
     live.location = nsg.location;
     live.tags = { ...live.tags, ...nsg.tags };
     live.properties = {
@@ -374,6 +374,12 @@ function apply(
     (azure.get(id) ?? { properties: {} }).properties.networkSecurityGroup = {
       id: association.nsgKey,
     };
+  // Terraform destroys what its state holds and the contract leaves out.
+  for (const id of Object.keys(prior?.subnetAssociations ?? {}))
+    if (!(id in contract.subnetAssociations))
+      delete azure.get(id)?.properties.networkSecurityGroup;
+  for (const id of Object.keys(prior?.nsgs ?? {}))
+    if (!(id in contract.nsgs)) azure.delete(id);
   for (const [id, asg] of Object.entries(contract.asgs))
     azure.set(id, {
       id,
@@ -2508,4 +2514,171 @@ it("lets a confirmed root drop a membership that a timed-out step put into the T
   await run.settle(3);
   expect(run.pulls.size).toBe(5);
   expect(asgsOf(azure, "vm-web2")).toEqual([[asgId("batch")]]);
+}, 90000);
+
+const fresh: Zone = {
+  ...zone,
+  id: "fresh",
+  name: "Fresh",
+  subnetId: zone.vnetId + "/subnets/fresh",
+  managedNsgId: network + "networksecuritygroups/nsg-fresh",
+  prefixes: ["10.0.2.0/24"],
+};
+const onboarded = createTranslationSnapshot(
+  { ...base, zones: [zone, data, fresh] },
+  {
+    ...inventory,
+    subnets: [zone, data, fresh].map((z) => ({
+      id: z.subnetId,
+      vnetId: z.vnetId,
+      prefixes: z.prefixes,
+      region: "eastus",
+    })),
+  },
+);
+const withFresh = (inbound: NsgRule[]): TranslationSnapshot => ({
+  ...onboarded,
+  nsgs: [
+    ...policies(inbound),
+    ...onboarded.nsgs.filter((n) => n.zoneId === fresh.id),
+  ],
+});
+const freshIds = {
+  nsg: fresh.managedNsgId.toLowerCase(),
+  subnet: fresh.subnetId.toLowerCase(),
+};
+const httpsRule = rule("https", 103, "10.0.0.0/24", 443, false);
+
+/** Version 1 onboards the Zone fresh. Its pull request, which creates and
+ * associates the NSG, merges, but the pipeline does not apply it before the
+ * apply timeout. */
+async function timedOutOnboarding() {
+  const azure = await estate();
+  const seeded = versionWriteState(onboarded).subnets.find(
+    (s) => s.zoneId === fresh.id,
+  );
+  if (!seeded) throw Error("Missing subnet");
+  // The first Commit of a Zone seeds its subnet as observed, without an NSG.
+  await sql`insert into deployed_state(environment_id,kind,resource_id,value)
+    values(${envId},'subnet',${fresh.subnetId},${JSON.stringify({ ...seeded, nsgId: null })}::jsonb)`.execute(
+    db,
+  );
+  azure.set(freshIds.subnet, {
+    id: fresh.subnetId,
+    properties: {
+      addressPrefix: fresh.prefixes[0],
+      provisioningState: "Succeeded",
+    },
+  });
+  const run = pipeline(azure);
+  await publish(1, withFresh([]));
+  const created = await run.step(false);
+  expect(created.nsgs).toHaveProperty([freshIds.nsg]);
+  expect(created.subnetAssociations).toHaveProperty([freshIds.subnet]);
+  await run.terraform.deploy(tenantId, envId);
+  await sql`update terraform_stage set merged_at=merged_at-interval '3 hours'
+    where environment_id=${envId} and status='merged'`.execute(db);
+  await run.settle(1, "failed");
+  expect(await job()).toMatchObject({
+    error:
+      "Terraform pull request merged, but Azure did not show the contract before the apply timeout.",
+  });
+  return { azure, run, created };
+}
+async function retry(number: number) {
+  const owner = await session(randomUUID());
+  await allowCommit(owner);
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/deployments/" + envId + "/" + String(number) + "/retry",
+    headers: { origin },
+    cookies: owner,
+  });
+  expect(response.statusCode, response.body).toBe(202);
+}
+const freshNsg = (azure: Map<string, Resource>) =>
+  azure.get(freshIds.subnet)?.properties.networkSecurityGroup;
+async function deployedFresh() {
+  return (
+    await sql<{ id: string; state: { kind: string } }>`
+      select lower(resource_id) id,arm_state state from deployed_state
+      where environment_id=${envId} and lower(resource_id)=any(${Object.values(freshIds)}::text[])
+        and arm_state is not null order by kind`.execute(db)
+  ).rows;
+}
+
+it("ends the Deployment of a new Zone with a Retry once Azure shows the NSG that the pipeline created after the apply timeout", async () => {
+  const { azure, run, created } = await timedOutOnboarding();
+  run.apply(created);
+  await retry(1);
+  await run.settle(1);
+  // Azure shows the merged step already, so no second pull request opens.
+  expect(run.pulls.size).toBe(1);
+  expect(await job()).toMatchObject({ error: null });
+  expect(await deployedFresh()).toMatchObject([
+    { id: freshIds.nsg, state: { kind: "nsg" } },
+    { id: freshIds.subnet, state: { kind: "subnet", nsgId: freshIds.nsg } },
+  ]);
+  const { writes, terraformPullRequests } = await detail(1);
+  expect(new Set(writes.map((w) => w.status))).toEqual(new Set(["confirmed"]));
+  expect(terraformPullRequests).toMatchObject([{ status: "observed" }]);
+  expect(freshNsg(azure)).toEqual({ id: freshIds.nsg });
+}, 90000);
+
+it("keeps an NSG that the pipeline created after the apply timeout in the contract of the next Version, so that its apply does not destroy it", async () => {
+  const { azure, run, created } = await timedOutOnboarding();
+  run.apply(created);
+  // Version 2 changes only the NSG of another Zone.
+  await publish(2, withFresh([httpsRule]));
+  const [contract] = await run.deploy(2, 1);
+  expect(
+    (
+      await sql<{
+        id: string;
+      }>`select lower(resource_id) id from arm_resource_write where environment_id=${envId} and version=2`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ id: nsgData }]);
+  expect(contract?.nsgs[freshIds.nsg]).toEqual(created.nsgs[freshIds.nsg]);
+  expect(contract?.subnetAssociations).toHaveProperty([freshIds.subnet]);
+  expect(ruleNames(contract)).toContain("https");
+  expect(azure.has(freshIds.nsg)).toBe(true);
+  expect(freshNsg(azure)).toEqual({ id: freshIds.nsg });
+}, 90000);
+
+it("lets a Version that was planned before a late apply created the NSG of a new Zone continue with a Retry", async () => {
+  const { azure, run, created } = await timedOutOnboarding();
+  await publish(2, withFresh([httpsRule]));
+  // The worker plans Version 2 and stores its step. The apply of Version 1
+  // lands before the pull request opens.
+  await run.terraform.deploy(tenantId, envId);
+  run.apply(created);
+  await run.settle(2, "failed");
+  expect((await job())?.error).toContain("Drift: ");
+  expect(run.pulls.size).toBe(1);
+  await retry(2);
+  const [contract] = await run.deploy(2, 1);
+  expect(contract?.nsgs).toHaveProperty([freshIds.nsg]);
+  expect(freshNsg(azure)).toEqual({ id: freshIds.nsg });
+}, 90000);
+
+it("treats the NSG of a new Zone as Drift when it differs from what the step that timed out wrote", async () => {
+  const { azure, run, created } = await timedOutOnboarding();
+  run.apply(created);
+  const live = azure.get(freshIds.nsg);
+  if (!live) throw Error("Missing NSG");
+  const written = live.properties.securityRules as unknown[];
+  live.properties.securityRules = written.slice(1);
+  await retry(1);
+  await run.settle(1, "failed");
+  expect((await job())?.error).toContain("Drift: ");
+  expect(run.pulls.size).toBe(1);
+  // Without its NSG the association must not count as deployed either: the
+  // next contract would leave both out and destroy them.
+  expect(await deployedFresh()).toEqual([]);
+  live.properties.securityRules = written;
+  await retry(1);
+  await run.settle(1);
+  expect(await deployedFresh()).toHaveLength(2);
 }, 90000);

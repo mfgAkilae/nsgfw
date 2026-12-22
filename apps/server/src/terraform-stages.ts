@@ -37,6 +37,7 @@ import {
   memberBarrier,
   scaleSetNicRow,
   terraformAcceptedDrift,
+  terraformContractPath,
   terraformDriftCheckpoints,
   terraformDriftHash,
   terraformPlanClosesOnly,
@@ -284,6 +285,188 @@ export async function stageFiles(
   });
 }
 
+/** The NSGs and associations that a Data contract file writes. */
+function contractTargets(bytes: string) {
+  const contract = JSON.parse(bytes) as {
+    nsgs: Record<
+      string,
+      {
+        location: string;
+        flushConnection: boolean;
+        tags: Record<string, string>;
+        securityRules: Extract<ArmTarget, { kind: "nsg" }>["rules"];
+      }
+    >;
+    subnetAssociations: Record<string, { nsgKey: string }>;
+  };
+  const targets = new Map<string, ArmTarget>();
+  for (const [id, nsg] of Object.entries(contract.nsgs))
+    targets.set(id, {
+      kind: "nsg",
+      location: nsg.location,
+      flushConnection: nsg.flushConnection,
+      tags: nsg.tags,
+      rules: nsg.securityRules,
+    });
+  for (const [id, association] of Object.entries(contract.subnetAssociations))
+    targets.set(id, { kind: "subnet", nsgId: association.nsgKey });
+  return targets;
+}
+
+/** Whether Azure shows the target, completely read and provisioned. */
+function azureShows(
+  live: Awaited<ReturnType<ArmReader["get"]>>,
+  target: ArmTarget | null,
+) {
+  const props = live?.properties as
+    { provisioningState?: unknown; securityRules?: unknown } | undefined;
+  const state = props?.provisioningState;
+  return !(
+    (live && (!props || typeof props !== "object")) ||
+    (target?.kind === "nsg" && !Array.isArray(props?.securityRules)) ||
+    (state !== undefined &&
+      (typeof state !== "string" || state.toLowerCase() !== "succeeded")) ||
+    !armMatches(live, target)
+  );
+}
+
+/** Checkpoint an NSG or subnet write that Azure shows. */
+async function deployNetworkWrite(
+  trx: Db,
+  env: string,
+  write: Pick<PlannedWrite, "resource_id" | "engine_value" | "kind">,
+  target: ArmTarget | null | undefined,
+) {
+  const kind = write.kind === "associateSubnet" ? "subnet" : "nsg";
+  if (target && write.engine_value)
+    await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state,confirmed_at)
+      values(${env},${kind},coalesce((select resource_id from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${write.resource_id})),${write.resource_id}),${JSON.stringify(write.engine_value)}::jsonb,${JSON.stringify(target)}::jsonb,statement_timestamp())
+      on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
+      trx,
+    );
+  else
+    await sql`delete from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${write.resource_id})`.execute(
+      trx,
+    );
+}
+
+/**
+ * A merged stage that ended with the apply timeout can still reach Azure when
+ * the pipeline applies it late. Its NSGs and associations then exist in Azure
+ * and in the Terraform state, but not in the Deployed state, so the pre-check
+ * would stop every later stage of the root, and a contract without them would
+ * destroy them. This confirms each such write whose exact target Azure shows,
+ * as the observation would have, before the next plan reads the Deployed
+ * state. Only stages after the root's last observed one count, under its
+ * current path. Managed ASGs and memberships stay with terraformAhead.
+ */
+export async function confirmLateStages(
+  trx: Db,
+  tenant: string,
+  env: string,
+  settings: TerraformSettings,
+  arm: ArmReader,
+) {
+  let membership: Awaited<ReturnType<typeof terraformMembership>>;
+  try {
+    membership = await terraformMembership(trx, tenant, env);
+  } catch (error) {
+    if (error instanceof TerraformMembershipChanged) return;
+    throw error;
+  }
+  const verified = new Set(
+    membership.subscriptions.filter((sub) => membership.completed.has(sub)),
+  );
+  const paths = new Set(
+    [...verified].map((sub) =>
+      terraformContractPath(terraformRoot(settings.pathPattern, sub)),
+    ),
+  );
+  const confirmed = new Set<string>();
+  const versions = new Set<number>();
+  for (const path of paths) {
+    // A plan orders its writes from the Deployed state it read. A plan of
+    // another Version stays valid only where it writes the same content.
+    const { rows } = await sql<{
+      version: number;
+      bytes: string;
+      id: string;
+      kind: string;
+      resource_id: string;
+      target: ArmTarget | null;
+      engine_value: Value | null;
+    }>`select s.version,s.files->>${path} as bytes,w.id,w.kind,w.resource_id,w.target,w.engine_value
+      from terraform_stage s join arm_resource_write w
+        on w.environment_id=s.environment_id and w.version=s.version and w.id=any(s.write_ids)
+      cross join (select environment_id,version from arm_deployment
+        where environment_id=${env} order by version desc limit 1) job
+      where s.environment_id=${env} and s.status='applyTimeout' and s.pull->>'state'='merged'
+        and w.status<>'confirmed' and not w.kind=any(${[...memberKinds]}::text[])
+        and s.files ? ${path}
+        and not exists(select from terraform_stage o where o.environment_id=${env} and o.status='observed'
+          and o.pull->>'state'='merged' and (o.version,o.position)>(s.version,s.position) and o.files ? ${path})
+        and (job.version=s.version
+          or not exists(select from arm_resource_write p where p.environment_id=${env}
+            and p.version=job.version and p.id not like 'overwrite/%')
+          or exists(select from arm_resource_write p where p.environment_id=${env} and p.version=job.version
+            and lower(p.resource_id)=lower(w.resource_id) and p.engine_value is not distinct from w.engine_value))
+      order by w.kind='associateSubnet',s.version desc,s.position desc`.execute(
+      trx,
+    );
+    for (const write of rows) {
+      const id = write.resource_id.toLowerCase();
+      const sub = id.split("/")[2] ?? "";
+      if (
+        confirmed.has(id) ||
+        !verified.has(sub) ||
+        terraformContractPath(terraformRoot(settings.pathPattern, sub)) !== path
+      )
+        continue;
+      const { target } = write;
+      const merged =
+        contractTargets(write.bytes).get(id) ??
+        (target?.kind === "subnet"
+          ? { kind: "subnet" as const, nsgId: null }
+          : null);
+      const live = await arm.get(write.resource_id).catch(() => undefined);
+      if (
+        live === undefined ||
+        !azureShows(live, merged) ||
+        !azureShows(live, target)
+      )
+        continue;
+      // The contract holds an association only together with its NSG.
+      if (
+        target?.kind === "subnet" &&
+        target.nsgId &&
+        !(
+          await sql`select from deployed_state where environment_id=${env} and kind='nsg'
+            and lower(resource_id)=lower(${target.nsgId})`.execute(trx)
+        ).rows.length
+      )
+        continue;
+      await deployNetworkWrite(trx, env, write, target);
+      await sql`update arm_resource_write set status='confirmed',error=null,
+        confirmed_at=statement_timestamp(),succeeded_at=statement_timestamp()
+        where environment_id=${env} and version=${write.version} and id=${write.id}`.execute(
+        trx,
+      );
+      confirmed.add(id);
+      versions.add(write.version);
+    }
+  }
+  if (!versions.size) return;
+  await sql`update terraform_stage s set status='observed'
+    where s.environment_id=${env} and s.version=any(${[...versions]}::int[]) and s.status='applyTimeout'
+      and s.pull->>'state'='merged' and cardinality(s.write_ids)>0
+      and not exists(select from arm_resource_write w where w.environment_id=${env} and w.version=s.version
+        and w.id=any(s.write_ids) and w.status<>'confirmed')`.execute(trx);
+  await sql`update arm_deployment d set status='deployed',error=null
+    where d.environment_id=${env} and d.version=any(${[...versions]}::int[])
+      and not exists(select from arm_resource_write w where w.environment_id=${env} and w.version=d.version
+        and w.status<>'confirmed')`.execute(trx);
+}
+
 async function observeStage(
   trx: Db,
   tenant: string,
@@ -366,30 +549,8 @@ async function observeStage(
         for (const bytes of Object.values(stage.files)) {
           // These bytes have just been verified at the immutable merge SHA
           // and against the renderer used for this stage's engine metadata.
-          const contract = JSON.parse(bytes) as {
-            nsgs: Record<
-              string,
-              {
-                location: string;
-                flushConnection: boolean;
-                tags: Record<string, string>;
-                securityRules: Extract<ArmTarget, { kind: "nsg" }>["rules"];
-              }
-            >;
-            subnetAssociations: Record<string, { nsgKey: string }>;
-          };
-          for (const [id, nsg] of Object.entries(contract.nsgs))
-            targets.set(id, {
-              kind: "nsg",
-              location: nsg.location,
-              flushConnection: nsg.flushConnection,
-              tags: nsg.tags,
-              rules: nsg.securityRules,
-            });
-          for (const [id, association] of Object.entries(
-            contract.subnetAssociations,
-          ))
-            targets.set(id, { kind: "subnet", nsgId: association.nsgKey });
+          for (const [id, target] of contractTargets(bytes))
+            targets.set(id, target);
         }
         // Membership the step leaves alone must still show in Azure.
         for (const [id, target] of await rootMembers(
@@ -407,19 +568,7 @@ async function observeStage(
             "Terraform target is outside the stage's verified resources.",
           );
         for (const [id, target] of targets) {
-          const live = await arm.get(id);
-          const props = live?.properties as
-            | { provisioningState?: unknown; securityRules?: unknown }
-            | undefined;
-          const state = props?.provisioningState;
-          if (
-            (live && (!props || typeof props !== "object")) ||
-            (target?.kind === "nsg" && !Array.isArray(props?.securityRules)) ||
-            (state !== undefined &&
-              (typeof state !== "string" ||
-                state.toLowerCase() !== "succeeded")) ||
-            !armMatches(live, target)
-          ) {
+          if (!azureShows(await arm.get(id), target)) {
             matched = false;
             break;
           }
@@ -466,18 +615,12 @@ async function observeStage(
           );
         continue;
       }
-      const kind = write.kind === "associateSubnet" ? "subnet" : "nsg";
-      const target = targets.get(write.resource_id.toLowerCase());
-      if (target && write.engine_value)
-        await sql`insert into deployed_state(environment_id,kind,resource_id,value,arm_state,confirmed_at)
-          values(${env},${kind},coalesce((select resource_id from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${write.resource_id})),${write.resource_id}),${JSON.stringify(write.engine_value)}::jsonb,${JSON.stringify(target)}::jsonb,statement_timestamp())
-          on conflict(environment_id,kind,resource_id) do update set value=excluded.value,arm_state=excluded.arm_state,confirmed_at=excluded.confirmed_at`.execute(
-          trx,
-        );
-      else
-        await sql`delete from deployed_state where environment_id=${env} and kind=${kind} and lower(resource_id)=lower(${write.resource_id})`.execute(
-          trx,
-        );
+      await deployNetworkWrite(
+        trx,
+        env,
+        write,
+        targets.get(write.resource_id.toLowerCase()),
+      );
     }
   }
   await sql`update arm_resource_write set status=${observed ? "confirmed" : "failed"},
