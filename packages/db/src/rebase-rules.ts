@@ -29,6 +29,7 @@ export function rebaseRules(
   head: Rule[],
   operations: AuthoredOperation[],
   layout?: {
+    base?: FolderLayout;
     ours: FolderLayout;
     head: FolderLayout;
     /** Every Folder of the head, when `head` lacks some or adds the draft's.
@@ -175,6 +176,7 @@ export function rebaseRules(
   for (const folder of layout?.localMoves ?? []) {
     // A concurrent placement can introduce a new member of the Folder.
     // Carry it with the moved block and retain its order among remote peers.
+    // A member that the draft took out of the Folder stays where it is.
     const owner = [...placements.values()].find(
       (op) => op.placement_folder_id === folder,
     );
@@ -183,7 +185,9 @@ export function rebaseRules(
       (rule) =>
         layout.head.membership[rule.id] === folder &&
         retained.has(rule.id) &&
-        !placed.has(rule.id),
+        !placed.has(rule.id) &&
+        (layout.base?.membership[rule.id] !== folder ||
+          layout.ours.membership[rule.id] === folder),
     );
     if (!extra.length) continue;
     const ids = new Set(extra.map((rule) => rule.id));

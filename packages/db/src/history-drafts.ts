@@ -96,6 +96,12 @@ async function historyPlan(
   const latest = await baseline(trx, head, keys);
   const after =
     inverse && (version === head ? latest : await baseline(trx, version, keys));
+  const restored = inverse
+    ? undefined
+    : {
+        layout: await versionFolders(trx, head),
+        target: await versionFolders(trx, version),
+      };
   const rules = historyRules(
     latest.rules,
     target.rules,
@@ -107,6 +113,8 @@ async function historyPlan(
         }
       : undefined,
     (rule) => !readable || readable.has(rule.id),
+    ({ id }) =>
+      restored?.layout.membership[id] === restored?.target.membership[id],
   );
   // A later Commit may have moved a Rule without changing its value.
   // Removing a later-moved Rule would also erase its independent placement.
@@ -232,9 +240,13 @@ async function historyPlan(
           folderDecisions,
         )
       : undefined;
-  const folderRestore = inverse
-    ? folderRevert?.edits
-    : await restoreFolders(trx, head, version, latest.rules, rules);
+  const folderRestore = restored
+    ? placeInFolders(
+        { rules: latest.rules, layout: restored.layout },
+        rules,
+        restored.target,
+      )
+    : folderRevert?.edits;
   return {
     folderRestore,
     folderChoices: folderRevert?.choices ?? [],
@@ -247,20 +259,6 @@ async function historyPlan(
     latest,
     inventory: stored?.inventory,
   };
-}
-
-async function restoreFolders(
-  db: Kysely<Database>,
-  head: number,
-  version: number,
-  rules: Rule[],
-  operations: Operation[],
-) {
-  const [layout, target] = await Promise.all([
-    versionFolders(db, head),
-    versionFolders(db, version),
-  ]);
-  return placeInFolders({ rules, layout }, operations, target);
 }
 
 /** Record the Folder of each created or moved Rule, as an edit in the console

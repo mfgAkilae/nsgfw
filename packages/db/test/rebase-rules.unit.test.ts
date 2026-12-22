@@ -259,6 +259,33 @@ it("carries an independently added member when rebasing a Folder move", () => {
   });
 });
 
+it("leaves a member behind that the draft took out of the Folder it moves", () => {
+  const other = make("other");
+  const a = make("a");
+  const taken = make("taken");
+  const extra = make("extra");
+  const folder = { id: "1", name: "Network", position: 1 };
+  const membership = { a: "1", taken: "1" };
+  const head = [other, a, taken, extra];
+  const result = rebaseRules(
+    [other, a, taken],
+    head,
+    [op("move", a, null, "other")],
+    {
+      base: { folders: [folder], membership },
+      head: { folders: [folder], membership: { ...membership, extra: "1" } },
+      ours: {
+        folders: [{ ...folder, position: 0 }],
+        membership: { a: "1" },
+      },
+      localMoves: new Set(["1"]),
+    },
+  );
+  expect(result.rules).toEqual([a, extra, other, taken]);
+  expect(replayRules(head, result.normalized)).toEqual(result.rules);
+  expect(result.normalized.map((row) => row.value.id)).toEqual(["a", "extra"]);
+});
+
 it.each(["moved", "moved away", "deleted"] as const)(
   "anchors a membership-only placement when the nearest Folder neighbor is %s",
   (change) => {

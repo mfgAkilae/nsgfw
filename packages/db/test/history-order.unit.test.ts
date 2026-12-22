@@ -7,6 +7,7 @@ import {
   type Folder,
   type FolderLayout,
 } from "../src/folder-layout.js";
+import { rebaseRules, type AuthoredOperation } from "../src/rebase-rules.js";
 import { replayRules } from "../src/rule-operations.js";
 
 const rule = (id: string): Rule => ({
@@ -107,14 +108,19 @@ function longestCommon(left: string[], right: string[]): number {
   return row.at(-1) ?? 0;
 }
 
-it("restores exactly the target order and Folders for random Versions", () => {
+interface Version {
+  rules: Rule[];
+  layout: FolderLayout;
+}
+
+function randomVersions() {
   let state = 20261222;
   const random = (limit: number) => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return Math.floor((state / 4294967296) * limit);
   };
   const ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
-  function version() {
+  function version(): Version {
     const pool = [...ids];
     const rules: Rule[] = [];
     while (pool.length) {
@@ -149,13 +155,29 @@ it("restores exactly the target order and Folders for random Versions", () => {
     if (!random(3)) header();
     return { rules, layout };
   }
+  return { ids, random, version };
+}
+
+const sameFolder = (latest: Version, target: Version) => (rule: Rule) =>
+  latest.layout.membership[rule.id] === target.layout.membership[rule.id];
+
+it("restores exactly the target order and Folders for random Versions", () => {
+  const { ids, random, version } = randomVersions();
   for (let run = 0; run < 4_000; run++) {
     const latest = version();
     const target = version();
-    const hidden = new Set(ids.filter(() => !random(3)));
+    // Every fourth person reads everything.
+    const hidden = new Set(ids.filter(() => run % 4 && !random(3)));
     const readable = (rule: Rule) => !hidden.has(rule.id);
+    const keepsFolder = sameFolder(latest, target);
     const plan = () =>
-      historyRules(latest.rules, target.rules, undefined, readable);
+      historyRules(
+        latest.rules,
+        target.rules,
+        undefined,
+        readable,
+        keepsFolder,
+      );
     const operations = plan();
     expect(operations).toEqual(plan());
     const edits = placeInFolders(latest, operations, target.layout);
@@ -184,8 +206,111 @@ it("restores exactly the target order and Folders for random Versions", () => {
       moves(operations).filter((id) => hidden.has(id)),
       context,
     ).toHaveLength(kept(hidden));
+    if (!hidden.size) {
+      const settled = new Set(
+        latest.rules.filter(keepsFolder).map((rule) => rule.id),
+      );
+      expect(
+        moves(operations).filter((id) => settled.has(id)),
+        context,
+      ).toHaveLength(kept(settled));
+    }
     expect(moves(historyRules(latest.rules, target.rules))).toHaveLength(
       kept(new Set(ids)),
     );
+  }
+}, 30_000);
+
+/** The Version after one Rule was dragged to a random row, in a Folder or not. */
+function placeOne(
+  { rules, layout }: Version,
+  random: (limit: number) => number,
+): Version {
+  const rows: (Rule | Folder)[] = [...rules];
+  for (const folder of layout.folders) rows.splice(folder.position, 0, folder);
+  const dragged = rules[random(rules.length)];
+  if (!dragged) return { rules, layout };
+  rows.splice(rows.indexOf(dragged), 1);
+  const membership = Object.fromEntries(
+    Object.entries(layout.membership).filter(([id]) => id !== dragged.id),
+  );
+  const at = random(rows.length + 1);
+  const folderAt = (row: Rule | Folder | undefined) =>
+    row && ("position" in row ? row.id : membership[row.id]);
+  const above = folderAt(rows[at - 1]);
+  const below = rows[at];
+  const inside = below && !("position" in below) && above === folderAt(below);
+  if (above && (inside || random(2))) membership[dragged.id] = above;
+  rows.splice(at, 0, dragged);
+  return {
+    rules: rows.filter((row) => !("position" in row)),
+    layout: {
+      folders: rows.flatMap((row, position) =>
+        "position" in row ? [{ ...row, position }] : [],
+      ),
+      membership,
+    },
+  };
+}
+
+it("keeps a restored placement when an unrelated Commit rebases the draft", () => {
+  const { random, version } = randomVersions();
+  for (let run = 0; run < 4_000; run++) {
+    const latest = version();
+    const target = placeOne(latest, random);
+    const operations = historyRules(
+      latest.rules,
+      target.rules,
+      undefined,
+      undefined,
+      sameFolder(latest, target),
+    );
+    const edits = placeInFolders(latest, operations, target.layout)?.edits;
+    const authored = (op: (typeof operations)[number]): AuthoredOperation => ({
+      ...op,
+      author_id: "author",
+      author_tenant: "tenant",
+    });
+    const moved = new Set(moves(operations));
+    const head = latest.rules.map((rule) => ({ ...rule, comment: "later" }));
+    const rebased = rebaseRules(latest.rules, head, operations.map(authored), {
+      base: latest.layout,
+      head: latest.layout,
+      ours: target.layout,
+      localMoves: new Set(
+        edits?.filter(({ verb }) => verb === "move").map(({ id }) => id),
+      ),
+      // A Rule that enters a Folder at its place needs no move.
+      memberPlacements: new Map(
+        latest.rules.flatMap((value) => {
+          const folder = target.layout.membership[value.id];
+          return folder &&
+            !moved.has(value.id) &&
+            latest.layout.membership[value.id] !== folder
+            ? [
+                [
+                  value.id,
+                  authored({
+                    verb: "move",
+                    value,
+                    previous_id: null,
+                    next_id: null,
+                    placement_folder_id: folder,
+                  }),
+                ],
+              ]
+            : [];
+        }),
+      ),
+    });
+    const context = "run " + String(run);
+    expect(
+      rebased.rules.map(({ id }) => id),
+      context,
+    ).toEqual(target.rules.map(({ id }) => id));
+    for (const { value, placement_folder_id } of rebased.normalized)
+      expect(placement_folder_id, context).toBe(
+        target.layout.membership[value.id] ?? "",
+      );
   }
 }, 30_000);

@@ -97,12 +97,16 @@ function revertOrder(
 }
 
 /** The Rules a Restore leaves in place: as many as possible that the person
- * cannot read, since the draft must not move those, then as many as possible. */
+ * cannot read, since the draft must not move those. Then as many as possible
+ * that keep their Folder: a Rule that changes it needs a move to record that,
+ * or Rebase would lose the change. Then as many of the others as possible. */
 function rulesInPlace(
   latest: Rule[],
   target: Rule[],
   readable: (rule: Rule) => boolean,
+  keepsFolder: (rule: Rule) => boolean,
 ) {
+  const tier = latest.length + 1;
   const positions = new Map(latest.map((rule, index) => [rule.id, index]));
   // The heaviest increasing run of positions. `best` is a Fenwick tree with the
   // heaviest run that ends at or before a position.
@@ -119,7 +123,8 @@ function rulesInPlace(
     }
     const run = {
       weight:
-        (previous?.weight ?? 0) + (readable(rule) ? 1 : latest.length + 1),
+        (previous?.weight ?? 0) +
+        (!readable(rule) ? tier * tier : keepsFolder(rule) ? tier : 1),
       id: rule.id,
       previous,
     };
@@ -137,6 +142,7 @@ export function historyRules(
   target: Rule[],
   committed?: { values: Rule[]; touched: Set<string>; placements: Set<string> },
   readable: (rule: Rule) => boolean = () => true,
+  keepsFolder: (rule: Rule) => boolean = () => true,
 ) {
   const operations: Operation[] = [];
   const changes = valueChanges(latest, target, committed);
@@ -191,7 +197,7 @@ export function historyRules(
   }
   const inPlace = committed
     ? undefined
-    : rulesInPlace(latest, target, readable);
+    : rulesInPlace(latest, target, readable, keepsFolder);
   anchor = null;
   for (const rule of order) {
     const id = rule.id;

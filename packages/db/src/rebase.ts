@@ -865,6 +865,7 @@ export async function rebaseOpenSets(
         ? {
             head: placementFolders,
             headFolders: headFolders.folders,
+            base: baseFolders,
             ours: ownFolders,
             localMoves,
             memberPlacements: folderMemberPlacements(
