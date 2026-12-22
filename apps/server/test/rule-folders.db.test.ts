@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { assert, expect, it } from "vitest";
 import { sql } from "kysely";
 import type { RuleWorkspace } from "../../web/src/rule-api.js";
+import { isChangeSetAuthor } from "../../../packages/db/src/change-sets.js";
 import {
   addSecondZone,
   app,
@@ -1211,4 +1212,92 @@ it.each([
     expect(persisted.ruleFolders).toEqual({ A: folder.id, B: folder.id });
   },
   30_000,
+);
+
+it.each(["a clean Rebase", "a resolved Folder conflict"] as const)(
+  "keeps the Approval of a co-editor with only Folder edits after %s",
+  async (scenario) => {
+    const owner = await session(randomUUID());
+    const author = await session(randomUUID());
+    const coEditorId = randomUUID(),
+      coEditor = await session(coEditorId, false);
+    await grant(owner, coEditorId, "environment:" + envId, "approver");
+    await sql`update instance_commit_policy set sharing_enabled=true`.execute(
+      db,
+    );
+    const publish = async (cookies: Cookies, state: RuleWorkspace) => {
+      await readyPreview(cookies);
+      return post(app, cookies, commitRequest(state));
+    };
+    const created = await action(owner, { action: "create", name: "Shared" });
+    const folder = created.folders?.[0];
+    assert(folder);
+    expect((await publish(owner, created)).statusCode).toBe(201);
+
+    await edit(author, "reviewed", "Reviewed", "create", {}, false);
+    const set = commitRequest(await workspace(author)).setId;
+    const path = "/api/change-sets/" + set;
+    const manage = async (cookies: Cookies, suffix: string, body = {}) => {
+      const { token } = (await request(cookies, "/api/change-sets")).json<{
+        token: string;
+      }>();
+      const result = await request(
+        cookies,
+        path + suffix,
+        { token, ...body },
+        "PUT",
+      );
+      expect(result.statusCode, result.body).toBe(204);
+    };
+    await manage(author, "/details", { description: "Reviewed", ticket: "" });
+    await manage(author, "/co-editors/" + coEditorId);
+    await manage(coEditor, "/current");
+    await action(coEditor, { action: "rename", id: folder.id, name: "Tidy" });
+    await readyPreview(author);
+    const { revision } = commitRequest(await workspace(author));
+    const submitted = await request(author, path + "/decision", {
+      revision,
+      decision: "submit",
+    });
+    expect(submitted.statusCode, submitted.body).toBe(204);
+    const approved = await request(coEditor, path + "/decision", {
+      revision,
+      decision: "approve",
+      approvalKey: await approvalKey(coEditor, path, revision),
+    });
+    expect(approved.statusCode, approved.body).toBe(204);
+
+    const other = await publish(
+      owner,
+      await action(
+        owner,
+        scenario === "a clean Rebase"
+          ? { action: "create", name: "Unrelated" }
+          : { action: "rename", id: folder.id, name: "Published" },
+      ),
+    );
+    expect(other.statusCode, other.body).toBe(201);
+    const conflicts = "/api/change-sets/current/conflicts";
+    const report = (await request(coEditor, conflicts)).json<{
+      token: string;
+      revision: number;
+      conflicts: { id: string }[];
+    }>();
+    expect(report.conflicts).toHaveLength(
+      scenario === "a clean Rebase" ? 0 : 1,
+    );
+    for (const { id } of report.conflicts) {
+      const resolved = await request(coEditor, conflicts + "/" + id, {
+        choice: "ours",
+        revision: report.revision,
+        token: report.token,
+      });
+      expect(resolved.statusCode, resolved.body).toBe(204);
+    }
+    // Authorship would also widen the co-editor's Preview beyond their Scopes.
+    expect(await isChangeSetAuthor(db, set, coEditorId)).toBe(false);
+    const committed = await publish(author, await workspace(author));
+    expect(committed.statusCode, committed.body).toBe(201);
+  },
+  40_000,
 );

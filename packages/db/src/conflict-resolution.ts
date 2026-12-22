@@ -481,7 +481,7 @@ export function resolveConflict(
     await lockSelection(trx, owner);
     const set = await currentSet(trx, owner, hasRole(access.grants, "editor"));
     if (!set) return 404;
-    if (!(await isChangeSetAuthor(trx, set.id, owner.id))) return 403;
+    if (!(await isChangeSetAuthor(trx, set.id, owner.id, true))) return 403;
     if (
       set.revision !== request.revision ||
       JSON.stringify([set.token, set.base_version]) !== request.token
