@@ -3,6 +3,7 @@ import {
   type AccessRole,
   type AccessGrant,
 } from "@nsgfw/model/access";
+import { QueryCache, QueryClient } from "@tanstack/react-query";
 export const sessionKey = ["session"] as const;
 
 export interface Preferences {
@@ -55,6 +56,19 @@ export function shownData<T>(query: {
   error: Error | null;
 }) {
   return query.error && isAccessFailure(query.error) ? undefined : query.data;
+}
+
+/** A lost access drops the cached data, so that a later failure of another
+ * kind cannot bring it back. Only a successful read does. */
+export function createQueryClient() {
+  return new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error, query) => {
+        if (isAccessFailure(error)) query.setState({ data: undefined });
+      },
+    }),
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
 }
 
 export async function request(path: string, init: RequestInit) {

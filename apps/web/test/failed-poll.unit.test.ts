@@ -1,14 +1,16 @@
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { IntlProvider } from "react-intl";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Admin } from "../src/Admin.js";
 import { InstancePanel } from "../src/AdminSettings.js";
+import { EditWarning } from "../src/EditWarning.js";
+import { Environments } from "../src/Environments.js";
 import { messages } from "../src/messages.js";
 import { PolicySettings } from "../src/PolicySettings.js";
 import { RecoveryDifferences } from "../src/RecoveryDifferences.js";
-import { SessionRequestError } from "../src/session.js";
+import { createQueryClient } from "../src/session.js";
 import { TerraformContractFiles } from "../src/TerraformContractFiles.js";
 import { ZoneRules } from "../src/ZoneRules.js";
 import { Zones } from "../src/Zones.js";
@@ -37,6 +39,22 @@ const instance = {
   internalAddressSpace: [],
   toolClientId: null,
   toolSubnetIds: [],
+};
+const environment = {
+  id: "env",
+  name: "Landing zones",
+  deploymentMode: "ARM",
+  scope: { kind: "managementGroup", groupId: "landing-zones" },
+  subscriptionIds: [],
+  asgPattern: "asg-{object}-{vnet}",
+  nsgPattern: "nsg-{subnet}",
+  resourceGroupPattern: "rg-{subscription}",
+  flushConnection: false,
+  check: {
+    checkedAt: "2026-12-21T00:00:00.000Z",
+    inventory: "verified",
+    roles: [],
+  },
 };
 const screens: [string, unknown[], unknown, ReactElement, string][] = [
   [
@@ -146,6 +164,13 @@ const screens: [string, unknown[], unknown, ReactElement, string][] = [
     messages.en.setupBootstrap,
   ],
   [
+    "the Environments",
+    ["environments", "scope"],
+    [environment],
+    createElement(Environments, { canAdd: false, scopeKey: "scope" }),
+    "Landing zones",
+  ],
+  [
     "the Data contract files",
     ["terraform-contract", "env"],
     [{ path: "net/nsgfw.auto.tfvars.json" }],
@@ -154,19 +179,28 @@ const screens: [string, unknown[], unknown, ReactElement, string][] = [
   ],
 ];
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
-describe.each(screens)("%s", (_name, queryKey, data, element, content) => {
-  function render(status: number) {
-    vi.spyOn(crypto, "randomUUID").mockReturnValue(view);
-    const client = new QueryClient();
-    client.setQueryData(["admin-instance"], instance);
-    client.setQueryData(queryKey, data);
-    client
-      .getQueryCache()
-      .find({ queryKey })
-      ?.setState({ status: "error", error: new SessionRequestError(status) });
-    const html = renderToStaticMarkup(
+/** Shows the data and then polls once per failure with the view's own read. */
+async function poll(
+  queryKey: unknown[],
+  data: unknown,
+  element: ReactElement,
+  failures: number[],
+  recovered = false,
+) {
+  vi.spyOn(crypto, "randomUUID").mockReturnValue(view);
+  const client = createQueryClient();
+  // The second render stands for the view that stayed mounted during the polls,
+  // so it must not show the start of a first read.
+  client.setQueryDefaults([], { retryOnMount: false });
+  client.setQueryData(["admin-instance"], instance);
+  client.setQueryData(queryKey, data);
+  const render = () =>
+    renderToStaticMarkup(
       createElement(
         QueryClientProvider,
         { client },
@@ -178,17 +212,49 @@ describe.each(screens)("%s", (_name, queryKey, data, element, content) => {
         }),
       ),
     );
-    client.clear();
-    return html;
+  render();
+  for (const status of failures) {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(new Response(null, { status })),
+    );
+    await client.refetchQueries({ queryKey, exact: true });
   }
-  it("keeps its content beside the message after a failed poll", () => {
-    const html = render(503);
+  if (recovered) client.setQueryData(queryKey, data);
+  const html = render();
+  client.clear();
+  return html;
+}
+
+describe.each(screens)("%s", (_name, queryKey, data, element, content) => {
+  const render = (failures: number[], recovered?: boolean) =>
+    poll(queryKey, data, element, failures, recovered);
+  it("keeps its content beside the message after a failed poll", async () => {
+    const html = await render([503]);
     expect(html).toContain('role="alert"');
     expect(html).toContain(content);
   });
-  it.each([401, 403])("removes its content after a %i", (status) => {
-    const html = render(status);
-    expect(html).toContain('role="alert"');
-    expect(html).not.toContain(content);
-  });
+  it.each([401, 403])(
+    "removes its content after a %i until a read succeeds",
+    async (status) => {
+      for (const failed of [[status], [status, 503]]) {
+        const html = await render(failed);
+        expect(html).toContain('role="alert"');
+        expect(html).not.toContain(content);
+      }
+      expect(await render([status, 503], true)).toContain(content);
+    },
+  );
+});
+
+it("removes the edit warning after withdrawn access", async () => {
+  const render = (...failures: number[]) =>
+    poll(
+      ["edit-overlap", "rule", "web"],
+      { touched: true },
+      createElement(EditWarning, { kind: "rule", id: "web" }),
+      failures,
+    );
+  expect(await render(503)).toContain(messages.en.otherSetWarning);
+  expect(await render(403)).toBe("");
+  expect(await render(403, 503)).toBe("");
 });

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useText } from "./messages.js";
+import { request } from "./session.js";
 
 export function EditWarning({
   kind,
@@ -14,12 +15,11 @@ export function EditWarning({
     gcTime: 0,
     refetchInterval: 5000,
     queryFn: async ({ signal }) => {
-      const response = await fetch(
+      const response = await request(
         "/api/change-sets/overlap?" +
           new URLSearchParams({ kind, id }).toString(),
-        { signal, cache: "no-store" },
+        { signal },
       );
-      if (!response.ok) throw new Error("Edit warning unavailable");
       return response.json() as Promise<{ touched: boolean }>;
     },
   });

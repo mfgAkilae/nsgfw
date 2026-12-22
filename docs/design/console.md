@@ -18,7 +18,7 @@ The console is one design in a light and a dark mode, in English and German. Thr
 - Shapes say what a thing is. Pills filter. Rounded rectangles are Zones and Objects, with a glyph for the kind (Zone, VNet, single IP, network, service tag, ASG object, group). Hatched, locked bands are what sits above and below the Rules.
 - Flags are words, not icons: "Policy finding", "Import note", "in another Change set".
 - Every main function takes one click or none. Filter chips carry counts on every page.
-- A failed background read keeps what is on screen, with a message beside it on the pages that read again on their own, so open dialogs and typed text survive. Only a lost sign-in or withdrawn access (401, 403) removes it.
+- A failed background read keeps what is on screen, with a message beside it on the pages that read again on their own, so open dialogs and typed text survive. Only a lost sign-in or withdrawn access (401, 403) removes it, and it stays removed until a read succeeds.
 - The typeface keeps look-alike characters apart (0 and O, 1 and l), because a misread address opens a port. The prototype uses Atkinson Hyperlegible Next and Mono (OFL, see ADR 0002).
 
 ## Rule base
