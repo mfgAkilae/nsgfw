@@ -9,6 +9,7 @@ import { hasRole, type AccessGrant } from "@nsgfw/model/access";
 import { AuditChain, useAuditChain } from "./AuditChain.js";
 import { readAdmin } from "./AdminSettings.js";
 import { useText, type MessageId } from "./messages.js";
+import { shownData } from "./session.js";
 
 type Problem = {
   id: string;
@@ -128,8 +129,10 @@ export function Health({
   const intl = useIntl();
   const readiness = useReadiness(grants);
   const audit = useAuditChain(chain);
-  const data = readiness.isError ? undefined : readiness.data;
-  const certificate = data?.certificate;
+  const data = shownData(readiness);
+  // The checks state what is true now; the problems below keep their last read.
+  const current = readiness.isError ? undefined : data;
+  const certificate = current?.certificate;
   const unknown = readiness.isError ? "healthUnavailable" : "loading";
   const status = (warn: boolean) => (warn ? "healthAttention" : "healthOk");
   const auditStatus = audit.isError
@@ -151,7 +154,7 @@ export function Health({
   const checks: [MessageId, MessageId, string][] = [
     [
       "healthPermissions",
-      data ? status(data.problems.length > 0) : unknown,
+      current ? status(current.problems.length > 0) : unknown,
       t("healthPermissionCadence"),
     ],
   ];
@@ -159,10 +162,10 @@ export function Health({
     checks.push(
       [
         "healthJobs",
-        data?.jobs === null
+        current?.jobs === null
           ? "healthUnavailable"
-          : data?.jobs
-            ? status(data.jobs.length > 0)
+          : current?.jobs
+            ? status(current.jobs.length > 0)
             : unknown,
         t("healthJobCadence"),
       ],
@@ -176,7 +179,7 @@ export function Health({
       ],
       [
         "alertChannel",
-        data ? status(!data.alertConfigured) : unknown,
+        current ? status(!current.alertConfigured) : unknown,
         t("healthJobCadence"),
       ],
     );
@@ -206,11 +209,11 @@ export function Health({
         )}
       </p>
       {data?.alertConfigured === false && <p>{t("alertUnconfigured")}</p>}
-      {certificate?.status === "unavailable" && (
+      {data?.certificate?.status === "unavailable" && (
         <p>{t("healthReadCertificate")}</p>
       )}
-      {(certificate?.status === "expiring" ||
-        certificate?.status === "expired") && (
+      {(data?.certificate?.status === "expiring" ||
+        data?.certificate?.status === "expired") && (
         <p>{t("healthRotateCertificate")}</p>
       )}
       {data?.jobs === null && <p>{t("healthReadJobs")}</p>}

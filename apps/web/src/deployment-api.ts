@@ -6,7 +6,7 @@ import type {
   DeploymentDetail,
   DriftReport,
 } from "@nsgfw/model/deployments";
-import { request } from "./session.js";
+import { isAccessFailure, request } from "./session.js";
 
 interface VersionRow {
   emergency?: boolean;
@@ -72,9 +72,14 @@ export function useDeploymentRead<Path extends keyof Reads>(path: Path) {
         const data = (await response.json()) as Reads[Path];
         if (!controller.signal.aborted)
           setResult({ path, data, failed: false });
-      } catch {
+      } catch (error) {
+        const denied = error instanceof Error && isAccessFailure(error);
         if (!controller.signal.aborted)
-          setResult({ path, data: null, failed: true });
+          setResult((last) => ({
+            path,
+            data: !denied && last?.path === path ? last.data : null,
+            failed: true,
+          }));
       }
       if (!controller.signal.aborted)
         timer = setTimeout(() => void load(), 15000);

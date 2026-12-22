@@ -167,10 +167,9 @@ export function Drift({
             {t("driftUnavailable", { environment: row.environmentName })}
           </p>
         ))}
-      {failed ? (
-        <p role="alert">{t("driftFailure")}</p>
-      ) : !filtered ? (
-        <p role="status">{t("depLoading")}</p>
+      {failed && <p role="alert">{t("driftFailure")}</p>}
+      {!filtered ? (
+        !failed && <p role="status">{t("depLoading")}</p>
       ) : !active ? (
         !roots.length && <p>{t("driftEmpty")}</p>
       ) : (
@@ -287,7 +286,7 @@ export function Drift({
           </div>
         </div>
       )}
-      {!failed && filtered && (
+      {filtered && (
         <TerraformRoots
           roots={roots}
           dialogKey={terraformDialog}

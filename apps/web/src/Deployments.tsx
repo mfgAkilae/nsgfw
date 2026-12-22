@@ -313,10 +313,9 @@ function Detail({
   return (
     <>
       <a href="#/deployments">{t("depBack")}</a>
-      {result?.failed ? (
-        <p role="alert">{t("depFailure")}</p>
-      ) : !job ? (
-        <p role="status">{t("depLoading")}</p>
+      {result?.failed && <p role="alert">{t("depFailure")}</p>}
+      {!job ? (
+        !result?.failed && <p role="status">{t("depLoading")}</p>
       ) : (
         <>
           <nav className="dep-links" aria-label={t("depEnvironments")}>
@@ -657,10 +656,9 @@ export function Deployments({
               {t("depAll")}
             </button>
           )}
-          {history?.failed ? (
-            <p role="alert">{t("depFailure")}</p>
-          ) : !jobs ? (
-            <p role="status">{t("depLoading")}</p>
+          {history?.failed && <p role="alert">{t("depFailure")}</p>}
+          {!jobs ? (
+            !history?.failed && <p role="status">{t("depLoading")}</p>
           ) : !jobs.length ? (
             <p>{t("depEmpty")}</p>
           ) : (

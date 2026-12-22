@@ -48,6 +48,15 @@ export function isAccessFailure(error: Error) {
   );
 }
 
+/** What a view may show. A failed refetch keeps the last data on screen with
+ * its unsaved input and open dialogs; only a lost access removes it. */
+export function shownData<T>(query: {
+  data: T | undefined;
+  error: Error | null;
+}) {
+  return query.error && isAccessFailure(query.error) ? undefined : query.data;
+}
+
 export async function request(path: string, init: RequestInit) {
   const response = await fetch(path, {
     cache: "no-store",

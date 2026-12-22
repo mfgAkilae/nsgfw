@@ -10,6 +10,7 @@ import {
   savePreferences,
   signOut,
   sessionKey,
+  shownData,
   type Preferences,
   type Session,
 } from "./session.js";
@@ -32,7 +33,8 @@ export function App() {
   });
   const logout = useMutation({
     mutationFn: signOut,
-    onSuccess: refresh,
+    // A failed read keeps the last Session, so drop it here.
+    onSuccess: () => client.resetQueries({ queryKey: sessionKey }),
     onError: onAccessFailure,
   });
   const [guestLanguage, setGuestLanguage] = useState<Preferences["language"]>(
@@ -41,10 +43,8 @@ export function App() {
   const [guestTheme] = useState<Preferences["theme"]>(() =>
     matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
   );
-  const signedIn =
-    !session.isError && session.data?.status === "signed-in"
-      ? session.data
-      : undefined;
+  const shown = shownData(session);
+  const signedIn = shown?.status === "signed-in" ? shown : undefined;
   const language = signedIn?.preferences.language ?? guestLanguage;
   const theme = signedIn?.preferences.theme ?? guestTheme;
   useLayoutEffect(() => {
@@ -80,8 +80,8 @@ export function App() {
         />
       ) : (
         <Gate
-          session={session.data}
-          failed={session.isError}
+          session={shown}
+          failed={session.isError && !shown}
           busy={busy || session.isFetching}
           logoutError={logout.isError}
           retry={() => {

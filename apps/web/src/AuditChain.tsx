@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AuditChainHealth } from "@nsgfw/model";
 import { useIntl } from "react-intl";
 import { useText } from "./messages.js";
-import { isAccessFailure, request } from "./session.js";
+import { isAccessFailure, request, shownData } from "./session.js";
 
 const key = ["audit-chain"] as const;
 
@@ -35,7 +35,7 @@ export function AuditChain() {
     if (error && isAccessFailure(error))
       void client.invalidateQueries({ queryKey: ["session"] });
   }, [error, client]);
-  const data = health.isError ? undefined : health.data;
+  const data = shownData(health);
   return (
     <section className="audit-chain" aria-label={t("auditChain")}>
       <h3>{t("auditChain")}</h3>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useText } from "./messages.js";
-import { request } from "./session.js";
+import { isAccessFailure, request } from "./session.js";
 import {
   StepUpDialog,
   type StepUpChallenge,
@@ -79,8 +79,9 @@ export function useReviews() {
             setReady(true);
           }
         })
-        .catch(() => {
-          if (!controller.signal.aborted) setReady(false);
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (error instanceof Error && isAccessFailure(error)) setReady(false);
         });
     };
     load();

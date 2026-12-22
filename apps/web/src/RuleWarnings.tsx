@@ -4,7 +4,7 @@ import type { Rule } from "@nsgfw/model";
 import type { RuleWarning, SecurityLayerWarning } from "@nsgfw/engine";
 import type { RuleWorkspace } from "./rule-api.js";
 import { useText } from "./Console.js";
-import { request } from "./session.js";
+import { request, shownData } from "./session.js";
 
 interface EditorWarnings {
   cost: { managedNsgCount: number; nsgRuleCount: number } | null;
@@ -48,7 +48,19 @@ export function RuleWarnings({
       return (await request(url, { signal })).json() as Promise<EditorWarnings>;
     },
   });
-  const value = result.data;
+  const value = shownData(result);
+  const failure = result.isError && (
+    <p>
+      {t("ruleWarningsUnavailable")}
+      <button
+        type="button"
+        className="basic-button"
+        onClick={() => void result.refetch()}
+      >
+        {t("retry")}
+      </button>
+    </p>
+  );
   return (
     <section
       className="rule-warnings"
@@ -58,23 +70,11 @@ export function RuleWarnings({
       <h3 id="rule-warnings-heading">{t("beforeSubmit")}</h3>
       {!current ? (
         <p>{t("warningsAfterSave")}</p>
-      ) : result.isError || !value ? (
-        <p>
-          {t(
-            result.isError ? "ruleWarningsUnavailable" : "loadingRuleWarnings",
-          )}
-          {result.isError && (
-            <button
-              type="button"
-              className="basic-button"
-              onClick={() => void result.refetch()}
-            >
-              {t("retry")}
-            </button>
-          )}
-        </p>
+      ) : !value ? (
+        failure || <p>{t("loadingRuleWarnings")}</p>
       ) : (
         <>
+          {failure}
           <p>{value.cost ? t("ruleCost", value.cost) : t("ruleCostScoped")}</p>
           {value.warnings.length > 0 ? (
             <ul>

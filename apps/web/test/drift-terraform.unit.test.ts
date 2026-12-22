@@ -6,7 +6,7 @@ import type { DriftReport } from "@nsgfw/model/deployments";
 import { Drift } from "../src/Drift.js";
 import { messages } from "../src/messages.js";
 
-function render(deploymentMode: "ARM" | "Terraform") {
+function render(deploymentMode: "ARM" | "Terraform", failed = false) {
   const report: DriftReport = {
     overwriteMode: "normal",
     unavailable: [],
@@ -39,7 +39,7 @@ function render(deploymentMode: "ARM" | "Terraform") {
       timeZone: "UTC",
       children: createElement(Drift, {
         report,
-        failed: false,
+        failed,
         environment: null,
       }),
     }),
@@ -55,4 +55,10 @@ it("offers Adopt but no ARM Overwrite for Terraform Drift whose root module the 
   expect(terraform).not.toContain(">Overwrite</button>");
   // Adopt reads Azure, never the Data contract file.
   expect(terraform).toContain(">Prepare Adopt Change set</button>");
+});
+
+it("keeps the shown Drift beside the message after a failed poll", () => {
+  const drift = render("ARM", true);
+  expect(drift).toContain('role="alert"');
+  expect(drift).toContain("hand-allow-rdp");
 });

@@ -56,6 +56,21 @@ for (const language of ["en", "de"]) {
       await expect(history.locator("ol > li").last()).toContainText(
         "ARM HTTP 403",
       );
+      // One failed poll says so and keeps the open history.
+      const polls = "**/api/deployments";
+      await page.route(polls, (route) => route.fulfill({ status: 503 }));
+      const poll = () =>
+        page.evaluate(() => {
+          window.dispatchEvent(new Event("deploymentRetry"));
+        });
+      await poll();
+      const failed = page.locator(".dep-panel").getByRole("alert");
+      await expect(failed).toBeVisible();
+      await expect(history.locator("ol > li")).toHaveCount(2);
+      await page.unroute(polls);
+      await poll();
+      await expect(failed).toHaveCount(0);
+      await expect(history.locator("ol > li")).toHaveCount(2);
       await progress.click();
       await history.getByRole("link", { name: /V1.*App networks/ }).click();
       const plan = page
