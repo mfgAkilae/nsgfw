@@ -210,9 +210,16 @@ export function armDifferences(resource: Document | null, target: ArmBaseline) {
   if (target.kind === "asg") {
     const tags = markerTags(resource);
     // A null marker expects the ASG untagged, as when it is adopted in place.
+    // The inventory counts an ASG with an empty owner as untagged too.
     for (const name of markers)
       if (name in target.tags)
-        compare("tags/" + name, target.tags[name], tags[name] ?? null);
+        compare(
+          "tags/" + name,
+          target.tags[name],
+          target.tags[name] === null && tags[name] === ""
+            ? null
+            : (tags[name] ?? null),
+        );
     if (target.location !== null && typeof resource.location === "string")
       compare("location", key(target.location), key(resource.location));
     return changes;

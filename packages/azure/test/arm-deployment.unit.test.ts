@@ -42,6 +42,13 @@ it("compares captured ownership markers on a recovered import", () => {
       { ...ordinary, recoveryMarkers },
     ),
   ).toBe(false);
+  const cleared = { "nsgfw-managed-by": "" };
+  expect(
+    armMatches(
+      { ...live, tags: cleared },
+      { ...ordinary, recoveryMarkers: cleared },
+    ),
+  ).toBe(true);
 });
 it("requires a single resource ETag for replacement and deletion and a create-only precondition for creation", async () => {
   const sendRequest = vi.fn<HttpClient["sendRequest"]>((request) =>
@@ -391,6 +398,16 @@ it("expects an ASG adopted in place untagged when its baseline holds a null mark
     tags: { "nsgfw-managed-by": null },
   };
   expect(armMatches(asg({ team: "legacy" }), baseline)).toBe(true);
+  // An empty value names no Instance.
+  expect(armMatches(asg({ "nsgfw-managed-by": "" }), baseline)).toBe(true);
+  expect(
+    armDifferences(asg({ "nsgfw-managed-by": "" }), {
+      ...baseline,
+      tags: { "nsgfw-managed-by": "instance" },
+    }),
+  ).toEqual([
+    { field: "tags/nsgfw-managed-by", deployed: '"instance"', azure: '""' },
+  ]);
   expect(
     armMatches(
       asg({ team: "legacy", "nsgfw-managed-by": "another-instance" }),

@@ -36,6 +36,16 @@ function incomplete(): never {
 function str(value: unknown) {
   return typeof value === "string" && value.length ? value : incomplete();
 }
+function tagValue(value: unknown) {
+  return typeof value === "string" ? value : incomplete();
+}
+/** The Instance a resource is marked with. An empty value names none. */
+function markedOwner(tags: Record<string, unknown>) {
+  const owner = Object.entries(tags).find(
+    ([name]) => name.toLowerCase() === "nsgfw-managed-by",
+  )?.[1];
+  return owner === undefined ? undefined : tagValue(owner) || undefined;
+}
 function bool(value: unknown) {
   return typeof value === "boolean" ? value : incomplete();
 }
@@ -255,12 +265,10 @@ export async function readNetworkInventory(
         )
       )
         incomplete();
-      const owner = Object.entries(record(row.tags ?? {})).find(
-        ([tag]) => tag.toLowerCase() === "nsgfw-managed-by",
-      )?.[1];
+      const owner = markedOwner(record(row.tags ?? {}));
       result.externalAsgs?.push({
         id: key,
-        ...(owner !== undefined && { owner: str(owner) }),
+        ...(owner && { owner }),
         members: [],
         ipv6OnlyMemberIds: [],
       });
@@ -276,9 +284,7 @@ export async function readNetworkInventory(
         if (known && known !== key) incomplete();
         subnetAssociations.set(subnetId, key);
       }
-      const owner = Object.entries(tags).find(
-        ([k]) => k.toLowerCase() === "nsgfw-managed-by",
-      )?.[1];
+      const owner = markedOwner(tags);
       const markers = Object.entries(tags).filter(([key]) =>
         ["nsgfw-zone", "nsgfw-managed-by", "nsgfw-version"].includes(
           key.toLowerCase(),
@@ -288,7 +294,10 @@ export async function readNetworkInventory(
         const snapshot = {
           ...(markers.length && {
             recoveryMarkers: Object.fromEntries(
-              markers.map(([key, value]) => [key.toLowerCase(), str(value)]),
+              markers.map(([key, value]) => [
+                key.toLowerCase(),
+                tagValue(value),
+              ]),
             ),
           }),
           id: str(row.id),
@@ -304,8 +313,7 @@ export async function readNetworkInventory(
             };
           }),
         };
-        if (typeof owner === "string")
-          (result.managedNsgs ??= []).push({ owner, snapshot });
+        if (owner) (result.managedNsgs ??= []).push({ owner, snapshot });
         else result.nsgs?.push(snapshot);
       }
       continue;
