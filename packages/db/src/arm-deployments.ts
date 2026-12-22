@@ -21,6 +21,7 @@ import type { Database } from "./index.js";
 import { auditTransaction } from "./audit-log.js";
 import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { recoveryStatus } from "./instance-recovery.js";
+import { retiredSubnetDeleted } from "./inventory-flags.js";
 import {
   hasDeploymentPlan,
   prepareDeployment,
@@ -888,6 +889,13 @@ async function runWrites(
       );
       for (const item of targets) {
         result = await verify(item.resource_id, armBaseline(item.checkpoint));
+        // A Retired NSG can outlive its subnet (ADR 0029). Azure must still
+        // show no subnet: one created again under this ID is Drift.
+        if (
+          result.status === "failed" &&
+          (await retiredSubnetDeleted(db, env, item.resource_id))
+        )
+          result = await verify(item.resource_id, null);
         if (result.status !== "confirmed") {
           result.reason =
             item.resource_id +

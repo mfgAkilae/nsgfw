@@ -378,3 +378,82 @@ it("ends the Deployment of a healthy Zone as deployed while another Zone waits w
     ).rows.map((r) => r.id),
   ).toEqual([blue.nsg, green.nsg, env.blue, env.green].sort());
 }, 60_000);
+
+it.each([
+  ["a complete read lacks its subnet", "deleted", true],
+  ["the read after it was incomplete", "incomplete", false],
+  ["its VNet moved", "moved", false],
+  ["its subnet was created again", "recreated", false],
+] as const)(
+  "judges a Deployment next to a Retired NSG when %s",
+  async (_, state, deployed) => {
+    const env = await environment();
+    const blue = await onboard(env, env.blue, "Blue");
+    const green = await onboard(env, env.green, "Green");
+    const restore = await app.inject({
+      url: "/api/versions/0/restore",
+      method: "POST",
+      headers: { origin },
+      cookies: env.owner,
+      payload: { head: 2, zoneIds: [blue.zoneId] },
+    });
+    expect(restore.statusCode, restore.body).toBe(201);
+    await readyPreview(env.owner);
+    const removal = (
+      await app.inject({
+        url: "/api/change-sets/current/preview",
+        cookies: env.owner,
+      })
+    ).json<{ setId: string; revision: number; token: string }>();
+    const committed = await post(app, env.owner, {
+      setId: removal.setId,
+      revision: removal.revision,
+      token: removal.token,
+      description: "Remove Blue",
+    });
+    expect(committed.statusCode, committed.body).toBe(201);
+    expect(await env.deploy()).toMatchObject({
+      version: 3,
+      status: "deployed",
+    });
+
+    const request = await edit(env.owner, "web", "Web", "create", {
+      action: "allow",
+      source: [anyAddress.id],
+      destination: [green.zoneId],
+    });
+    expect((await post(app, env.owner, request)).statusCode).toBe(201);
+    const subnet = env.fake.resources.get(env.blue);
+    if (state === "moved")
+      env.observation.managedNsgs = [
+        {
+          owner: "nsgfw",
+          snapshot: {
+            id: blue.nsg,
+            name: "nsg-blue",
+            subnetIds: [env.blue.replace("/spoke/", "/moved/")],
+            nicIds: [],
+            rules: [],
+          },
+        },
+      ];
+    await deleteSubnet(env, env.blue);
+    if (state === "incomplete") await saveNetworkRead(db, env.id, 1, null);
+    if (state === "recreated" && subnet)
+      env.fake.resources.set(env.blue, {
+        ...subnet,
+        properties: { ...subnet.properties, networkSecurityGroup: null },
+      });
+    const error = env.blue + ": Drift";
+    expect(await env.deploy()).toEqual({
+      version: 4,
+      status: deployed ? "deployed" : "failed",
+      error: deployed ? null : error,
+    });
+    expect(await env.writes(4)).toMatchObject([
+      { name: "nsg-green", kind: "updateNsg", status: "confirmed" },
+    ]);
+    expect(env.fake.resources.has(blue.nsg)).toBe(true);
+  },
+  60_000,
+);
