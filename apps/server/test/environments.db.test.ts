@@ -1346,6 +1346,147 @@ it("resumes a durable Terraform bootstrap after a lost receipt and bootstraps ne
   ]);
 });
 
+/** A Terraform Environment whose bootstrap pull request is open. */
+async function openBootstrap(name: string) {
+  const sub = randomUUID();
+  azure.groupInventory.mockResolvedValue({ groups: [], subscriptions: [sub] });
+  const response = await create({
+    ...groupInput("bootstrap-" + name),
+    deploymentMode: "Terraform",
+    terraform: {
+      owner: "test",
+      name,
+      baseBranch: "main",
+      pathPattern: "roots/{subscriptionId}",
+    },
+  });
+  expect(response.statusCode, response.body).toBe(201);
+  const env = environmentView.parse(response.json());
+  const fake = terraformGitFixture();
+  const jobs = terraformGithubJobs(db, tenantId, fake.git, { get: vi.fn() });
+  await jobs.deploy(tenantId, env.id);
+  const pull = fake.pulls.get(1);
+  const files = fake.revisions.get("merge-1");
+  if (!pull || !files) throw new Error("Missing bootstrap pull request");
+  return {
+    fake,
+    jobs,
+    pull,
+    files,
+    deploy: () => jobs.deploy(tenantId, env.id),
+    contract: "roots/" + sub + "/nsgfw.contract.json",
+    hcl: "roots/" + sub + "/nsgfw.tf",
+    backend: "roots/" + sub + "/backend.tf",
+    view: async () => (await list()).find((entry) => entry.id === env.id),
+    bootstrapped: async () =>
+      (
+        await db
+          .selectFrom("environment")
+          .select("terraform_bootstrapped")
+          .where("id", "=", env.id)
+          .executeTakeFirstOrThrow()
+      ).terraform_bootstrapped,
+    move: () =>
+      app.inject({
+        url: "/api/environments/" + env.id + "/settings",
+        method: "PATCH",
+        headers: { origin },
+        cookies: admin,
+        payload: { terraform: { baseBranch: "other" } },
+      }),
+  };
+}
+
+it("completes a Terraform bootstrap whose merged branch also got the operator's backend file", async () => {
+  const { jobs, pull, files, fake, deploy, backend, view, bootstrapped } =
+    await openBootstrap("extra-commit");
+  pull.headSha = "head-with-backend";
+  pull.state = "merged";
+  fake.revisions.set("merge-1", new Map([...files, [backend, "terraform {}"]]));
+  await deploy();
+  expect(await bootstrapped()).toBe(true);
+  expect((await view())?.terraformBootstrap).toMatchObject({
+    number: 1,
+    state: "merged",
+  });
+  expect((await view())?.terraformBootstrap?.rejected).toBeUndefined();
+  expect(await jobs.due()).toEqual([]);
+});
+
+it("shows a Terraform bootstrap that merged without the nsgfw files and opens a new one that restores them", async () => {
+  const {
+    pull,
+    files,
+    fake,
+    deploy,
+    contract,
+    hcl,
+    backend,
+    view,
+    bootstrapped,
+  } = await openBootstrap("changed-files");
+  // Someone edits the Data contract and deletes the default HCL on the branch.
+  const merged = new Map([...files, [backend, "terraform {}"]]);
+  merged.set(contract, "{}");
+  merged.delete(hcl);
+  pull.headSha = "head-with-changes";
+  pull.state = "merged";
+  fake.revisions.set("merge-1", merged);
+  fake.revisions.set("main", merged);
+  await deploy();
+  expect(await bootstrapped()).toBe(false);
+  expect((await view())?.terraformBootstrap).toMatchObject({
+    number: 1,
+    state: "merged",
+    rejected: { number: 1, files: [contract, hcl] },
+  });
+  await deploy();
+  expect(fake.pulls.size).toBe(2);
+  // The error stays in sight until a bootstrap completes.
+  expect((await view())?.terraformBootstrap).toMatchObject({
+    number: 2,
+    state: "open",
+    rejected: { number: 1, files: [contract, hcl] },
+  });
+  const [, restore] = fake.git.publish.mock.calls.map((call) => call[1]);
+  expect(restore?.addOnly).toBe(false);
+  expect(restore?.files).toEqual(files);
+  const second = fake.pulls.get(2);
+  if (!second) throw new Error("Missing second bootstrap");
+  second.state = "merged";
+  await deploy();
+  expect(await bootstrapped()).toBe(true);
+  expect((await view())?.terraformBootstrap?.rejected).toBeUndefined();
+});
+
+it("keeps a replaced HCL file when a new Terraform bootstrap restores the Data contract", async () => {
+  const { pull, files, fake, deploy, contract, hcl } =
+    await openBootstrap("replaced-hcl");
+  const merged = new Map(files);
+  merged.set(contract, "{}");
+  merged.set(hcl, "# the operator's HCL");
+  pull.headSha = "head-with-changes";
+  pull.state = "merged";
+  fake.revisions.set("merge-1", merged);
+  fake.revisions.set("main", merged);
+  await deploy();
+  await deploy();
+  expect([...(fake.git.publish.mock.calls[1]?.[1].files.keys() ?? [])]).toEqual(
+    [contract],
+  );
+});
+
+it("moves a Terraform Environment to another base branch after its bootstrap merged without the nsgfw files", async () => {
+  const { pull, fake, deploy, move, view } = await openBootstrap("moved");
+  pull.headSha = "head-with-changes";
+  pull.state = "merged";
+  fake.revisions.set("merge-1", new Map());
+  await deploy();
+  const moved = await move();
+  expect(moved.statusCode, moved.body).toBe(204);
+  expect((await view())?.terraformBootstrap).toBeUndefined();
+});
+
 it("retires an unscoped legacy Terraform bootstrap with upstream auto-merge before rebootstrap", async () => {
   const old = randomUUID(),
     next = randomUUID();

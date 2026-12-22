@@ -333,6 +333,18 @@ export function Environments({
                   )}
                 </p>
               )}
+              {env.terraformBootstrap?.rejected && (
+                <p role="alert">
+                  <a href={env.terraformBootstrap.rejected.url}>
+                    {t("bootstrapPullRequest")} #
+                    {env.terraformBootstrap.rejected.number}
+                  </a>
+                  :{" "}
+                  {t("bootstrapRejected", {
+                    files: env.terraformBootstrap.rejected.files.join(", "),
+                  })}
+                </p>
+              )}
               <Report check={env.check} />
               {env.terraform && (
                 <TerraformContractFiles environmentId={env.id} />

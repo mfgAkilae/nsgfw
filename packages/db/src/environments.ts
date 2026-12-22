@@ -23,6 +23,9 @@ export interface TerraformBootstrapReceipt {
 
 export interface TerraformBootstrapState {
   completed: string[];
+  /** The last bootstrap pull request, merged without these files of nsgfw or
+   * with another Data contract. */
+  rejected?: { number: number; url: string; files: string[] };
   intent?: {
     repository: Pick<
       TerraformSettings,
@@ -32,6 +35,8 @@ export interface TerraformBootstrapState {
     pathPattern: string;
     branch: string;
     files: Record<string, string>;
+    /** Write the Data contracts over those that a rejected bootstrap left. */
+    restore?: true;
   };
 }
 
@@ -126,7 +131,12 @@ export async function environmentCatalog(
       deploymentMode: row.deployment_mode,
       asgPattern: row.asg_pattern,
       ...(row.terraform_bootstrap_pr && {
-        terraformBootstrap: row.terraform_bootstrap_pr,
+        terraformBootstrap: {
+          ...row.terraform_bootstrap_pr,
+          ...(row.terraform_bootstrap_state?.rejected && {
+            rejected: row.terraform_bootstrap_state.rejected,
+          }),
+        },
       }),
       ...(row.terraform_settings && { terraform: row.terraform_settings }),
       ...(row.repository_allows_auto_merge !== null && {

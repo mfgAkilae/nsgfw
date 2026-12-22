@@ -20,6 +20,8 @@ export const environmentMessages = {
     azureDevOpsRepository: "Azure DevOps repository",
     baseBranch: "Base branch",
     bootstrapPullRequest: "Bootstrap pull request",
+    bootstrapRejected:
+      "It merged without the nsgfw content of these files: {files}. nsgfw opens a new pull request that restores them.",
     terraformPathPatternLabel: "Terraform root path pattern",
     terraformPathPattern:
       "Use a subscription ID placeholder in the root path for multiple or dynamic subscriptions.",
@@ -92,6 +94,8 @@ export const environmentMessages = {
     azureDevOpsRepository: "Azure DevOps Repository",
     baseBranch: "Base Branch",
     bootstrapPullRequest: "Bootstrap Pull Request",
+    bootstrapRejected:
+      "Er wurde ohne den nsgfw-Inhalt dieser Dateien gemergt: {files}. nsgfw öffnet einen neuen Pull Request, der sie wiederherstellt.",
     terraformPathPatternLabel: "Terraform Root Path Pattern",
     terraformPathPattern:
       "Verwende einen Subscription-ID-Platzhalter im Root Path für mehrere oder dynamische Subscriptions.",
