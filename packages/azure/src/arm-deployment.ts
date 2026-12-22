@@ -448,15 +448,31 @@ export function deploymentArm(
 ) {
   const pipeline = armPipeline(credential);
   const read = azureRead(credential, budget, transport);
+  function valid(id: string, pattern: RegExp) {
+    return (
+      pattern.test(id) && !id.split("/").some((p) => p === "." || p === "..")
+    );
+  }
   function resourceUrl(id: string) {
     if (
-      !/^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Network\/(?:(?:networkSecurityGroups|applicationSecurityGroups|networkInterfaces)\/[\w.-]+|virtualNetworks\/[\w.-]+\/subnets\/[\w.-]+)$/iu.test(
+      !valid(
         id,
-      ) ||
-      id.split("/").some((p) => p === "." || p === "..")
+        /^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Network\/(?:(?:networkSecurityGroups|applicationSecurityGroups|networkInterfaces)\/[\w.-]+|virtualNetworks\/[\w.-]+\/subnets\/[\w.-]+)$/iu,
+      )
     )
       throw new Error("Invalid network resource ID.");
     return new URL(arm + id + "?api-version=2026-01-01");
+  }
+  // The interface of a uniform scale set or AKS node belongs to its compute
+  // resource, which only its owner changes. resourceUrl, and so every write,
+  // refuses it.
+  function readUrl(id: string) {
+    return valid(
+      id,
+      /^\/subscriptions\/[a-f\d-]{36}\/resourceGroups\/[\p{L}\p{N}_.()-]+\/providers\/Microsoft\.Compute\/virtualMachineScaleSets\/[\w.-]+\/virtualMachines\/[\w.-]+\/networkInterfaces\/[\w.-]+$/iu,
+    )
+      ? new URL(arm + id + "?api-version=2018-10-01")
+      : resourceUrl(id);
   }
   async function request(
     url: URL,
@@ -620,7 +636,7 @@ export function deploymentArm(
       }
     },
     async get(id: string) {
-      const { response } = await request(resourceUrl(id), "GET");
+      const { response } = await request(readUrl(id), "GET");
       if (response.status === 404) return null;
       if (response.status !== 200)
         throw new ArmFailure("Incomplete ARM resource read.", 1000);

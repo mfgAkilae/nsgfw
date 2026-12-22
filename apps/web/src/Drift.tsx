@@ -242,6 +242,7 @@ export function Drift({
               <p role="status">{t("driftQueued")}</p>
             )}
             {active.deleted && <p role="status">{t("driftNicDeleted")}</p>}
+            {active.scaleSet && <p role="status">{t("driftScaleSet")}</p>}
             {active.handover && <p role="status">{t("driftAsgHandover")}</p>}
             {active.asgPair && (
               <p role="status">{t("driftOverwriteAsgPair")}</p>

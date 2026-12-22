@@ -787,9 +787,9 @@ export async function driftReport(
     const restored = (group ? (groups.get(group) ?? []) : []).filter(
       restorable,
     );
-    // A private endpoint member, a deleted network interface and a Managed
-    // ASG adopted in place without marker have no Overwrite (ADR 0006): the
-    // tool cannot write them.
+    // A private endpoint or scale-set member, a deleted network interface and
+    // a Managed ASG adopted in place without marker have no Overwrite (ADR
+    // 0006): the tool cannot write them.
     const overwritable =
       !memberKind(row.kind) ||
       (!(member && "privateEndpoint" in member) &&
@@ -824,6 +824,7 @@ export async function driftReport(
             zones: scoped.map((zone) => zone.name),
             ...(row.kind === "nic" &&
               deletedNic(row) && { deleted: true as const }),
+            ...(member && "scaleSet" in member && { scaleSet: true as const }),
             ...(handover && { handover: true as const }),
             ...(asgPair && { asgPair: true as const }),
             ...(row.kind === "nic" &&

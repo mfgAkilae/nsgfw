@@ -175,6 +175,45 @@ it.each(["networkSecurityGroups", "applicationSecurityGroups"])(
   },
 );
 
+it("reads a scale-set interface and refuses every write to it", async () => {
+  const nic =
+    "/subscriptions/00221100-0000-4000-8000-00000000f001/resourcegroups/review/providers/microsoft.compute/virtualmachinescalesets/pool/virtualmachines/0/networkinterfaces/pool-nic";
+  const sendRequest = vi.fn<HttpClient["sendRequest"]>((request) =>
+    Promise.resolve({
+      request,
+      status: 200,
+      headers: createHttpHeaders({ etag: '"rev"' }),
+      bodyAsText: JSON.stringify({ id: nic, properties: {} }),
+    }),
+  );
+  const arm = deploymentArm(
+    fakeCredential,
+    { run: async (_scope, send) => (await send()).value },
+    { sendRequest },
+  );
+  const live = await arm.get(nic);
+  expect(live).toMatchObject({ id: nic, etag: '"rev"' });
+  expect(sendRequest.mock.calls.map(([r]) => r.url)).toEqual([
+    "https://management.azure.com" + nic + "?api-version=2018-10-01",
+  ]);
+  const membership = { kind: "nic" as const, asgs: [], managed: [] };
+  await expect(arm.write(nic, live, membership)).rejects.toThrow(
+    "Invalid network resource ID.",
+  );
+  await expect(arm.write(nic, live, null)).rejects.toThrow(
+    "Invalid network resource ID.",
+  );
+  for (const other of [
+    nic.replace("/pool-nic", "/.."),
+    nic.replace(/\/networkinterfaces\/.*/, ""),
+    nic + "/ipconfigurations/ip",
+  ])
+    await expect(arm.get(other)).rejects.toThrow(
+      "Invalid network resource ID.",
+    );
+  expect(sendRequest).toHaveBeenCalledOnce();
+});
+
 it("reports a Managed ASG on an IPv6 IP configuration as Drift and takes only that ASG off again", () => {
   const group = (name: string) =>
     "/subscriptions/00221100-0000-4000-8000-00000000f001/resourcegroups/review/providers/microsoft.network/applicationsecuritygroups/" +

@@ -954,6 +954,159 @@ it("finds a network interface the tool never wrote in a Managed ASG through the 
   ).toHaveLength(1);
 }, 60000);
 
+it("reports a scale-set interface in a Managed ASG as Drift the tool never writes, and the rest of the Environment stays checked and overwritable", async () => {
+  const { fake, jobs, drift, sent } = await estate();
+  await publish(1, v1);
+  await deploy(jobs, 1, "deployed");
+  await drift.observe(tenantId, envId);
+  const {
+    rows: [instance],
+  } = await sql<{ id: string }>`select id from nsgfw_instance`.execute(db);
+  if (!instance) throw Error("Missing Instance");
+  const group = "/subscriptions/" + subscriptionId + "/resourcegroups/test";
+  const scaleSetNic =
+    group +
+    "/providers/microsoft.compute/virtualmachinescalesets/pool/virtualmachines/0/networkinterfaces/pool-nic";
+  const configs = (ip: string, asgs: string[]) => [
+    {
+      name: "primary",
+      properties: {
+        privateIPAddress: ip,
+        privateIPAddressVersion: "IPv4",
+        subnet: { id: zone.subnetId },
+        applicationSecurityGroups: asgs.map((id) => ({ id })),
+      },
+    },
+  ];
+  fake.resources.set(scaleSetNic, {
+    id: scaleSetNic,
+    etag: '"pool"',
+    location: "eastus",
+    properties: {
+      provisioningState: "Succeeded",
+      ipConfigurations: configs("10.0.0.9", [asgId("admins")]),
+    },
+  });
+  const row = (id: string, type: string, properties: object, tags = {}) => ({
+    id,
+    name: id.split("/").at(-1),
+    type,
+    location: "eastus",
+    properties,
+    tags,
+  });
+  const listed = (app1: string[]) => {
+    fake.inventoryRows.splice(
+      0,
+      Infinity,
+      row(
+        "/subscriptions/" + subscriptionId,
+        "microsoft.resources/subscriptions",
+        {},
+      ),
+      row(group, "microsoft.resources/subscriptions/resourcegroups", {}),
+      ...["admins", "batch"].map((name) =>
+        row(
+          asgId(name),
+          "microsoft.network/applicationsecuritygroups",
+          {},
+          { "nsgfw-managed-by": instance.id },
+        ),
+      ),
+      row(external, "microsoft.network/applicationsecuritygroups", {}),
+      row(zone.vnetId, "microsoft.network/virtualnetworks", {
+        virtualNetworkPeerings: [],
+        addressSpace: { addressPrefixes: ["10.0.0.0/16"] },
+        subnets: [zone, data].map((z) => ({
+          id: z.subnetId,
+          name: z.subnetId.split("/").at(-1),
+          properties: {
+            addressPrefix: z.prefixes[0],
+            networkSecurityGroup: { id: z.managedNsgId },
+            privateEndpointNetworkPolicies: "Enabled",
+          },
+        })),
+      }),
+      ...Object.entries(ips).map(([name, ip]) =>
+        row(nicId(name), "microsoft.network/networkinterfaces", {
+          enableIPForwarding: false,
+          ipConfigurations: configs(
+            ip,
+            { "vm-web1": [asgId("admins")], "vm-web2": [asgId("batch")] }[
+              name
+            ] ?? app1,
+          ),
+        }),
+      ),
+      row(
+        scaleSetNic,
+        "microsoft.compute/virtualmachinescalesets/virtualmachines/networkinterfaces",
+        {
+          enableIPForwarding: false,
+          ipConfigurations: configs("10.0.0.9", [asgId("admins")]),
+        },
+      ),
+    );
+  };
+  listed([]);
+  const dataNsg = fake.resources.get(data.managedNsgId);
+  if (!dataNsg) throw Error("Missing NSG");
+  dataNsg.properties.securityRules = [];
+  await poll(drift, fake, data.managedNsgId);
+  expect(
+    (
+      await sql`select unavailable,polled_through>now()-interval '1 minute' polled from drift_check where environment_id=${envId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ unavailable: false, polled: true }]);
+  const editor = randomUUID(),
+    cookies = await session(editor, false);
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},'instance','user',${editor},'editor','test')`.execute(
+    db,
+  );
+  const shown = await report(cookies);
+  expect(shown.unavailable).toEqual([]);
+  const member = finding(shown, scaleSetNic);
+  expect(member).toMatchObject({
+    kind: "nic",
+    canResolve: false,
+    scaleSet: true,
+    zones: [zone.name],
+    differences: [
+      { field: asgField("admins"), deployed: "false", azure: "true" },
+    ],
+  });
+  expect(member).not.toHaveProperty("overwrites");
+  expect((await overwrite(cookies, member)).statusCode).toBe(409);
+  // The NSG in the same VNet does not wait for a membership nsgfw cannot end.
+  sent.length = 0;
+  const nsg = await overwrite(cookies, finding(shown, data.managedNsgId));
+  expect(nsg.statusCode, nsg.body).toBe(202);
+  await settleOverwrites(jobs);
+  // A membership Overwrite in the VNet leaves the scale-set interface alone.
+  nic(fake, "vm-app1").set(asgId("admins"));
+  listed([external, asgId("admins")]);
+  await poll(drift, fake, nicId("vm-app1"));
+  expect((await drifts()).map((d) => d.resource_id)).toEqual([
+    scaleSetNic,
+    nicId("vm-app1"),
+  ]);
+  const app1 = finding(await report(cookies), nicId("vm-app1"));
+  expect(app1).toMatchObject({
+    canResolve: true,
+    overwrites: [nicId("vm-app1")],
+  });
+  const membership = await overwrite(cookies, app1);
+  expect(membership.statusCode, membership.body).toBe(202);
+  await settleOverwrites(jobs);
+  expect((await overwriteWrites()).map((w) => [w.resource, w.status])).toEqual([
+    [data.managedNsgId, "confirmed"],
+    [nicId("vm-app1"), "confirmed"],
+  ]);
+  expect(sent).toEqual([{ nic: nicId("vm-app1"), asgs: [external] }]);
+}, 60000);
+
 it("restores every drifted membership of the VNet in one member-step plan, so a deny never lapses in between", async () => {
   const { fake, jobs, drift, sent } = await estate();
   // x may not reach y and p may not reach q; the VNet reaches the rest.
