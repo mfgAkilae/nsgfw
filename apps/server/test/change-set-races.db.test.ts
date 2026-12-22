@@ -426,3 +426,76 @@ it("conflicts when a Rule moved out of its Folder meets a concurrent placement i
   ).json<{ conflicts: { kind: string; entity_id: string; peer: string }[] }>();
   expect(report.conflicts).toMatchObject([{ kind: "folder", peer: "R" }]);
 }, 60000);
+
+const folderOrder = ({ rules, ruleFolders }: RuleWorkspace) =>
+  rules.map(({ id }) => (ruleFolders?.[id] ? id + "@" + ruleFolders[id] : id));
+
+it.each([
+  { verb: "create", choice: "below", expected: ["A@F", "M", "P", "R"] },
+  { verb: "move", choice: "below", expected: ["A@F", "M", "P", "R"] },
+  { verb: "move", choice: "above", expected: ["A@F", "R@F", "M", "P"] },
+] as const)(
+  "resolves the position of a Rule that the draft put into a Folder by $verb: $choice",
+  async ({ verb, choice, expected }) => {
+    const owner = await session("owner"),
+      other = await session("other");
+    await policy(owner);
+    await rule(owner, baseRule("P", "deny"), "create");
+    for (const id of verb === "create" ? ["A", "M"] : ["A", "M", "R"])
+      await rule(owner, baseRule(id), "create");
+    const created = await folderAction(owner, {
+      action: "create",
+      name: "F",
+      before: { kind: "rule", id: "A" },
+    });
+    const folderId = created.folders?.[0]?.id;
+    if (!folderId) throw new Error("Missing Folder");
+    await folderAction(owner, { action: "place", ids: ["A"], folderId });
+    await commit(owner);
+    if (verb === "create") {
+      const response = await app.inject({
+        url: "/api/rules/R",
+        cookies: other,
+        method: "PUT",
+        headers: { origin },
+        payload: {
+          verb,
+          rule: baseRule("R"),
+          after: "A",
+          token: (await workspace(other)).token,
+        },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+    } else
+      await ruleAction(other, { verb, ids: ["R"], target: "A", side: "after" });
+    await ruleAction(owner, {
+      verb: "move",
+      ids: ["P"],
+      target: "M",
+      side: "after",
+    });
+    await commit(owner);
+    const path = "/api/change-sets/current/conflicts";
+    const report = (await app.inject({ url: path, cookies: other })).json<{
+      token: string;
+      revision: number;
+      conflicts: { id: string }[];
+    }>();
+    expect(report.conflicts).toMatchObject([
+      { kind: "position", entity_id: "R", peer: "P" },
+    ]);
+    const resolved = await app.inject({
+      url: path + "/" + String(report.conflicts[0]?.id),
+      cookies: other,
+      method: "POST",
+      headers: { origin },
+      payload: { choice, revision: report.revision, token: report.token },
+    });
+    expect(resolved.statusCode, resolved.body).toBe(204);
+    const want = expected.map((id) => id.replace("@F", "@" + folderId));
+    expect(folderOrder(await workspace(other))).toEqual(want);
+    await commit(other);
+    expect(folderOrder(await workspace(owner))).toEqual(want);
+  },
+  60_000,
+);
