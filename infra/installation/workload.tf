@@ -11,6 +11,21 @@ variable "alert_mail" {
   })
   default = null
 }
+variable "github_app" {
+  description = "GitHub App for Terraform Environments on GitHub: its App ID and the Key Vault secret URI of its private key."
+  type = object({
+    app_id         = string
+    key_secret_uri = string
+  })
+  default = null
+  validation {
+    condition = var.github_app == null ? true : (
+      can(regex("^[A-Za-z0-9._-]+$", var.github_app.app_id)) &&
+      can(regex("(?i)^https://[a-z0-9-]+[.]vault[.]azure[.]net/secrets/[a-z0-9-]+(/[a-f0-9]{32})?$", var.github_app.key_secret_uri))
+    )
+    error_message = "Set the App ID and the HTTPS Key Vault secret URI of the private key together."
+  }
+}
 variable "preview_tuning" {
   description = "Optional Preview debounce, Rule write admission and database pool size per replica (issue 212). Unset values keep 150 ms, four writes and ten connections."
   type = object({
@@ -150,6 +165,9 @@ resource "azurerm_container_app" "instance" {
           NSGFW_SMTP_PORT            = tostring(var.alert_mail.smtp_port)
           NSGFW_SMTP_USER            = var.alert_mail.smtp_user
           NSGFW_SMTP_PASSWORD_SECRET = var.alert_mail.smtp_password_secret
+          }, var.github_app == null ? {} : {
+          NSGFW_GITHUB_APP_ID         = var.github_app.app_id
+          NSGFW_GITHUB_APP_KEY_SECRET = var.github_app.key_secret_uri
           }, var.restore == null ? {} : {
           NSGFW_RESTORE_MARKER = "${var.restore.source_server_id} ${var.restore.time_utc}"
         })
