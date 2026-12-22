@@ -296,3 +296,69 @@ it.each(["moved", "moved away", "deleted"] as const)(
     expect(replayRules(head, result.normalized)).toEqual(result.rules);
   },
 );
+
+it.each([
+  {
+    name: "the end of its Folder",
+    order: ["p", "a", "IN", "OUT", "x"],
+    position: 1,
+    members: ["a"],
+  },
+  {
+    name: "a Folder that was empty",
+    order: ["p", "IN", "OUT", "x"],
+    position: 1,
+    members: [],
+  },
+  {
+    name: "the start of the next Folder",
+    order: ["p", "OUT", "IN", "a", "x"],
+    position: 1,
+    members: ["a"],
+  },
+])(
+  "keeps the order of an outside placement at $name",
+  ({ order, position, members }) => {
+    const placed = ["IN", "OUT"];
+    const base = order
+      .filter((id) => !placed.includes(id))
+      .map((id) => make(id));
+    const operations = order.flatMap((id, index) =>
+      placed.includes(id)
+        ? [op("create", make(id), order[index - 1], order[index + 1])]
+        : [],
+    );
+    const folder = { id: "1", name: "Network", position };
+    const membership = Object.fromEntries(members.map((id) => [id, "1"]));
+    const result = rebaseRules(base, base, operations, {
+      head: { folders: [folder], membership },
+      ours: {
+        folders: [
+          {
+            ...folder,
+            position: order.findIndex(
+              (id) => id === "IN" || members.includes(id),
+            ),
+          },
+        ],
+        membership: { ...membership, IN: "1" },
+      },
+    });
+    expect(result.rules.map((rule) => rule.id)).toEqual(order);
+    expect(replayRules(base, result.normalized)).toEqual(result.rules);
+  },
+);
+
+it("keeps an outside placement between the former members of a removed Folder", () => {
+  const base = [make("a"), make("b"), make("x")];
+  const result = rebaseRules(
+    base,
+    base,
+    [op("create", make("OUT"), "a", "b")],
+    {
+      head: { folders: [], membership: { a: "1", b: "1" } },
+      ours: { folders: [], membership: {} },
+    },
+  );
+  expect(result.rules.map((rule) => rule.id)).toEqual(["a", "OUT", "b", "x"]);
+});

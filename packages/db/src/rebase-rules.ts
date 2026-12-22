@@ -66,7 +66,7 @@ export function rebaseRules(
   const folderRank = new Map(
     layout?.head.folders.map((folder, index) => [folder.id, index]),
   );
-  const placementRank = new Map<string, number>();
+  const landing = new Map<string, string>();
   const lastMember = new Map<string, string>();
   const beforeFolder = new Map<string, string | null>();
   let preceding: string | null = null;
@@ -122,10 +122,10 @@ export function rebaseRules(
     const anchorFolder = anchor && layout?.head.membership[anchor];
     const after = target
       ? (ownAnchor.get(target) ?? beforeFolder.get(target) ?? null)
-      : anchorFolder
+      : anchorFolder && folderRank.has(anchorFolder)
         ? (lastMember.get(anchorFolder) ?? anchor)
         : anchor;
-    if (target) placementRank.set(rule.id, folderRank.get(target) ?? 0);
+    if (target) landing.set(rule.id, target);
     const group = groups.get(after) ?? [];
     group.push(value);
     groups.set(after, group);
@@ -138,14 +138,27 @@ export function rebaseRules(
           !!(folder && !target) || placement.placement_folder_lost || null,
       });
   }
-  // An outside placement and the start of the next Folder can share a gap.
-  // Keep the outside placement ahead of the Folder's first new member.
-  const following = (id: string | null) =>
-    (groups.get(id) ?? []).toSorted(
-      (left, right) =>
-        (placementRank.get(left.id) ?? -1) -
-        (placementRank.get(right.id) ?? -1),
-    );
+  // Placements outside every Folder can share a gap with new members of several
+  // Folders. New members of the preceding Rule's own Folder come first, and a
+  // Folder that continues below the gap comes last. A Folder whose members are
+  // all new keeps its place in the draft relative to the outside placements.
+  const following = (id: string | null) => {
+    const own = id === null ? undefined : layout?.head.membership[id];
+    let outside = -1;
+    return (groups.get(id) ?? [])
+      .map((rule) => {
+        const folder = landing.get(rule.id);
+        if (!folder) return { rule, rank: outside };
+        if (folder === own) return { rule, rank: -2 };
+        const rank = folderRank.get(folder) ?? 0;
+        if (lastMember.has(folder))
+          return { rule, rank: folderRank.size + rank };
+        outside = rank + 0.5;
+        return { rule, rank };
+      })
+      .toSorted((left, right) => left.rank - right.rank)
+      .map(({ rule }) => rule);
+  };
   const rules = following(null);
   for (const row of head) {
     const value = retained.get(row.id);
