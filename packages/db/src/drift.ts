@@ -185,6 +185,8 @@ async function watchList(
   // PostgreSQL checks grants when it plans, and an ARM worker role may hold
   // none on terraform_stage.
   const inflight = terraform ? writeInflight("a") : sql`a.status='inflight'`;
+  // An open finding is read in every poll: an Overwrite needs a check that is
+  // newer than the last request (ADR 0026).
   const confirmed = await sql<Resource>`
     with writes as (
       select lower(resource_id) as id, bool_or(${inflight}) as active,
@@ -194,7 +196,8 @@ async function watchList(
       group by lower(resource_id)
     )
     select lower(s.resource_id) as id,s.kind,${deployedArmCheckpoint} as baseline,
-      coalesce(w.active,false) as active,coalesce(w.recent,false) as recent
+      coalesce(w.active,false) as active,coalesce(w.recent,false) or exists(select from resource_drift d
+        where d.environment_id=s.environment_id and d.kind=s.kind and d.resource_id=lower(s.resource_id)) as recent
     from deployed_state s left join writes w on w.id=lower(s.resource_id)
     where s.environment_id=${env} and ${baseline}
   `.execute(db);
@@ -226,6 +229,7 @@ async function watchList(
   const current = await zones(db, tenant, env);
   const resources = new Map(confirmed.rows.map((r) => [r.id, r]));
   for (const { drifted, ...row } of members.rows) {
+    if (drifted) row.recent = true;
     if (inventory) {
       const observed = inventory.members.get(row.id);
       row.member ??= observed?.member ?? null;
@@ -235,7 +239,6 @@ async function watchList(
           ? row.baseline.asgs.map((a) => a.toLowerCase()).sort()
           : [];
       if (
-        drifted ||
         (row.kind === "nic" &&
           (!isDeepStrictEqual(observed?.asgs ?? [], deployed) ||
             !!observed?.ipv6.length)) ||

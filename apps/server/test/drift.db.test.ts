@@ -571,6 +571,11 @@ it("detects only verified checkpoint differences and applies current REST scope 
   );
   expect((await app.inject({ url: endpoint, cookies })).statusCode).toBe(403);
   await grant();
+  const kept = (await report()).resources;
+  expect(kept).toContainEqual({
+    ...drifted[0],
+    checkedAt: expect.any(String) as unknown,
+  });
   fake.flags.reader = false;
   await advance();
   const reads = fake.history.length;
@@ -580,7 +585,7 @@ it("detects only verified checkpoint differences and applies current REST scope 
   expect(unavailable.unavailable).toEqual([
     { environmentId: envId, environmentName: "Versions" },
   ]);
-  expect(unavailable.resources).toContainEqual(drifted[0]);
+  expect(unavailable.resources).toEqual(kept);
 
   await restartServer("app", {});
   const restarted = openDatabase(address.href);
@@ -965,6 +970,116 @@ it("admits the scoped editor once and restores the reviewed NSG with its latest 
   expect(await history()).toEqual([]);
   expect((await visibleAudit()).some((row) => row.subject === nsg)).toBe(false);
 });
+
+/** Deployed since days, so neither Resource Graph changes nor a recent write
+ * make a poll read the NSG again. */
+async function settled(status: string) {
+  await seedDeploymentView(db, tenantId, envId, zone.id, zone.vnetId, {
+    nsg,
+    subnet,
+  });
+  await sql`update arm_deployment set status=${status},error=null,write_order_recorded=true where environment_id=${envId}`.execute(
+    db,
+  );
+  await sql`update arm_resource_write set status='confirmed',confirmed_at=now()-interval '3 days',retry_started_at=now()-interval '3 days',
+    target=${JSON.stringify(target)}::jsonb where environment_id=${envId}`.execute(
+    db,
+  );
+}
+
+it("accepts another Overwrite of open NSG Drift after the first one was superseded", async () => {
+  const { jobs, live } = await setup();
+  await settled("deployed");
+  live(nsg).properties.securityRules = [];
+  await jobs().observe(tenantId, envId);
+  const editor = randomUUID(),
+    cookies = await session(editor, false);
+  await sql`insert into scope_assignment(tenant_id,scope,kind,principal_id,role,assigned_by) values(${tenantId},'instance','user',${editor},'editor','test')`.execute(
+    db,
+  );
+  const finding = async () => {
+    const item = (await app.inject({ url: endpoint, cookies }))
+      .json<DriftReport>()
+      .resources.find((r) => r.resourceId === nsg);
+    if (!item) throw Error("Missing Drift finding");
+    return item;
+  };
+  const send = async () =>
+    (
+      await app.inject({
+        method: "POST",
+        url: endpoint + "/overwrite",
+        headers: { origin },
+        cookies,
+        payload: {
+          environmentId: envId,
+          resourceId: nsg,
+          checkedAt: (await finding()).checkedAt,
+        },
+      })
+    ).statusCode;
+  const { detectedAt } = await finding();
+  expect(await send()).toBe(202);
+  // A Commit queues a newer Deployment before the worker dispatches.
+  const {
+    rows: [last],
+  } = await sql<{
+    version: number;
+  }>`select max(version) version from arm_deployment where environment_id=${envId}`.execute(
+    db,
+  );
+  if (!last) throw Error("Missing Deployment");
+  const next = last.version + 1,
+    setId = randomUUID();
+  await db.transaction().execute(async (trx) => {
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${editor},${last.version},1)`.execute(
+      trx,
+    );
+    await sql`insert into rule_base_version values(${next})`.execute(trx);
+    await sql`insert into version_commit(number,set_id,revision,edit_token,actor_name,description,ticket,engine_version,tool_path_review)
+      values(${next},${setId},1,'fixture','Network editor','Another change','TEST','test',jsonb_build_object('reviewKey', repeat('0',64)))`.execute(
+      trx,
+    );
+    await sql`insert into arm_deployment(environment_id,version,status) values(${envId},${next},'queued') on conflict do nothing`.execute(
+      trx,
+    );
+  });
+  await dispatchOverwrites(db, envId, () => Promise.resolve(), false);
+  expect(
+    (
+      await sql`select consumed,(select count(*)::int from arm_resource_write where id like 'overwrite/%') writes from drift_overwrite`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ consumed: true, writes: 0 }]);
+  await sql`update arm_deployment set status='deployed' where environment_id=${envId} and version=${next}`.execute(
+    db,
+  );
+  await advance();
+  await jobs().observe(tenantId, envId);
+  expect(await finding()).toMatchObject({ canResolve: true, detectedAt });
+  expect(await send()).toBe(202);
+}, 30000);
+
+it("overwrites removed marker tags automatically once the Deployment that held it back has ended", async () => {
+  const { jobs, live } = await setup();
+  await settled("running");
+  await sql`update environment set automatic_overwrite=true where id=${envId}`.execute(
+    db,
+  );
+  live(nsg).tags = { owner: "outside" };
+  await jobs().observe(tenantId, envId);
+  const queued = async () =>
+    (await sql`select resource_id,automatic from drift_overwrite`.execute(db))
+      .rows;
+  expect(await queued()).toEqual([]);
+  await sql`update arm_deployment set status='deployed' where environment_id=${envId}`.execute(
+    db,
+  );
+  await advance();
+  await jobs().observe(tenantId, envId);
+  expect(await queued()).toEqual([{ resource_id: nsg, automatic: true }]);
+}, 30000);
 
 it.each([
   "automatic",
