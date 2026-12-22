@@ -69,15 +69,31 @@ export async function refreshRuleHits(
         measured = eligible.length
           ? await withFlowQuerySlot(trx, () => read(eligible, days, now))
           : { rows: [], completeGroups: [] };
-        if (!measured) return; // A later sweep can take a free query slot.
+        if (!measured) delay = 0; // The next sweep can take a free query slot.
       } catch (error) {
         if (error instanceof AzureReadDeferred)
           delay = Math.max(delay, error.retryMs);
         // Preserve the last successful measurement through timeouts and partial responses.
         console.warn("Rule hits refresh failed for Environment " + id);
       }
-      let result = previous?.result ?? [];
-      if (measured) {
+      let result: ZoneHits[];
+      if (!measured) {
+        // A deployed Rule without a measurement in one Zone needs its null
+        // here. Without it, the total of the other Zones looks complete.
+        result = eligible.map((zone) => {
+          const kept = new Map(
+            previous?.result.find((entry) => sameResources(entry.zone, zone))
+              ?.rules,
+          );
+          const ids = [...(bindings.get(zone.id)?.values() ?? [])]
+            .flat()
+            .map(({ id }) => id);
+          return {
+            zone,
+            rules: [...new Set(ids)].map((id) => [id, kept.get(id) ?? null]),
+          };
+        });
+      } else {
         const { rows: counts, completeGroups } = measured;
         const byGroup = new Map<string, typeof counts>();
         for (const row of counts) {
@@ -176,6 +192,14 @@ export async function refreshRuleHits(
   }
 }
 
+function sameResources(left: Zone, right: Zone) {
+  return (
+    left.id === right.id &&
+    left.subnetId.toLowerCase() === right.subnetId.toLowerCase() &&
+    left.managedNsgId.toLowerCase() === right.managedNsgId.toLowerCase()
+  );
+}
+
 function bounds(row: RuleHitRow) {
   return {
     first: row.oldest < row.intervalStart ? row.oldest : row.intervalStart,
@@ -227,22 +251,28 @@ export async function visibleRuleHits(
     [...visible].map((id) => [id, null]),
   );
   if (!identity || !visible.size) return Object.fromEntries(hits);
-  const { rows } = await sql<{ zone: Zone; rules: ZoneHits["rules"] }>`
-    select z.value as zone, s.entry->'rules' as rules
+  // A measurement of another identity or hits window counts as missing.
+  const { rows } = await sql<{
+    zone: Zone;
+    rules: ZoneHits["rules"];
+    valid: boolean;
+  }>`
+    select z.value as zone, s.entry->'rules' as rules,
+      h.identity=${identity} and e.hits_window_days=h.window_days as valid
     from environment_rule_hits h join environment e on e.id=h.environment_id,
       lateral jsonb_array_elements(h.result) s(entry)
     join rule_base_value z on z.kind='zone' and z.end_version is null and z.id=s.entry->'zone'->>'id'
         and z.value->>'environmentId'=s.entry->'zone'->>'environmentId'
         and lower(z.value->>'subnetId')=lower(s.entry->'zone'->>'subnetId')
         and lower(z.value->>'managedNsgId')=lower(s.entry->'zone'->>'managedNsgId')
-    where h.identity=${identity} and e.tenant_id=${tenant} and e.hits_window_days=h.window_days
+    where e.tenant_id=${tenant}
   `.execute(db);
   const incomplete = new Set<string>();
-  for (const { zone, rules } of rows) {
+  for (const { zone, rules, valid } of rows) {
     if (!access.canReadZone(zone)) continue;
     for (const [id, measurement] of rules) {
       if (!hits.has(id) || !committed.has(id)) continue;
-      if (!measurement) {
+      if (!measurement || !valid) {
         incomplete.add(id);
         continue;
       }

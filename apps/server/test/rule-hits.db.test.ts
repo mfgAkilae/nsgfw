@@ -7,8 +7,10 @@ import {
   zoneRules,
 } from "@nsgfw/db";
 import { AzureReadDeferred } from "@nsgfw/model/inventory";
+import { sql } from "kysely";
 import type { RuleHitReader } from "@nsgfw/model";
 import { confirmHitBindings } from "../../../e2e/rule-hit-fixture.js";
+import { withFixturePublicationLock } from "../../../e2e/fixture-publication.js";
 import { seedCoverage } from "../../../e2e/coverage-fixture.js";
 import {
   address,
@@ -370,3 +372,138 @@ it("counts a Rule in steady use whose first processing interval starts before th
   await run("defaultrule_denyallinbound", 7, "12");
   expect((await readHits(cookies))?.["local-a"]).toMatchObject({ count: 0 });
 }, 20000);
+
+it("leaves a Rule total unknown while one of its Environments has no measurement", async () => {
+  const { remote, emitted, deployed } = await hitsFixture();
+  const second = randomUUID();
+  await sql`insert into environment
+    select (jsonb_populate_record(e,jsonb_build_object('id',${second}::text,'name','Second'))).*
+    from environment e where id=${zone.environmentId}`.execute(db);
+  await withFixturePublicationLock(db, (trx) =>
+    sql`update rule_base_value
+      set value=jsonb_set(value,'{environmentId}',to_jsonb(${second}::text))
+      where kind='zone' and id=${remote.id}`.execute(trx),
+  );
+  const inRemote = (value: (typeof deployed)[number]) =>
+    value.zoneId === remote.id;
+  const published = new Date("2026-11-20T08:00:00Z");
+  await confirmHitBindings(
+    db,
+    options.tenantId,
+    zone.environmentId,
+    1,
+    published,
+    published,
+    deployed.filter((value) => !inRemote(value)),
+  );
+  // The Rule local-a is also on the Managed NSG of the second Environment.
+  await confirmHitBindings(
+    db,
+    options.tenantId,
+    second,
+    2,
+    published,
+    published,
+    deployed
+      .filter(inRemote)
+      .map((value) =>
+        "managedNsgId" in value
+          ? { ...value, inbound: [...value.inbound, emitted] }
+          : value,
+      ),
+  );
+
+  const admin = await session("root");
+  const editorId = randomUUID();
+  const editor = await session(editorId, false);
+  const granted = await app.inject({
+    method: "PUT",
+    url: "/api/access/assignments",
+    headers: { origin },
+    cookies: admin,
+    payload: {
+      scope: "zone:" + zone.id,
+      kind: "user",
+      principalId: editorId,
+      role: "editor",
+    },
+  });
+  expect(granted.statusCode, granted.body).toBe(204);
+
+  const seen = "2026-11-28T09:00:00.000Z";
+  const measured = (aclGroup: string, count: number, complete = true) =>
+    Promise.resolve({
+      completeGroups: complete ? [aclGroup.toLowerCase()] : [],
+      rows: [
+        {
+          workspace: "alpha",
+          aclGroup,
+          aclRule: "userrule_" + emitted.name,
+          count,
+          oldest: seen,
+          newest: seen,
+          intervalStart: seen,
+          intervalEnd: seen,
+        },
+      ],
+    });
+  let readSecond = (): ReturnType<RuleHitReader> =>
+    Promise.reject(new Error("Azure read failed."));
+  const run = (now: string) =>
+    refreshRuleHits(
+      db,
+      options.tenantId,
+      "tool",
+      (targets) =>
+        targets.some((t) => t.managedNsgId === remote.managedNsgId)
+          ? readSecond()
+          : measured(zone.managedNsgId, 5),
+      () => new Date(now),
+    );
+  const count = async (cookies: Cookies, rule = "local-a") => {
+    const hit = (await readHits(cookies))?.[rule];
+    return hit ? hit.count : hit;
+  };
+
+  // The second Environment was never measured. Rules outside it keep their
+  // total, and the editor, who cannot read its Zone, sees no trace of it.
+  await run("2026-11-28T10:00:00Z");
+  expect(await count(admin)).toBeNull();
+  expect(await count(admin, "local-b")).toBe(0);
+  expect(await count(editor)).toBe(5);
+
+  readSecond = () => measured(remote.managedNsgId, 999);
+  await run("2026-11-28T11:00:00Z");
+  expect(await count(admin)).toBe(1004);
+  // A later failure keeps the measurement.
+  readSecond = () => Promise.reject(new Error("Azure read failed."));
+  await run("2026-11-28T12:00:00Z");
+  expect(await count(admin)).toBe(1004);
+  // The reader left the Zone out because its subnet is gone.
+  readSecond = () => Promise.resolve({ completeGroups: [], rows: [] });
+  await run("2026-11-28T13:00:00Z");
+  expect(await count(admin)).toBeNull();
+
+  readSecond = () => measured(remote.managedNsgId, 5, false);
+  await run("2026-11-28T14:00:00Z");
+  expect(await count(admin)).toBe(10);
+  // Another hits window discards the measurement of the second Environment.
+  await db
+    .updateTable("environment")
+    .set({ hits_window_days: 7 })
+    .where("id", "=", second)
+    .execute();
+  expect(await count(admin)).toBeNull();
+  expect(await count(editor)).toBe(5);
+
+  // All query slots are taken: the next sweep has to read, not wait an hour.
+  await db.transaction().execute(async (trx) => {
+    await sql`select pg_advisory_xact_lock(1314080592,slot) from generate_series(0,4) slot`.execute(
+      trx,
+    );
+    await run("2026-11-28T14:01:00Z");
+  });
+  expect(await count(admin)).toBeNull();
+  await run("2026-11-28T14:02:00Z");
+  expect(await count(admin)).toBe(10);
+}, 30000);
