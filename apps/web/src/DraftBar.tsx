@@ -217,7 +217,10 @@ export function Review({
       ref={dialog}
       className="preview-review"
       aria-labelledby="preview-heading"
-      onCancel={close}
+      onCancel={(e) => {
+        // React passes the cancel of a dialog inside this one up as well.
+        if (e.target === e.currentTarget) close();
+      }}
     >
       <header>
         <h2 id="preview-heading">{t("reviewDraft")}</h2>

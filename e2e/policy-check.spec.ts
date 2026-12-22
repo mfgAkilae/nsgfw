@@ -73,6 +73,14 @@ test("shows the Azure assignment, effective Deny and reason in Review", async ({
   await expect(review).toContainText(
     "Management access requires an exception.",
   );
+  await review.getByRole("button", { name: "Waive…" }).click();
+  const waiver = page.locator(
+    'dialog[aria-labelledby="precheck-waiver-title"]',
+  );
+  await expect(waiver).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(waiver).toHaveCount(0);
+  await expect(review).toContainText("Deny · Subnet guardrail");
 });
 
 async function openPolicyReview(page: Page) {
