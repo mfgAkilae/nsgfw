@@ -37,7 +37,13 @@ export async function main(fixtureProbe?: RecoveryProbe): Promise<void> {
   if (config.role === "migrate") {
     try {
       await migrateJobQueue(config.databaseUrl);
-      await migrate(db);
+      // The operator needs the cause: the installers stop at a failed migration.
+      await migrate(db).catch((error: unknown) => {
+        throw new StartupError(
+          error instanceof Error ? error.message : "Database migration failed.",
+          { cause: error },
+        );
+      });
     } finally {
       await db.destroy();
     }

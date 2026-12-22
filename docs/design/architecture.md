@@ -79,7 +79,7 @@ The image takes a role flag ([Grilling: Tech stack and repository architecture][
 - `all` runs `api` and `worker` in one process. It is the default.
 - `api` serves the REST API, the web build and the sign-in flow.
 - `worker` runs the jobs below.
-- `migrate` applies the Kysely migrations as schema owner and exits. The app refuses to start when the schema is older than it expects. Migrations only add, so the previous revision keeps working during an upgrade.
+- `migrate` applies the Kysely migrations as schema owner and exits. The app refuses to start when the schema is older than it expects. Migrations only add, so the previous revision keeps working during an upgrade, and `migrate` of an older image leaves a newer schema as it is ([going back](../runbooks/backup-recovery-exit.md#go-back-to-the-previous-release)).
 
 To scale later, `api` and `worker` run as separate containers from the same image.
 

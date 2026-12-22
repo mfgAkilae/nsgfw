@@ -18,6 +18,25 @@ Microsoft documents the supported regions, restore window and networking require
 3. Recreate private endpoints, DNS, firewall/network rules, server parameters, Entra administrator, monitoring and required database permissions on the destination. Verify HA and backup protection for the new server. For self-hosted recovery, restore the base backup and replay archived WAL to the selected point. For a logical dump, restore roles first and run `pg_restore --exit-on-error` into a fresh database.
 4. Connect the recovered installation to the new database using its managed credential. Run the matching image with `--role migrate` as schema owner and verify the migration level and runtime grants. Read back the Instance ID and Version number before opening ingress or enabling any worker. A recovered database carries its original Instance ID.
 
+## Go back to the previous release
+
+Going back means that the archive of the previous release runs against the database of the newer one. It undoes no migration: migrations only add, and the `migrate` role of the older image leaves a newer database as it is. It logs `The database is newer than this image, no migration ran.` with the names of the newer migrations and exits 0. This is also how the operator settles a disagreement with a Re-translation ([ADR 0028](../adr/0028-an-engine-upgrade-is-a-re-translation-that-approvers-cannot-reject.md)). To get older data back as well, [restore the database](#restore-the-database) instead.
+
+1. Check that the runbook in the older archive has this section. An older image without it rejects a newer database, and its installer stops at the `migrate` step.
+2. Finish the open Deployments and Overwrites, or accept that their Environments wait (see the limits below).
+3. Back up the database.
+4. Follow the steps for [Docker Compose](../../infra/compose/README.md#go-back-to-the-previous-release) or [Azure](../../infra/installation/README.md#go-back-to-the-previous-release). Both run `migrate`, then the older grant scripts, then the serving image.
+5. Sign in, open **Admin → Health** and look at **Deployments**. If a limit below stops the work, install the newer archive again. Its `migrate` and grant steps run as in an Upgrade.
+
+These limits apply:
+
+- **Deployments planned by the newer release.** Some migrations fence older workers. 053 and 057 keep them from ARM Environments whose open Deployment or Overwrite holds a barrier, 054 and 055 from every Terraform Environment. The console works, but nothing is deployed there until a current worker runs. The [Operations reference](../operations-reference.md) names what each fence covers.
+- **Previews of the newer release.** An older replica does not read a Preview in a form it does not know. Some migrations also keep an older Preview worker from storing one, for example 048 and 053 where ARM Environments use Managed ASGs. Such a Change set stays without a Preview, and so without a Commit, until a current worker runs.
+- **Features switched on after the Upgrade.** Where the Operations reference says to keep every replica on a version or later, such as after `sharing_enabled`, `asg_auto_adopt_enabled` or `pe_dualstack_adopt_enabled` in `instance_commit_policy`, do not go back past that version.
+- **Translation engine.** The older worker withdraws an open Re-translation of the newer engine, which then holds back no Commits. If the newer engine already committed a Version, the older engine compares its own output with it and prepares a Re-translation back where they differ. That one needs Approval as well.
+- **Grants.** The older scripts set the runtime grants of the older release. Grants on tables that only the newer release knows stay in place.
+- **Job queue.** The worker starts only on the pg-boss schema version of its own image. After a release that raised it, an older worker or combined container exits at startup. Then only the newer archive or a database restore helps.
+
 ## Reconcile before enabling writes
 
 Migration 027 gates ARM dispatch and Version publication. On every serving replica set `NSGFW_RESTORE_MARKER` to the same restore source and UTC restore time, for example `backup-west 2026-11-28T09:30:00Z`. Keep the value stable across restarts. A new restore needs a new marker. The runtime records handled markers in the restored database. The Azure installation module sets it from its `restore` input ([Recover the database](../../infra/installation/README.md#recover-the-database)). For Docker Compose, add it to the `environment` of `api` and `worker` in `compose.yaml`.
