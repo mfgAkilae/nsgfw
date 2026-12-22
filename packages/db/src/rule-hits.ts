@@ -62,7 +62,11 @@ export async function refreshRuleHits(
         checkedAt,
         windowStart,
       );
-      const eligible = zones.filter((zone) => bindings.get(zone.id)?.size);
+      const eligible = zones.filter((zone) =>
+        [...(bindings.get(zone.id)?.values() ?? [])]
+          .flat()
+          .some(({ from, until }) => from < until),
+      );
       let measured;
       let delay = 3600000;
       try {
@@ -80,7 +84,7 @@ export async function refreshRuleHits(
       if (!measured) {
         // A deployed Rule without a measurement in one Zone needs its null
         // here. Without it, the total of the other Zones looks complete.
-        result = eligible.map((zone) => {
+        result = zones.map((zone) => {
           const kept = new Map(
             previous?.result.find((entry) => sameResources(entry.zone, zone))
               ?.rules,
@@ -102,7 +106,7 @@ export async function refreshRuleHits(
           byGroup.set(row.aclGroup, list);
         }
         const complete = new Set(completeGroups);
-        result = eligible.map((zone) => {
+        result = zones.map((zone) => {
           const group = zone.managedNsgId.toLowerCase();
           const flows = byGroup.get(group) ?? [];
           const names = bindings.get(zone.id) ?? new Map<string, never[]>();
@@ -254,22 +258,32 @@ export async function visibleRuleHits(
   // A measurement of another identity or hits window counts as missing.
   const { rows } = await sql<{
     zone: Zone;
-    rules: ZoneHits["rules"];
+    rules: ZoneHits["rules"] | null;
     valid: boolean;
   }>`
-    select z.value as zone, s.entry->'rules' as rules,
-      h.identity=${identity} and e.hits_window_days=h.window_days as valid
-    from environment_rule_hits h join environment e on e.id=h.environment_id,
-      lateral jsonb_array_elements(h.result) s(entry)
-    join rule_base_value z on z.kind='zone' and z.end_version is null and z.id=s.entry->'zone'->>'id'
-        and z.value->>'environmentId'=s.entry->'zone'->>'environmentId'
-        and lower(z.value->>'subnetId')=lower(s.entry->'zone'->>'subnetId')
-        and lower(z.value->>'managedNsgId')=lower(s.entry->'zone'->>'managedNsgId')
-    where e.tenant_id=${tenant}
+    with measured as (
+      select s.entry->'zone' as zone, s.entry->'rules' as rules,
+        h.identity=${identity} and e.hits_window_days=h.window_days as valid
+      from environment_rule_hits h join environment e on e.id=h.environment_id,
+        lateral jsonb_array_elements(h.result) s(entry)
+      where e.tenant_id=${tenant}
+    )
+    select z.value as zone, m.rules, m.valid
+    from rule_base_value z join environment e on e.id::text=z.value->>'environmentId'
+    left join measured m on z.id=m.zone->>'id'
+        and z.value->>'environmentId'=m.zone->>'environmentId'
+        and lower(z.value->>'subnetId')=lower(m.zone->>'subnetId')
+        and lower(z.value->>'managedNsgId')=lower(m.zone->>'managedNsgId')
+    where z.kind='zone' and z.end_version is null and e.tenant_id=${tenant}
   `.execute(db);
   const incomplete = new Set<string>();
+  const missing: string[] = [];
   for (const { zone, rules, valid } of rows) {
     if (!access.canReadZone(zone)) continue;
+    if (!rules) {
+      missing.push(zone.id);
+      continue;
+    }
     for (const [id, measurement] of rules) {
       if (!hits.has(id) || !committed.has(id)) continue;
       if (!measurement || !valid) {
@@ -278,6 +292,20 @@ export async function visibleRuleHits(
       }
       hits.set(id, mergeHits(hits.get(id) ?? undefined, measurement));
     }
+  }
+  // The worker stores an entry for every Zone. One without an entry is new or
+  // re-homed since the last sweep, or an earlier release left it out.
+  if (missing.length && [...hits.values()].some(Boolean)) {
+    const deployed = await sql<{ id: string }>`
+      select distinct rule#>>'{origin,ruleId}' as id
+      from rule_base_value z join deployed_state d on d.kind='nsg'
+          and d.environment_id::text=z.value->>'environmentId'
+          and lower(d.resource_id)=lower(z.value->>'managedNsgId'),
+        lateral jsonb_array_elements((d.value->'inbound')||(d.value->'outbound')) rule
+      where z.kind='zone' and z.end_version is null and z.id=any(${missing}::text[])
+        and rule#>>'{origin,kind}'='rule'
+    `.execute(db);
+    for (const { id } of deployed.rows) incomplete.add(id);
   }
   for (const [id, hit] of hits)
     if (hit && (!Number.isSafeInteger(hit.count) || incomplete.has(id)))
