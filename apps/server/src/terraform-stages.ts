@@ -24,6 +24,7 @@ import {
   type WriteState,
 } from "@nsgfw/engine";
 import {
+  ForeignBranch,
   UnverifiableRevision,
   type PullRequest,
   type RepositoryReader,
@@ -1202,7 +1203,7 @@ async function foreignMerge(
   git: Pick<RepositoryWriter, "changedFiles">,
   stage: Pick<Stage, "files">,
   observed: PullRequest,
-  expectedHead: string,
+  expectedHead: string | undefined,
 ) {
   if (observed.state !== "merged") return;
   if (observed.headSha !== expectedHead)
@@ -1477,6 +1478,7 @@ export async function terraformStep(
   // Record the restore once, after the last provider request of this step, so
   // the audit lock is not held across them.
   let restored: readonly string[] | undefined;
+  let foreignBranch = false;
   if (!pull) {
     const stage = active;
     try {
@@ -1507,20 +1509,28 @@ export async function terraformStep(
     } catch (error) {
       if (
         !(error instanceof TerraformDrift) &&
-        !(error instanceof TerraformMembershipChanged)
+        !(error instanceof TerraformMembershipChanged) &&
+        !(error instanceof ForeignBranch)
       )
         throw error;
-      await sql`update terraform_stage set status='closed' where environment_id=${env}
+      // Its pull request takes the way of one whose head moved after the
+      // publication.
+      if (error instanceof ForeignBranch && error.pull) {
+        pull = error.pull;
+        foreignBranch = true;
+      } else {
+        await sql`update terraform_stage set status='closed' where environment_id=${env}
         and version=${active.version} and position=${active.position}`.execute(
-        trx,
-      );
-      await sql`update arm_resource_write set status='failed',error=${error.message}
+          trx,
+        );
+        await sql`update arm_resource_write set status='failed',error=${error.message}
         where environment_id=${env} and version=${active.version} and id=any(${active.write_ids}::text[])`.execute(
-        trx,
-      );
-      await sql`update arm_deployment set status='failed',error=${error.message}
+          trx,
+        );
+        await sql`update arm_deployment set status='failed',error=${error.message}
         where environment_id=${env} and version=${active.version}`.execute(trx);
-      return;
+        return;
+      }
     }
     // A pull request that a rolled-back run opened comes back without
     // beforeCreate, and that run's restore entry rolled back with it.
@@ -1546,7 +1556,7 @@ export async function terraformStep(
     );
     return;
   }
-  const expectedHead = pull.headSha;
+  const expectedHead = foreignBranch ? undefined : pull.headSha;
   let observed = await git.pullRequest(settings, pull.number);
   let rejection: string | undefined;
   if (observed.state === "open") {
@@ -1594,7 +1604,7 @@ export async function terraformStep(
     ? foreign === recoveryMergeFailure
       ? { ...observed, recoveryMerge: true }
       : observed
-    : { ...observed, headSha: expectedHead };
+    : { ...observed, headSha: expectedHead ?? observed.headSha };
   await auditRestoredHandEdits(
     trx,
     tenant,

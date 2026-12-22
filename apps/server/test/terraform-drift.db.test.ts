@@ -10,7 +10,9 @@ import {
 import { armSecurityRules, createTranslationSnapshot } from "@nsgfw/engine";
 import {
   azureDevOps,
+  ForeignBranch,
   UnverifiableRevision,
+  type PullRequest,
   type RepositoryWriter,
 } from "@nsgfw/git";
 import type {
@@ -996,6 +998,53 @@ it("closes an Overwrite pull request with a foreign head and fails a merge nsgfw
     status: "failed",
     number: uncommitted.number,
     error: "The merged Overwrite pull request has no merge commit.",
+  });
+  expect(await deployment()).toMatchObject({ status: "deployed", error: null });
+}, 60_000);
+
+it("closes an Overwrite whose branch someone changed before nsgfw stored its pull request, and fails one that merged that way", async () => {
+  const scenario = await deployed();
+  const { git, pulls, terraform, owner } = scenario;
+  const { reviewed } = await editedRoot(scenario);
+  const publish = git.publish.getMockImplementation();
+  if (!publish) throw new Error("Missing Git fixture");
+  const requested = async (error: (pull: PullRequest) => ForeignBranch) => {
+    git.publish.mockImplementationOnce(async (repo, change) => {
+      const pull = await publish(repo, change);
+      const stored = pull && pulls.get(pull.number);
+      if (!stored) throw new Error("Missing Overwrite pull request");
+      throw error(stored);
+    });
+    expect((await overwrite(owner, reviewed)).statusCode).toBe(202);
+    await terraform.deploy(tenantId, envId);
+    await terraform.deploy(tenantId, envId);
+    return (await rootOf(owner)).overwrite;
+  };
+  const foreignHead =
+    "The Overwrite pull request holds commits nsgfw did not write.";
+  const branch = "The deployment branch contains unexpected changes";
+
+  expect(
+    await requested((pull) => {
+      pull.headSha = "foreign-head";
+      return new ForeignBranch({ ...pull });
+    }),
+  ).toMatchObject({ status: "closed", number: 2, error: foreignHead });
+  expect(pulls.get(2)?.state).toBe("closed");
+  expect(git.cancelAutoMerge).toHaveBeenCalledWith(expect.anything(), 2);
+
+  expect(
+    await requested((pull) => {
+      pull.headSha = "foreign-merge";
+      pull.state = "merged";
+      return new ForeignBranch({ ...pull });
+    }),
+  ).toMatchObject({ status: "failed", number: 3, error: foreignHead });
+
+  expect(await requested(() => new ForeignBranch())).toMatchObject({
+    status: "closed",
+    number: null,
+    error: branch,
   });
   expect(await deployment()).toMatchObject({ status: "deployed", error: null });
 }, 60_000);

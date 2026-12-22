@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import {
   azureDevOps,
   AzureDevOpsError,
+  ForeignBranch,
   GitProviderUnavailable,
   gitProviders,
   type RepositoryWriter,
@@ -193,6 +194,11 @@ it("adds only missing bootstrap files, skips an unchanged step and rejects a bra
   await git.publish(repo, change);
   fake.pushAs(change.branch, "extra.tf", "resource {}\n");
   await expect(git.publish(repo, change)).rejects.toThrow("unexpected changes");
+  // The caller closes the step with the pull request in its current state.
+  await expect(git.publish(repo, change)).rejects.toMatchObject({
+    pull: { number: 2, state: "open", headSha: fake.head(change.branch) },
+  });
+  await expect(git.publish(repo, change)).rejects.toBeInstanceOf(ForeignBranch);
 });
 
 it("maps pull request states, reads the merge commit and abandons once", async () => {

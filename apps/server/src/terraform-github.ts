@@ -5,6 +5,7 @@ import { sql } from "kysely";
 import { renderDataContracts } from "@nsgfw/contract";
 import {
   azureDevOps,
+  ForeignBranch,
   githubApp,
   gitProviders,
   repositoryProvider,
@@ -495,13 +496,21 @@ async function bootstrap(
       const hadReceipt = Boolean(pull);
       let missing: string[] = [];
       if (!pull && intent)
-        pull = await git.publish(repository, {
-          branch: intent.branch,
-          title: "Bootstrap nsgfw Terraform",
-          files: new Map(Object.entries(intent.files)),
-          addOnly: !intent.restore,
-          recoverOnly: departed,
-        });
+        pull = await git
+          .publish(repository, {
+            branch: intent.branch,
+            title: "Bootstrap nsgfw Terraform",
+            files: new Map(Object.entries(intent.files)),
+            addOnly: !intent.restore,
+            recoverOnly: departed,
+          })
+          .catch((error: unknown) => {
+            // Without a head of nsgfw nothing merges the pull request by itself,
+            // and a merge has to hold the files of nsgfw.
+            if (error instanceof ForeignBranch && error.pull)
+              return { ...error.pull, headSha: "" };
+            throw error;
+          });
       if (pull) {
         let observed = await git.pullRequest(repository, pull.number);
         if (observed.state === "open" && departed) {

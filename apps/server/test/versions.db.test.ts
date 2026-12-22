@@ -94,7 +94,8 @@ vi.mock("@nsgfw/azure", async (original) => ({
     throw new Error("Only the fixture credential is available.");
   },
 }));
-vi.mock("@nsgfw/git", () => ({}));
+// The Terraform step tells a foreign branch from other errors of its publication.
+vi.mock("@nsgfw/git", () => ({ ForeignBranch: class extends Error {} }));
 
 import {
   address,

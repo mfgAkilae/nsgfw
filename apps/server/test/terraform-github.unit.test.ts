@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { githubApp } from "@nsgfw/git";
+import { ForeignBranch, githubApp } from "@nsgfw/git";
 import { keyVaultSecrets } from "../src/terraform-github.js";
 
 const json = (value: unknown) => Promise.resolve(Response.json(value));
@@ -232,6 +232,76 @@ it("checks Drift after Git object preparation and again before PR creation on br
   induceDrift = false;
   await expect(attempt()).resolves.toMatchObject({ number: 1 });
   expect({ refs, pulls }).toEqual({ refs: 1, pulls: 1 });
+});
+
+it("names the pull request of a branch that holds commits nsgfw did not write", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const repo = { owner: "test", name: "terraform", baseBranch: "release" };
+  const origin = "/repos/test/terraform/";
+  let merged = false;
+  let recorded = true;
+  const provider = vi.fn<typeof fetch>((input) => {
+    const path = new URL(href(input)).pathname;
+    if (path === origin + "installation") return json({ id: 1 });
+    if (path.endsWith("/access_tokens"))
+      return json({
+        token: "installation",
+        expires_at: "2034-01-01T00:00:00Z",
+      });
+    if (path === origin + "pulls") return json(recorded ? [{ number: 7 }] : []);
+    if (path === origin + "pulls/7")
+      return json({
+        number: 7,
+        html_url: "https://github.com/test/terraform/pull/7",
+        node_id: "PR7",
+        state: merged ? "closed" : "open",
+        merged,
+        merge_commit_sha: "merge",
+        head: { sha: "pushed" },
+      });
+    if (path === origin + "git/ref/heads/nsgfw/step")
+      return json({ object: { sha: "pushed" } });
+    if (path === origin + "git/commits/pushed")
+      return json({
+        message: "Reviewer",
+        tree: { sha: "other" },
+        parents: [{ sha: "head" }],
+      });
+    throw new Error("Unexpected GitHub request " + path);
+  });
+  const git = githubApp({
+    appId: "1",
+    privateKeySecret: "secret",
+    readSecret: () =>
+      Promise.resolve(privateKey.export({ format: "pem", type: "pkcs8" })),
+    fetch: provider,
+  });
+  const publish = () =>
+    git
+      .publish(repo, {
+        branch: "nsgfw/step",
+        title: "Step",
+        files: new Map([["nsgfw.contract.json", "{}"]]),
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+  const open = await publish();
+  expect(open).toBeInstanceOf(ForeignBranch);
+  expect(open).toMatchObject({
+    message: "The deployment branch contains unexpected changes",
+    pull: { number: 7, state: "open", headSha: "pushed" },
+  });
+  merged = true;
+  expect(await publish()).toMatchObject({
+    pull: { number: 7, state: "merged", mergeSha: "merge" },
+  });
+  // The branch exists, but its pull request was never created.
+  recorded = false;
+  const bare = await publish();
+  expect(bare).toBeInstanceOf(ForeignBranch);
+  expect(bare).toMatchObject({ pull: undefined });
 });
 
 it("lists the files a merge commit changed against its first parent from complete trees", async () => {

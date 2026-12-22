@@ -1,6 +1,6 @@
 import { terraformGitFixture } from "./terraform-git-fixture.js";
 import { azureDevOpsFake } from "./azure-devops-fake.js";
-import { azureDevOps, gitProviders } from "@nsgfw/git";
+import { azureDevOps, ForeignBranch, gitProviders } from "@nsgfw/git";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { checkRecovery } from "@nsgfw/db";
 import { recoveryProbe } from "../../../scripts/test-recovery-probe.ts";
@@ -1371,6 +1371,7 @@ async function openBootstrap(name: string) {
   return {
     fake,
     jobs,
+    env,
     pull,
     files,
     deploy: () => jobs.deploy(tenantId, env.id),
@@ -1457,6 +1458,35 @@ it("shows a Terraform bootstrap that merged without the nsgfw files and opens a 
   await deploy();
   expect(await bootstrapped()).toBe(true);
   expect((await view())?.terraformBootstrap?.rejected).toBeUndefined();
+});
+
+it("bootstraps a Terraform Environment whose branch someone changed before nsgfw stored its pull request, and never merges it by itself", async () => {
+  const { jobs, pull, files, fake, env, deploy, backend, bootstrapped } =
+    await openBootstrap("unrecorded");
+  await db
+    .updateTable("environment")
+    .set({
+      terraform_bootstrap_pr: null,
+      terraform_settings: JSON.stringify({ ...env.terraform, autoMerge: true }),
+    })
+    .where("id", "=", env.id)
+    .execute();
+  pull.headSha = "head-with-backend";
+  fake.git.publish.mockImplementationOnce(() =>
+    Promise.reject(new ForeignBranch({ ...pull })),
+  );
+  await deploy();
+  await deploy();
+  expect(fake.git.mergeWhenAllowed).not.toHaveBeenCalledWith(
+    expect.anything(),
+    1,
+    "head-with-backend",
+  );
+  pull.state = "merged";
+  fake.revisions.set("merge-1", new Map([...files, [backend, "terraform {}"]]));
+  await deploy();
+  expect(await bootstrapped()).toBe(true);
+  expect(await jobs.due()).toEqual([]);
 });
 
 it("keeps a replaced HCL file when a new Terraform bootstrap restores the Data contract", async () => {

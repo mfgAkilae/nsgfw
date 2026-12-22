@@ -86,6 +86,18 @@ export interface RepositoryWriter extends RepositoryReader {
  * not help, so the caller fails the step instead of polling forever. */
 export class UnverifiableRevision extends Error {}
 
+/** The branch of a publication holds commits that nsgfw did not write, for
+ * example a push that came before nsgfw stored its pull request. Publishing
+ * again does not help, so the caller ends the step. */
+export class ForeignBranch extends Error {
+  constructor(
+    /** The pull request of the branch, in any state. */
+    readonly pull?: PullRequest,
+  ) {
+    super("The deployment branch contains unexpected changes");
+  }
+}
+
 export class GitProviderUnavailable extends Error {
   constructor(readonly provider: RepositoryProvider) {
     super(provider + " access is not configured");
@@ -484,7 +496,7 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
         return { before, after: tree.sha };
       }
 
-      async function verifyHead(head: string) {
+      async function verifyHead(head: string, existing?: GitHubPull) {
         const revision = await call<{
           tree: { sha: string };
           parents: { sha: string }[];
@@ -497,12 +509,12 @@ export function githubApp(options: GitHubOptions): RepositoryWriter {
           !parent ||
           (await applyFiles(parent.sha)).after !== revision.tree.sha
         )
-          throw new Error("The deployment branch contains unexpected changes");
+          throw new ForeignBranch(existing && view(existing));
       }
 
       const existing = await find(repository, change.branch);
       if (existing) {
-        await verifyHead(existing.head.sha);
+        await verifyHead(existing.head.sha, existing);
         return view(existing);
       }
       if (change.recoverOnly) return null;
