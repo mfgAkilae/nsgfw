@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { AzureReadDeferred } from "@nsgfw/model/inventory";
+import { AzureReadError } from "../dist/read.js";
 import { localTraffic } from "./traffic-fixture.js";
 
 const sub = "11111111-1111-4111-8111-111111111111";
@@ -101,4 +103,101 @@ it("queries two workspaces once, preserves NSG identity and requires evidence fo
   await expect(fixture.hits([target], 7, now)).resolves.toMatchObject({
     rows: [],
   });
+});
+
+it("reads flows and hits of a subnet that also holds load balancer and gateway addresses", async () => {
+  const fixture = localTraffic(target);
+  const network = target.subnetId.split("/virtualnetworks/")[0] ?? "";
+  fixture.state.references = [
+    network + "/loadBalancers/internal/frontendIPConfigurations/web",
+    network + "/applicationGateways/edge/gatewayIPConfigurations/main",
+    network + "/virtualNetworkGateways/vpn/ipConfigurations/default",
+  ];
+  fixture.state.hitRows = [
+    [
+      sub + "/test/nsg",
+      "userrule_test",
+      17,
+      seen,
+      seen,
+      fixture.workspace.toLowerCase(),
+      seen,
+      seen,
+      0,
+    ],
+  ];
+  await expect(
+    fixture.reader.read(target, "inbound", 7),
+  ).resolves.toMatchObject({ status: "ready", filtered: false });
+  await expect(fixture.hits([target], 7, now)).resolves.toMatchObject({
+    completeGroups: [target.managedNsgId],
+    rows: [{ count: 17 }],
+  });
+
+  // The NIC has its own log with Traffic Analytics off. The other addresses
+  // still depend on the VNet's log.
+  fixture.state.nicOverride = true;
+  await expect(fixture.hits([target], 7, now)).resolves.toMatchObject({
+    completeGroups: [],
+    rows: [{ count: 17 }],
+  });
+
+  fixture.state.references = [network + "/networkInterfaces/broken"];
+  await expect(
+    fixture.reader.read(target, "inbound", 7),
+  ).resolves.toMatchObject({ status: "unavailable" });
+  await expect(fixture.hits([target], 7, now)).rejects.toThrow(
+    "Invalid NIC reference.",
+  );
+});
+
+it("measures the other Zones when one Zone cannot be read", async () => {
+  const fixture = localTraffic(target);
+  const other = {
+    subnetId: target.subnetId + "-other",
+    managedNsgId: target.managedNsgId + "-other",
+  };
+  fixture.state.hitRows = [
+    [
+      sub + "/test/nsg",
+      "userrule_test",
+      17,
+      seen,
+      seen,
+      fixture.workspace.toLowerCase(),
+      seen,
+      seen,
+      0,
+    ],
+  ];
+  const read = () => fixture.hits([other, target], 7, now);
+  await expect(read()).resolves.toMatchObject({
+    completeGroups: [other.managedNsgId, target.managedNsgId],
+    rows: [{ count: 17 }],
+  });
+
+  // A deleted subnet or a missing role stays until a person acts.
+  for (const status of [404, 403]) {
+    fixture.state.failures.set(other.subnetId, new AzureReadError(status));
+    await expect(read()).resolves.toMatchObject({
+      completeGroups: [target.managedNsgId],
+      rows: [{ count: 17 }],
+    });
+  }
+
+  // These can pass by themselves, so the caller keeps its last measurement.
+  for (const error of [
+    new AzureReadDeferred("Azure read failed.", 7200000),
+    new AzureReadError(429),
+    new AzureReadError(500),
+    new Error("timed out"),
+  ]) {
+    fixture.state.failures.set(other.subnetId, error);
+    await expect(read()).rejects.toBe(error);
+  }
+
+  const lost = new AzureReadError(404);
+  fixture.state.failures.set(other.subnetId, lost);
+  fixture.state.failures.set(target.subnetId, lost);
+  await expect(read()).rejects.toBe(lost);
 });

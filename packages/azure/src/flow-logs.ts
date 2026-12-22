@@ -142,14 +142,20 @@ export async function flowConfiguration(
   );
   const props = record((await read(resourceUrl(subnet))).properties);
   const nics = new Set<string>();
+  let otherAddresses = false;
   for (const config of array(props.ipConfigurations ?? [])) {
     const id = requiredString(record(config).id).toLowerCase();
+    // Load balancer frontends and gateways also hold addresses in a subnet.
+    // They have no NIC-level flow log, so the subnet or VNet log covers them.
+    if (!id.includes("/networkinterfaces/")) {
+      otherAddresses = true;
+      continue;
+    }
     const end = id.lastIndexOf("/ipconfigurations/");
     if (end < 0) throw new Error("Invalid NIC reference.");
     const nic = id.slice(0, end);
     if (
       !nic.startsWith("/subscriptions/" + subscription.toLowerCase() + "/") ||
-      !nic.includes("/networkinterfaces/") ||
       /[?#%\\]/.test(nic)
     )
       throw new Error("Invalid NIC reference.");
@@ -244,7 +250,9 @@ export async function flowConfiguration(
   }
   const base = matches.get(subnet) ?? matches.get(vnet) ?? [];
   const allNicsOverride =
-    nics.size > 0 && [...nics].every((nic) => matches.has(nic));
+    nics.size > 0 &&
+    !otherAddresses &&
+    [...nics].every((nic) => matches.has(nic));
   const active = new Set<Log>(allNicsOverride ? [] : base);
   for (const nic of nics)
     for (const log of matches.get(nic) ?? []) active.add(log);

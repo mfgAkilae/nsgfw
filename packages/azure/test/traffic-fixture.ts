@@ -65,11 +65,17 @@ export function localTraffic(target: FlowTarget) {
     recordTypes: undefined as string | undefined,
     hitRows: [] as unknown[][],
     multiNic: false,
+    /** References in the subnet's ipConfigurations besides its NICs. */
+    references: [] as string[],
+    /** Errors of single ARM reads, by lower-case path. */
+    failures: new Map<string, Error>(),
     graphQuery: "",
     missingWatcher: false,
   };
   function lookup(url: URL, query?: object) {
     const path = url.pathname.toLowerCase();
+    const failure = state.failures.get(path);
+    if (failure) throw failure;
     if (path.includes("microsoft.resourcegraph")) {
       state.graphQuery = JSON.stringify(query);
       return {
@@ -91,6 +97,8 @@ export function localTraffic(target: FlowTarget) {
         },
       };
     if (path.endsWith("/flowlogs/missing")) throw new AzureReadError(403);
+    if (path === target.subnetId.toLowerCase() + "-other")
+      return { properties: {} };
     if (path === target.subnetId.toLowerCase())
       return {
         properties: {
@@ -99,6 +107,7 @@ export function localTraffic(target: FlowTarget) {
             ...(state.multiNic
               ? [{ id: nic + "-extra/ipConfigurations/other" }]
               : []),
+            ...state.references.map((id) => ({ id })),
           ],
         },
       };
@@ -186,7 +195,9 @@ export function localTraffic(target: FlowTarget) {
     },
   };
   const read: Parameters<typeof trafficAnalytics>[1] = (url, query) =>
-    Promise.resolve(lookup(url, query));
+    new Promise((resolve) => {
+      resolve(lookup(url, query));
+    });
   const send: typeof fetch = (url, init) => {
     if (typeof url !== "string" || typeof init?.body !== "string")
       throw new Error("Unexpected Logs request");

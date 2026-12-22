@@ -62,22 +62,42 @@ export async function refreshRuleHits(
         checkedAt,
         windowStart,
       );
-      const eligible = zones.filter((zone) => bindings.get(zone.id)?.size);
+      const eligible = zones.filter((zone) =>
+        [...(bindings.get(zone.id)?.values() ?? [])]
+          .flat()
+          .some(({ from, until }) => from < until),
+      );
       let measured;
       let delay = 3600000;
       try {
         measured = eligible.length
           ? await withFlowQuerySlot(trx, () => read(eligible, days, now))
           : { rows: [], completeGroups: [] };
-        if (!measured) return; // A later sweep can take a free query slot.
+        if (!measured) delay = 0; // The next sweep can take a free query slot.
       } catch (error) {
         if (error instanceof AzureReadDeferred)
           delay = Math.max(delay, error.retryMs);
         // Preserve the last successful measurement through timeouts and partial responses.
         console.warn("Rule hits refresh failed for Environment " + id);
       }
-      let result = previous?.result ?? [];
-      if (measured) {
+      let result: ZoneHits[];
+      if (!measured) {
+        // A deployed Rule without a measurement in one Zone needs its null
+        // here. Without it, the total of the other Zones looks complete.
+        result = zones.map((zone) => {
+          const kept = new Map(
+            previous?.result.find((entry) => sameResources(entry.zone, zone))
+              ?.rules,
+          );
+          const ids = [...(bindings.get(zone.id)?.values() ?? [])]
+            .flat()
+            .map(({ id }) => id);
+          return {
+            zone,
+            rules: [...new Set(ids)].map((id) => [id, kept.get(id) ?? null]),
+          };
+        });
+      } else {
         const { rows: counts, completeGroups } = measured;
         const byGroup = new Map<string, typeof counts>();
         for (const row of counts) {
@@ -86,7 +106,7 @@ export async function refreshRuleHits(
           byGroup.set(row.aclGroup, list);
         }
         const complete = new Set(completeGroups);
-        result = eligible.map((zone) => {
+        result = zones.map((zone) => {
           const group = zone.managedNsgId.toLowerCase();
           const flows = byGroup.get(group) ?? [];
           const names = bindings.get(zone.id) ?? new Map<string, never[]>();
@@ -102,7 +122,7 @@ export async function refreshRuleHits(
             const sample = current[0];
             if (sample) {
               for (const row of flows)
-                if (covers(sample, row, windowStart))
+                if (covers(sample, row))
                   coverage = mergeHits(coverage, {
                     oldest: row.oldest,
                     newest: row.newest,
@@ -127,7 +147,7 @@ export async function refreshRuleHits(
             earlier.push(row);
             observed.set(name, earlier);
             const matches = candidates.filter((binding) =>
-              covers(binding, row, windowStart),
+              covers(binding, row),
             );
             if (matches.length !== 1 || duplicatePossible) {
               for (const { id } of candidates) unknown.add(id);
@@ -176,6 +196,14 @@ export async function refreshRuleHits(
   }
 }
 
+function sameResources(left: Zone, right: Zone) {
+  return (
+    left.id === right.id &&
+    left.subnetId.toLowerCase() === right.subnetId.toLowerCase() &&
+    left.managedNsgId.toLowerCase() === right.managedNsgId.toLowerCase()
+  );
+}
+
 function bounds(row: RuleHitRow) {
   return {
     first: row.oldest < row.intervalStart ? row.oldest : row.intervalStart,
@@ -189,11 +217,9 @@ function overlaps(left: RuleHitRow, right: RuleHitRow) {
   return a.first <= b.last && b.first <= a.last;
 }
 
-function covers(
-  binding: { from: string; until: string },
-  row: RuleHitRow,
-  windowStart: string,
-) {
+// Only the binding bounds a row. The query selects records by their end, so the
+// first processing interval of steady traffic starts before the hits window.
+function covers(binding: { from: string; until: string }, row: RuleHitRow) {
   if (!row.intervalStart || !row.intervalEnd) return false;
   const { first, last } = bounds(row);
   // The provider parser normalizes times to milliseconds. Round the upper
@@ -202,9 +228,7 @@ function covers(
     .toISOString()
     .replace(/Z$/, "000Z");
   return (
-    first >= windowStart &&
-    first.replace(/Z$/, "000Z") >= binding.from &&
-    afterLast <= binding.until
+    first.replace(/Z$/, "000Z") >= binding.from && afterLast <= binding.until
   );
 }
 
@@ -231,27 +255,57 @@ export async function visibleRuleHits(
     [...visible].map((id) => [id, null]),
   );
   if (!identity || !visible.size) return Object.fromEntries(hits);
-  const { rows } = await sql<{ zone: Zone; rules: ZoneHits["rules"] }>`
-    select z.value as zone, s.entry->'rules' as rules
-    from environment_rule_hits h join environment e on e.id=h.environment_id,
-      lateral jsonb_array_elements(h.result) s(entry)
-    join rule_base_value z on z.kind='zone' and z.end_version is null and z.id=s.entry->'zone'->>'id'
-        and z.value->>'environmentId'=s.entry->'zone'->>'environmentId'
-        and lower(z.value->>'subnetId')=lower(s.entry->'zone'->>'subnetId')
-        and lower(z.value->>'managedNsgId')=lower(s.entry->'zone'->>'managedNsgId')
-    where h.identity=${identity} and e.tenant_id=${tenant} and e.hits_window_days=h.window_days
+  // A measurement of another identity or hits window counts as missing.
+  const { rows } = await sql<{
+    zone: Zone;
+    rules: ZoneHits["rules"] | null;
+    valid: boolean;
+  }>`
+    with measured as (
+      select s.entry->'zone' as zone, s.entry->'rules' as rules,
+        h.identity=${identity} and e.hits_window_days=h.window_days as valid
+      from environment_rule_hits h join environment e on e.id=h.environment_id,
+        lateral jsonb_array_elements(h.result) s(entry)
+      where e.tenant_id=${tenant}
+    )
+    select z.value as zone, m.rules, m.valid
+    from rule_base_value z join environment e on e.id::text=z.value->>'environmentId'
+    left join measured m on z.id=m.zone->>'id'
+        and z.value->>'environmentId'=m.zone->>'environmentId'
+        and lower(z.value->>'subnetId')=lower(m.zone->>'subnetId')
+        and lower(z.value->>'managedNsgId')=lower(m.zone->>'managedNsgId')
+    where z.kind='zone' and z.end_version is null and e.tenant_id=${tenant}
   `.execute(db);
   const incomplete = new Set<string>();
-  for (const { zone, rules } of rows) {
+  const missing: string[] = [];
+  for (const { zone, rules, valid } of rows) {
     if (!access.canReadZone(zone)) continue;
+    if (!rules) {
+      missing.push(zone.id);
+      continue;
+    }
     for (const [id, measurement] of rules) {
       if (!hits.has(id) || !committed.has(id)) continue;
-      if (!measurement) {
+      if (!measurement || !valid) {
         incomplete.add(id);
         continue;
       }
       hits.set(id, mergeHits(hits.get(id) ?? undefined, measurement));
     }
+  }
+  // The worker stores an entry for every Zone. One without an entry is new or
+  // re-homed since the last sweep, or an earlier release left it out.
+  if (missing.length && [...hits.values()].some(Boolean)) {
+    const deployed = await sql<{ id: string }>`
+      select distinct rule#>>'{origin,ruleId}' as id
+      from rule_base_value z join deployed_state d on d.kind='nsg'
+          and d.environment_id::text=z.value->>'environmentId'
+          and lower(d.resource_id)=lower(z.value->>'managedNsgId'),
+        lateral jsonb_array_elements((d.value->'inbound')||(d.value->'outbound')) rule
+      where z.kind='zone' and z.end_version is null and z.id=any(${missing}::text[])
+        and rule#>>'{origin,kind}'='rule'
+    `.execute(db);
+    for (const { id } of deployed.rows) incomplete.add(id);
   }
   for (const [id, hit] of hits)
     if (hit && (!Number.isSafeInteger(hit.count) || incomplete.has(id)))
