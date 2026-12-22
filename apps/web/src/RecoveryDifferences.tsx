@@ -1,4 +1,4 @@
-import { driftFlowText } from "./drift-flow-preview.js";
+import { driftFlowText, overwriteText } from "./drift-flow-preview.js";
 import { ZoneRemoval } from "./ZoneRemoval.js";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,6 +7,8 @@ import { request, shownData } from "./session.js";
 import { ZoneOnboarding } from "./ZoneOnboarding.js";
 
 interface Difference {
+  // Older API replicas and stored differences do not name them.
+  overwrites?: string[];
   flowPreview?: import("@nsgfw/model/deployments").DriftReport["resources"][number]["flowPreview"];
   environmentId: string;
   environmentName: string;
@@ -132,6 +134,7 @@ export function RecoveryDifferences({
   const before = policyRows(active?.azure?.properties?.securityRules),
     after = policyRows(active?.database?.rules);
   const association = active?.database?.kind === "subnet";
+  const membership = active?.database?.kind === "nic";
   const action = useMutation({
     mutationFn: async (
       choice: "leave" | "confirm" | "overwrite" | { field: string },
@@ -408,7 +411,18 @@ export function RecoveryDifferences({
             >
               <h4>{t("recoveryReview")}</h4>
               <p>{active.resourceId}</p>
-              <pre>{driftFlowText(active.flowPreview, t)}</pre>
+              <pre>
+                {membership
+                  ? overwriteText(
+                      {
+                        overwrites: active.overwrites,
+                        flowPreview: active.flowPreview,
+                        differences: active.selection?.differences ?? [],
+                      },
+                      t,
+                    )
+                  : driftFlowText(active.flowPreview, t)}
+              </pre>
               {association ? (
                 <section>
                   <h5>{t("recoveryAssociation")}</h5>
@@ -422,9 +436,10 @@ export function RecoveryDifferences({
                   </p>
                 </section>
               ) : (
-                <p>{t("recoveryFlowEffect")}</p>
+                !membership && <p>{t("recoveryFlowEffect")}</p>
               )}
               {!association &&
+                !membership &&
                 [
                   { title: "Azure", rules: before, other: after },
                   { title: t("recoveryDatabase"), rules: after, other: before },

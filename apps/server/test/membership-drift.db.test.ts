@@ -789,6 +789,8 @@ it("shows Managed ASGs as known tool resources in Recovery and overwrites member
     database: { kind: "nic", asgs: [asgId("admins")] },
     azure: { applicationSecurityGroups: [] },
     selection: { checkedAt: finding.checkedAt },
+    overwrites: [nicId("vm-web1")],
+    flowPreview: [{ opens: true }],
   });
 
   const response = await app.inject({
