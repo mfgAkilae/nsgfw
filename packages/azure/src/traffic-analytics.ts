@@ -274,12 +274,24 @@ export function trafficRuleHits(
       { filters: string[]; groups: Map<string, string> }
     >();
     const completeGroups: string[] = [];
+    let unread = 0;
     for (const target of targets) {
-      const { logs, partial } = await flowConfiguration(
-        read,
-        target.subnetId,
-        false,
-      );
+      let configuration;
+      try {
+        configuration = await flowConfiguration(read, target.subnetId, false);
+      } catch (error) {
+        // A deleted subnet or a missing role lasts until a person acts. Without
+        // rows and coverage, the hits of this Zone alone are unknown. Any other
+        // failure can pass, and the caller keeps its last measurement.
+        if (
+          !(error instanceof AzureReadError) ||
+          ![403, 404].includes(error.status) ||
+          ++unread === targets.length
+        )
+          throw error;
+        continue;
+      }
+      const { logs, partial } = configuration;
       const group = target.managedNsgId.toLowerCase();
       const short = shortResource(group);
       const { subscription, subnet } = subnetParts(target.subnetId);
