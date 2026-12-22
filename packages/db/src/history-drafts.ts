@@ -1,4 +1,8 @@
-import { requireWholeFolders, revertFolderLayout } from "./history-folders.js";
+import {
+  changesHiddenFolder,
+  requireWholeFolders,
+  revertFolderLayout,
+} from "./history-folders.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   materializeFolders,
@@ -275,7 +279,10 @@ function placeInFolders(
     replayRules(current.rules, operations),
     operations.map((op, index) => ({ ...op, revision: index + 1 })),
   );
-  return folderHistoryEdits(placed, target);
+  const moved = new Set(
+    operations.filter((op) => op.verb === "move").map((op) => op.value.id),
+  );
+  return folderHistoryEdits(placed, target, moved);
 }
 
 /** The Commit moved Rules but changed no Folder, so each Rule keeps the Folder
@@ -298,7 +305,11 @@ function keepFolders(
   );
 }
 
-function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
+function folderHistoryEdits(
+  current: FolderLayout,
+  target: FolderLayout,
+  movedRules: ReadonlySet<string>,
+) {
   const before = new Map(current.folders.map((folder) => [folder.id, folder]));
   const after = new Map(target.folders.map((folder) => [folder.id, folder]));
   const byFolder = (layout: FolderLayout) => {
@@ -319,8 +330,15 @@ function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
       const next = after.get(id);
       const oldMembers = beforeMembers.get(id) ?? [];
       const newMembers = afterMembers.get(id) ?? [];
+      // A Folder follows a member that stays in its place. Its new position
+      // then only counts the rows above it, and is no move of the Folder.
+      const follows = newMembers.some(
+        (rule) => current.membership[rule] === id && !movedRules.has(rule),
+      );
+      const moved = !follows && prior?.position !== next?.position;
       if (
-        isDeepStrictEqual(prior, next) &&
+        prior?.name === next?.name &&
+        !moved &&
         isDeepStrictEqual(oldMembers, newMembers)
       )
         return [];
@@ -328,7 +346,7 @@ function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
         ? "create"
         : !next
           ? "delete"
-          : prior.position !== next.position
+          : moved
             ? "move"
             : "edit";
       return [
@@ -337,15 +355,6 @@ function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
           name: next?.name ?? prior?.name ?? "",
           verb,
           members: [...new Set([...oldMembers, ...newMembers])],
-          // The Rules that let a person read this Folder: under one name on
-          // either side of the edit, else on both. An occupied Folder follows
-          // its Rules, so a new position alone needs none.
-          readers:
-            prior?.name !== next?.name
-              ? [...(prior ? [oldMembers] : []), ...(next ? [newMembers] : [])]
-              : isDeepStrictEqual(oldMembers, newMembers)
-                ? []
-                : [[...oldMembers, ...newMembers]],
         },
       ];
     },
@@ -511,10 +520,7 @@ async function historyScopes(
 function touchesHidden(
   plan: Plan,
   { before, after }: Record<"before" | "after", VersionVisibility>,
-  canReadRule: (id: string) => boolean,
 ) {
-  const readable = (rules: string[]) =>
-    !rules.length || rules.some(canReadRule);
   const kinds = {
     addresses: "address",
     services: "service",
@@ -534,11 +540,45 @@ function touchesHidden(
         (prior && !before.allows({ ...entry, value: prior })) ||
         (value && !after.allows({ ...entry, value }))
       );
-    }) ||
-    plan.folderRestore?.edits.some((edit) => !edit.readers.every(readable)) ||
+    })
+  );
+}
+
+/** Whether the draft would hold a Folder change that this person could not make
+ * through the Folder actions, or would show them a hidden Folder. */
+async function touchesHiddenFolder(
+  trx: Kysely<Database>,
+  head: number,
+  source: number,
+  plan: Plan,
+  { before, after }: Record<"before" | "after", VersionVisibility>,
+  latest: () => Promise<Rule[]>,
+) {
+  if (
     plan.folderChoices.some(
-      ({ former, members }) => !readable(former) || !readable(members),
+      ({ former }) => !former.some((id) => after.rules.has(id)),
     )
+  )
+    return true;
+  const placing = plan.rules.some((op) => op.verb !== "edit");
+  if (!plan.folderRestore && !placing) return false;
+  const current = await versionFolders(trx, head);
+  let next = plan.folderRestore?.layout;
+  if (!next) {
+    const rules = await latest();
+    next = materializeFolders(
+      { rules, layout: current },
+      replayRules(rules, plan.rules),
+      plan.rules.map((op, index) => ({ ...op, revision: index + 1 })),
+    );
+  }
+  return changesHiddenFolder(
+    { layout: current, visible: before.rules },
+    next,
+    { layout: await versionFolders(trx, source), visible: after.rules },
+    new Set(
+      plan.rules.filter((op) => op.verb === "create").map((op) => op.value.id),
+    ),
   );
 }
 
@@ -639,10 +679,11 @@ export async function historyDraft(
               inverse?.base_version ?? version,
             ),
           };
+      const created = new Set(
+        rules.filter((op) => op.verb === "create").map((op) => op.value.id),
+      );
       const canReadRule = (id: string) =>
-        !visibility ||
-        visibility.before.rules.has(id) ||
-        visibility.after.rules.has(id);
+        !visibility || visibility.before.rules.has(id) || created.has(id);
       const readableZones = new Set(
         zoneChanges.flatMap(({ id, before, value }) =>
           [before, value].every((z) => !z || access.canReadZone(z)) ? [id] : [],
@@ -650,7 +691,16 @@ export async function historyDraft(
       );
       if (
         visibility &&
-        (touchesHidden(plan, visibility, canReadRule) ||
+        (touchesHidden(plan, visibility) ||
+          (await touchesHiddenFolder(
+            trx,
+            head,
+            inverse?.base_version ?? version,
+            plan,
+            visibility,
+            async () =>
+              (inverse ? await baseline(trx, head) : plan.latest).rules,
+          )) ||
           zoneChanges.some(
             (c) =>
               !readableZones.has(c.id) &&

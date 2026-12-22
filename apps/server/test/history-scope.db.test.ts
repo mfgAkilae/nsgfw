@@ -73,6 +73,27 @@ async function folderAction(cookies: Cookies, payload: object) {
   expect(result.statusCode, result.body).toBe(200);
   return result.json<RuleWorkspace>();
 }
+async function ruleAction(cookies: Cookies, payload: object) {
+  const { token } = await workspace(cookies);
+  const result = await call(cookies, "POST", "/api/rules/actions", {
+    ...payload,
+    token,
+  });
+  expect(result.statusCode, result.body).toBe(200);
+}
+/** Create a Folder at the end and move these Rules into it. */
+async function folderOf(cookies: Cookies, name: string, ids: string[]) {
+  const { folders } = await folderAction(cookies, { action: "create", name });
+  const folder = folders?.find((row) => row.name === name);
+  if (!folder) throw new Error("Missing Folder");
+  if (ids.length)
+    await folderAction(cookies, {
+      action: "place",
+      ids,
+      folderId: folder.id,
+    });
+  return folder.id;
+}
 async function expectRefused(
   cookies: Cookies,
   path: string,
@@ -220,6 +241,161 @@ it("refuses a Restore or Revert that touches a hidden Folder or hidden Zone sett
   expect(saved.statusCode, saved.body).toBe(200);
   await publish(owner);
   await expectRefused(scoped, "3/revert", 3);
+}, 60_000);
+
+it.each(["deleted", "taken out"])(
+  "refuses to put a Rule that was %s back into a Folder the reader no longer sees",
+  async (how) => {
+    const { owner, scoped } = await people();
+    await edit(owner, "secret", "Secret", "create", hidden, false);
+    await edit(owner, "own", "Own", "create", {}, false);
+    const folder = await folderOf(owner, "Old", ["secret", "own"]);
+    await publish(owner);
+    if (how === "deleted")
+      await ruleAction(owner, { verb: "delete", ids: ["own"] });
+    else
+      await folderAction(owner, {
+        action: "place",
+        ids: ["own"],
+        folderId: null,
+      });
+    await publish(owner);
+    await folderAction(owner, {
+      action: "rename",
+      id: folder,
+      name: "Secret name",
+    });
+    await publish(owner);
+    expect((await workspace(scoped)).folders).toEqual([]);
+    await expectRefused(scoped, "2/revert", 3);
+    await expectRefused(scoped, "1/restore", 3);
+    // The direct way is refused as well.
+    const { token } = await workspace(scoped);
+    const placed = await call(scoped, "POST", "/api/folders/actions", {
+      token,
+      action: "place",
+      ids: ["own"],
+      folderId: folder,
+    });
+    expect(placed.statusCode).toBe(404);
+    const allowed = await call(owner, "POST", "/api/versions/2/revert", {
+      head: 3,
+      zoneIds: [],
+    });
+    expect(allowed.statusCode, allowed.body).toBe(201);
+    expect(await workspace(owner)).toMatchObject({
+      folders: [{ id: folder, name: "Secret name" }],
+      ruleFolders: { secret: folder, own: folder },
+    });
+  },
+  60_000,
+);
+
+it("refuses to overwrite a hidden Folder name that changed with the reader's last Rule", async () => {
+  const { owner, scoped } = await people();
+  await edit(owner, "secret", "Secret", "create", hidden, false);
+  await edit(owner, "own", "Own", "create", {}, false);
+  const folder = await folderOf(owner, "Old", ["secret", "own"]);
+  await publish(owner);
+  await ruleAction(owner, { verb: "delete", ids: ["own"] });
+  await folderAction(owner, {
+    action: "rename",
+    id: folder,
+    name: "Secret name",
+  });
+  await publish(owner);
+  await expectRefused(scoped, "2/revert", 2);
+  await expectRefused(scoped, "1/restore", 2);
+}, 60_000);
+
+it("refuses to bring a Rule back into a Folder that later grouped its hidden neighbours", async () => {
+  const { owner, scoped } = await people();
+  await edit(owner, "above", "Above", "create", hidden, false);
+  await edit(owner, "own", "Own", "create", {}, false);
+  await edit(owner, "below", "Below", "create", hidden, false);
+  await publish(owner);
+  await ruleAction(owner, { verb: "delete", ids: ["own"] });
+  await publish(owner);
+  await folderOf(owner, "Secret name", ["above", "below"]);
+  await publish(owner);
+  await expectRefused(scoped, "2/revert", 3);
+}, 60_000);
+
+it("refuses to recreate a Folder around Rules the reader cannot place", async () => {
+  const { owner, scoped } = await people();
+  await edit(owner, "secret", "Secret", "create", hidden, false);
+  await edit(owner, "own", "Own", "create", {}, false);
+  const folder = await folderOf(owner, "Shared", ["secret", "own"]);
+  await publish(owner);
+  await folderAction(owner, { action: "remove", id: folder });
+  await publish(owner);
+  await expectRefused(scoped, "2/revert", 2);
+  await expectRefused(scoped, "1/restore", 2);
+}, 60_000);
+
+it("reverts a deletion into a Folder the reader still sees", async () => {
+  const { owner, scoped } = await people();
+  await edit(owner, "secret", "Secret", "create", hidden, false);
+  await edit(owner, "own", "Own", "create", {}, false);
+  await edit(owner, "kept", "Kept", "create", {}, false);
+  const folder = await folderOf(owner, "Shared", ["secret", "own", "kept"]);
+  await publish(owner);
+  await ruleAction(owner, { verb: "delete", ids: ["own"] });
+  await publish(owner);
+  await folderAction(owner, { action: "rename", id: folder, name: "Renamed" });
+  await publish(owner);
+  const reverted = await call(scoped, "POST", "/api/versions/2/revert", {
+    head: 3,
+    zoneIds: [],
+  });
+  expect(reverted.statusCode, reverted.body).toBe(201);
+  expect(await workspace(scoped)).toMatchObject({
+    rules: [{ id: "own" }, { id: "kept" }],
+    folders: [{ id: folder, name: "Renamed" }],
+    ruleFolders: { own: folder, kept: folder },
+  });
+}, 60_000);
+
+it("neither counts nor edits hidden Folders that only shift with their Rules", async () => {
+  const { owner, scoped } = await people();
+  await edit(owner, "one", "One", "create", hidden, false);
+  await edit(owner, "two", "Two", "create", hidden, false);
+  const first = await folderOf(owner, "Hidden Folder", ["one"]);
+  const second = await folderOf(owner, "Hidden Two", ["two"]);
+  await publish(owner);
+  await folderAction(owner, {
+    action: "create",
+    name: "Empty",
+    before: { kind: "folder", id: first },
+  });
+  await publish(owner);
+  for (const path of ["2/revert", "1/restore"]) {
+    const plan = await call(scoped, "GET", "/api/versions/" + path);
+    expect(plan.statusCode, plan.body).toBe(200);
+    expect(plan.json()).toMatchObject({ edits: 1 });
+  }
+  const reverted = await call(scoped, "POST", "/api/versions/2/revert", {
+    head: 2,
+    zoneIds: [],
+  });
+  expect(reverted.statusCode, reverted.body).toBe(201);
+  const { setId } = reverted.json<{ setId: string }>();
+  const { rows } = await sql`select verb,name from folder_operation
+    where set_id=${setId}`.execute(db);
+  expect(rows).toEqual([{ verb: "delete", name: "Empty" }]);
+
+  await folderAction(owner, { action: "rename", id: first, name: "Changed" });
+  await publish(owner);
+  const conflicts = await sql`select kind,entity_id from rebase_conflict
+    where set_id=${setId}`.execute(db);
+  expect(conflicts.rows).toEqual([]);
+  await publish(scoped);
+  expect(await workspace(owner)).toMatchObject({
+    folders: [
+      { id: first, name: "Changed", position: 0 },
+      { id: second, name: "Hidden Two", position: 2 },
+    ],
+  });
 }, 60_000);
 
 /** Record Version 1 with the translation facts of Version 0. */

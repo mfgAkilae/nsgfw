@@ -25,6 +25,52 @@ export function requireWholeFolders(
   }
 }
 
+type VisibleFolders = { layout: FolderLayout; visible: ReadonlySet<string> };
+
+/** Compare the Folders of the latest Version with those a history draft gives.
+ * A person reads a Folder that is empty or holds a Rule they read. They change
+ * only Folders they read there, place only Rules they read, and bring a name
+ * back only from a Folder they read in the Version that held it. */
+export function changesHiddenFolder(
+  current: VisibleFolders,
+  next: FolderLayout,
+  source: VisibleFolders,
+  createdRules: ReadonlySet<string>,
+) {
+  const reader = ({ layout, visible }: VisibleFolders) => {
+    const members = Object.entries(layout.membership);
+    const occupied = new Set(members.map(([, folder]) => folder));
+    const readable = new Set(
+      members.flatMap(([rule, folder]) => (visible.has(rule) ? [folder] : [])),
+    );
+    return (id: string) => !occupied.has(id) || readable.has(id);
+  };
+  const readsNow = reader(current);
+  const readThen = reader(source);
+  const names = (layout: FolderLayout) =>
+    new Map(layout.folders.map((folder) => [folder.id, folder.name]));
+  const before = names(current.layout);
+  const after = names(next);
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    if (before.get(id) === after.get(id)) continue;
+    if (before.has(id) && !readsNow(id)) return true;
+    if (after.has(id) && !readThen(id)) return true;
+  }
+  const from = current.layout.membership;
+  const to = next.membership;
+  for (const id of new Set([...Object.keys(from), ...Object.keys(to)])) {
+    const old = from[id];
+    const folder = to[id];
+    if (old === folder) continue;
+    if (folder && before.has(folder) && !readsNow(folder)) return true;
+    // Removing a Folder leaves its Rules in place, also those not shown.
+    const ungrouped = old && !after.has(old) && !folder;
+    if (!ungrouped && !current.visible.has(id) && !createdRules.has(id))
+      return true;
+  }
+  return false;
+}
+
 export function revertFolderLayout(
   parent: { layout: FolderLayout; rules: Rule[] },
   published: FolderLayout,
