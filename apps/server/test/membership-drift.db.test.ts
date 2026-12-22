@@ -3308,3 +3308,116 @@ it("keeps accepting the old marker of NSGs and Managed ASGs that a re-home takes
   await verifyHandoverMarkers(db, destination, ids);
   expect(await accepted()).toEqual([]);
 }, 60000);
+
+/** A read of the network inventory of the old Environment. */
+async function readInventory(complete = true) {
+  const { revision } = await db
+    .selectFrom("environment")
+    .select("revision")
+    .where("id", "=", envId)
+    .executeTakeFirstOrThrow();
+  await saveNetworkRead(
+    db,
+    envId,
+    revision,
+    complete
+      ? {
+          ...(await estateNetwork()),
+          subnets: [],
+          vnets: [],
+          networkInterfaces: [],
+          externalAsgs: [],
+        }
+      : null,
+  );
+}
+/** Managed ASGs with members in the VNet, whose subscription then leaves. */
+async function leftMembers(destination?: string) {
+  const e = await estate();
+  await publish(1, v1);
+  await deploy(e.jobs, 1, "deployed");
+  await e.drift.observe(tenantId, envId);
+  nic(e.fake, "vm-web2").set(asgId("batch"), asgId("admins"));
+  await poll(e.drift, e.fake, nicId("vm-web2"));
+  expect(await drifts()).toHaveLength(1);
+  await leaveSubscription(destination);
+  return e;
+}
+/** The VNet has no active Zone, so no flag asks anyone to resolve it. */
+async function removeZones() {
+  await sql`delete from rule_base_value where kind='zone'`.execute(db);
+  await sql`delete from deployed_state where environment_id=${envId}`.execute(
+    db,
+  );
+  expect((await sql`select from inventory_zone_flag`.execute(db)).rows).toEqual(
+    [],
+  );
+}
+
+it("releases Managed ASGs and memberships in a VNet without an active Zone once their subscription left, in any verified read", async () => {
+  const { drift } = await leftMembers();
+  await removeZones();
+  const kept = async () => {
+    expect(await memberRows()).toEqual(membersOf(envId));
+    expect(await drifts()).toHaveLength(1);
+  };
+  // An incomplete read and an unreadable Environment prove nothing.
+  await readInventory(false);
+  await kept();
+  await sql`update environment set inventory='unreadable' where id=${envId}`.execute(
+    db,
+  );
+  await readInventory();
+  await db.transaction().execute((trx) => releaseLeftMembers(trx));
+  await kept();
+  await sql`update environment set inventory='verified' where id=${envId}`.execute(
+    db,
+  );
+  // A membership write that Azure can still take holds its VNet.
+  await sql`update arm_resource_write set status='uncertain' where environment_id=${envId} and version=1 and lower(resource_id)=${nicId("vm-web1")}`.execute(
+    db,
+  );
+  await readInventory();
+  await kept();
+  await sql`update arm_resource_write set status='confirmed' where environment_id=${envId} and status='uncertain'`.execute(
+    db,
+  );
+  expect(await reconcile(drift, envId)).toEqual([
+    { unavailable: true, reconciled: false },
+  ]);
+  await readInventory();
+  expect(await memberRows()).toEqual([]);
+  expect(await drifts()).toEqual([]);
+  expect(await reconcile(drift, envId)).toEqual([
+    { unavailable: false, reconciled: true },
+  ]);
+}, 60000);
+
+it("keeps the Managed ASGs of a VNet while one of its Zones is flagged, in the old Environment or in the one it moved to", async () => {
+  const destination = randomUUID();
+  await leftMembers(destination);
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(envId));
+  // The Zones moved before migration 059, and the subscription then left
+  // that Environment as well.
+  await sql`update rule_base_value set value=jsonb_set(value,'{environmentId}',to_jsonb(${destination}::text)) where kind='zone' and end_version is null`.execute(
+    db,
+  );
+  const member = sql`resource=${"/subscriptions/" + subscriptionId}`;
+  await sql`delete from environment_member where ${member}`.execute(db);
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(envId));
+  await sql`insert into environment_member(environment_id,resource) values(${destination},${"/subscriptions/" + subscriptionId})`.execute(
+    db,
+  );
+  await sql`update environment set inventory='unreadable' where id=${destination}`.execute(
+    db,
+  );
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(envId));
+  await sql`update environment set inventory='verified' where id=${destination}`.execute(
+    db,
+  );
+  await readInventory();
+  expect(await memberRows()).toEqual(membersOf(destination));
+}, 60000);

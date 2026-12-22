@@ -3,11 +3,6 @@ import { sql, type Kysely } from "kysely";
 export async function up(db: Kysely<unknown>) {
   // Serialize with publications, whose trigger this migration replaces.
   await sql`select pg_advisory_xact_lock(1314080582,69)`.execute(db);
-  // Managed ASGs and memberships belong to a VNet, not to a Zone. Once their
-  // subscription left an Environment, the first re-homed Zone of a VNet takes
-  // them and their Drift to its new Environment. Otherwise they stay while a
-  // Zone of the VNet is still flagged, and the tool releases them with the
-  // last one: the old Environment can neither read nor write them.
   // The accepted markers of previous Instances follow their resources to the
   // Environment that writes them now (ADR 0019).
   await sql`create or replace function move_handover_resources(source uuid, dest uuid, ids text[]) returns void
@@ -18,6 +13,11 @@ export async function up(db: Kysely<unknown>) {
         on conflict(environment_id,new_instance,resource_id) do update
           set previous_instance=excluded.previous_instance,verified_at=excluded.verified_at
     $$`.execute(db);
+  // Managed ASGs and memberships belong to a VNet, not to a Zone. Once their
+  // subscription left an Environment, the first re-homed Zone of a VNet takes
+  // them and their Drift to its new Environment. Otherwise they stay while a
+  // Zone of the VNet is still flagged, and the tool releases them with the
+  // last one: the old Environment can neither read nor write them.
   await sql`create or replace function release_left_members(left_env uuid, homes jsonb, flagged text[]) returns void
     language plpgsql security definer as $$
     begin
@@ -54,6 +54,48 @@ export async function up(db: Kysely<unknown>) {
       and not exists(select from environment_member s where s.environment_id=left_env
         and s.resource='/subscriptions/'||split_part(d.resource_id,'/',3))
     $$`.execute(db);
+  // A VNet without an active Zone has no flag that someone could resolve, and
+  // this migration skips an Environment that is unreadable now. Every
+  // complete inventory read of a verified Environment therefore releases what
+  // no active Zone holds. The active Zones of a VNet show the Environment it
+  // went to. A flagged Zone, a destination without a verified inventory and a
+  // write that Azure can still take keep the rows.
+  await sql`create or replace function release_unflagged_members(left_env uuid) returns void
+    language plpgsql security definer as $$
+    declare homes jsonb; held text[]; busy text[];
+    begin
+      if not exists(select from environment where id=left_env and inventory='verified')
+        or not exists(select from (select resource_id from deployed_member where environment_id=left_env
+            union all select resource_id from resource_drift where environment_id=left_env and kind in ('asg','nic')) r
+          where not exists(select from environment_member s where s.environment_id=left_env
+            and s.resource='/subscriptions/'||lower(split_part(r.resource_id,'/',3)))) then
+        return;
+      end if;
+      select array_agg(coalesce(lower(w.engine_value->>'vnetId'),member_resource_vnet(w.environment_id,w.resource_id))) into busy
+        from arm_resource_write w where w.environment_id=left_env and w.status in ('inflight','uncertain')
+          and w.kind in ('createAsg','deleteAsg','updateNic');
+      if array_position(busy,null) is not null then return; end if;
+      select coalesce(jsonb_object_agg(z.vnet,z.env) filter (where z.home),'{}'),
+          coalesce(array_agg(z.vnet) filter (where not z.home),'{}')||coalesce(busy,'{}') into homes,held
+        from (select lower(v.value->>'vnetId') vnet,e.id env,
+            lower(v.value->>'vnetId')<>all(coalesce(busy,'{}')) and e.id<>left_env and e.inventory='verified' and s.resource is not null home
+          from rule_base_value v join environment e on e.id::text=v.value->>'environmentId'
+          left join environment_member s on s.environment_id=e.id
+            and s.resource='/subscriptions/'||lower(split_part(v.value->>'subnetId','/',3))
+          where v.kind='zone' and v.end_version is null) z;
+      perform release_left_members(left_env,homes,held);
+    end $$`.execute(db);
+  await sql`create or replace function release_members_on_read() returns trigger
+    language plpgsql security definer as $$
+    begin
+      perform release_unflagged_members(new.environment_id);
+      return null;
+    end $$`.execute(db);
+  // The read holds the publication lock, like every writer of these rows.
+  await sql`create or replace trigger release_members_on_read after insert or update of observed_at on network_observation
+    for each row when (new.complete) execute function release_members_on_read()`.execute(
+    db,
+  );
   // 037 with the member rows. A Zone this Version resolves is still active
   // here, because the trigger runs before the Version writes its values.
   await sql`create or replace function resolve_inventory_flag() returns trigger language plpgsql security definer as $$
@@ -96,25 +138,18 @@ export async function up(db: Kysely<unknown>) {
     "move_handover_resources(uuid,uuid,text[])",
     "release_left_members(uuid,jsonb,text[])",
     "left_member_drift(uuid)",
+    "release_unflagged_members(uuid)",
+    "release_members_on_read()",
     "resolve_inventory_flag()",
   ])
     await sql`do $$ begin execute format('alter function %s set search_path to pg_catalog, %I, pg_temp',${sql.lit(signature)},current_schema()); end $$`.execute(
       db,
     );
-  await sql`revoke all on function move_handover_resources(uuid,uuid,text[]),release_left_members(uuid,jsonb,text[]),left_member_drift(uuid) from public`.execute(
+  await sql`revoke all on function move_handover_resources(uuid,uuid,text[]),release_left_members(uuid,jsonb,text[]),left_member_drift(uuid),release_unflagged_members(uuid),release_members_on_read() from public`.execute(
     db,
   );
-  // Flags that were resolved before: the active Zones show where a VNet went.
-  await sql`do $$ declare e record; begin
-    for e in select id from environment where inventory='verified'
-    loop
-      perform release_left_members(e.id,
-        (select coalesce(jsonb_object_agg(lower(z.value->>'vnetId'),z.value->>'environmentId'),'{}') from rule_base_value z
-          join environment_member s on s.environment_id::text=z.value->>'environmentId'
-            and s.resource='/subscriptions/'||lower(split_part(z.value->>'subnetId','/',3))
-          where z.kind='zone' and z.end_version is null and s.environment_id<>e.id),
-        array(select lower(z.value->>'vnetId') from rule_base_value z
-          where z.kind='zone' and z.end_version is null and z.value->>'environmentId'=e.id::text));
-    end loop;
+  // Flags that were resolved before.
+  await sql`do $$ begin
+    perform release_unflagged_members(id) from environment where inventory='verified';
   end $$`.execute(db);
 }

@@ -555,6 +555,13 @@ export async function confirmLateStages(
       where environment_id=${env} and version=${write.version} and id=${write.id}`.execute(
       trx,
     );
+    // A Version planned before expects no ASG here and writes the same one.
+    if (write.kind === "createAsg")
+      await sql`update arm_resource_write set member_baseline=${JSON.stringify(target)}::jsonb
+        where environment_id=${env} and version=(select max(version) from arm_deployment where environment_id=${env})
+          and kind='createAsg' and status in ('pending','failed') and lower(resource_id)=${id}`.execute(
+        trx,
+      );
     confirmed.add(id);
     versions.add(write.version);
   }

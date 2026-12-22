@@ -3148,6 +3148,33 @@ it.each([
   90000,
 );
 
+it("lets a Version that was planned before a copied pull request created its Managed ASGs continue with a Retry", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  await publish(1, v1);
+  const contract = await run.step(false);
+  await run.terraform.deploy(tenantId, envId);
+  const { current, confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  await publish(10002, v1, 1);
+  await sql`insert into arm_deployment(environment_id,version) values(${envId},10002) on conflict do nothing`.execute(
+    db,
+  );
+  // The worker plans Version 10002 and stores its step before the apply.
+  await run.terraform.deploy(tenantId, envId);
+  run.apply(contract);
+  await run.settle(10002, "failed");
+  expect((await job())?.error).toContain("Drift: ");
+  expect(await reconcile(azure)).toEqual([]);
+  expect(await takenOver([asgId("admins")])).toEqual([
+    { id: asgId("admins"), owner: current },
+  ]);
+  await retry(10002);
+  await run.deploy(10002, 3);
+  expect(owners(azure)).toEqual([current]);
+  expect(await reconcile(azure)).toEqual([]);
+}, 90000);
+
 it("accepts the marker of the oldest Instance on a Managed ASG that a pull request created before two Copies", async () => {
   const azure = await estate();
   const run = pipeline(azure);
