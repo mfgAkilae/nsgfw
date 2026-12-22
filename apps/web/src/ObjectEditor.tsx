@@ -2,6 +2,7 @@ import { WorkloadPicker } from "./WorkloadPicker.js";
 import { EditWarning } from "./EditWarning.js";
 import { useState, useEffect, useRef } from "react";
 import { useText } from "./Console.js";
+import type { MessageId } from "./messages.js";
 import { writeObject } from "./object-api.js";
 import type { LibraryObject, RuleWorkspace, FieldError } from "./rule-api.js";
 
@@ -76,15 +77,20 @@ export function ObjectEditor({
   draft,
   onSave,
   onClose,
+  onReload,
 }: {
   data: RuleWorkspace;
   draft: ObjectDraft;
   onSave: (data: RuleWorkspace, value: LibraryObject | null) => void;
   onClose: () => void;
+  /** Reads the workspace again after a stale write and says why the open
+   * Object cannot be written with it, if it cannot. */
+  onReload?: () => Promise<MessageId | undefined>;
 }) {
   const [value, set] = useState(draft.object);
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [stale, setStale] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const t = useText();
   useEffect(() => {
@@ -92,6 +98,7 @@ export function ObjectEditor({
   }, []);
   async function save(remove: boolean) {
     setBusy(true);
+    setStale(false);
     try {
       const res = await writeObject(
         data.token,
@@ -140,13 +147,22 @@ export function ObjectEditor({
         const body = (await res.json().catch(() => ({}))) as {
           code?: string;
         };
-        setError(t(body.code === "asgAutoAdoptDisabled" ? body.code : "stale"));
+        const disabled = body.code === "asgAutoAdoptDisabled";
+        setStale(!disabled);
+        setError(t(disabled ? "asgAutoAdoptDisabled" : "stale"));
       } else setError(t("editFailure"));
     } catch {
       setError(t("editFailure"));
     } finally {
       setBusy(false);
     }
+  }
+  async function reload(read: NonNullable<typeof onReload>) {
+    setBusy(true);
+    const failure = await read();
+    setStale(failure === "workspaceFailure");
+    setError(failure ? t(failure) : "");
+    setBusy(false);
   }
   function input(
     label: string,
@@ -428,7 +444,21 @@ export function ObjectEditor({
               </label>
             ))}
         </fieldset>
-        {error && <p role="alert">{error}</p>}
+        {error && (
+          <p role="alert">
+            {error}{" "}
+            {stale && onReload && (
+              <button
+                className="basic-button"
+                type="button"
+                disabled={busy}
+                onClick={() => void reload(onReload)}
+              >
+                {t("reloadWorkspace")}
+              </button>
+            )}
+          </p>
+        )}
         <footer>
           {!draft.creating && (
             <button

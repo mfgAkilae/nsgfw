@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useText } from "./Console.js";
 import { ObjectEditor, blankObject, type ObjectDraft } from "./ObjectEditor.js";
 import { objectDetail, matchesObject } from "./object-api.js";
@@ -8,40 +8,45 @@ import "./rules.css";
 export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
   const t = useText(),
     [data, setData] = useState<RuleWorkspace>(),
-    [error, setError] = useState(false),
-    [retry, setRetry] = useState(0);
-  const [draft, setDraft] = useState<ObjectDraft | null>(null),
+    [error, setError] = useState(false);
+  // The editor writes with the workspace its Object came from. Handing it a
+  // newer token would overwrite another person's edit of that Object.
+  const [editing, setEditing] = useState<{
+      draft: ObjectDraft;
+      data: RuleWorkspace;
+    } | null>(null),
     [search, setSearch] = useState("");
+  const reading = useRef<AbortController>(undefined);
+  const load = useCallback(async () => {
+    reading.current?.abort();
+    const controller = new AbortController();
+    reading.current = controller;
+    try {
+      const next = await readWorkspace(controller.signal);
+      if (controller.signal.aborted) return;
+      setData(next);
+      setError(false);
+      return next;
+    } catch {
+      if (!controller.signal.aborted) setError(true);
+    }
+  }, []);
   useEffect(() => {
-    const ac = new AbortController();
-    readWorkspace(ac.signal)
-      .then((next) => {
-        if (!ac.signal.aborted) {
-          setData(next);
-          setError(false);
-        }
-      })
-      .catch(() => {
-        if (!ac.signal.aborted) setError(true);
-      });
+    void load();
     return () => {
-      ac.abort();
+      reading.current?.abort();
     };
-  }, [retry]);
-  if (error)
-    return (
-      <p role="alert">
-        {t("workspaceFailure")}{" "}
-        <button
-          onClick={() => {
-            setRetry((n) => n + 1);
-          }}
-        >
-          {t("retry")}
-        </button>
-      </p>
-    );
-  if (!data) return <p role="status">{t("loading")}</p>;
+  }, [load]);
+  const failure = error && (
+    <p role="alert">
+      {t("workspaceFailure")}{" "}
+      <button onClick={() => void load()}>{t("retry")}</button>
+    </p>
+  );
+  if (!data) return failure || <p role="status">{t("loading")}</p>;
+  const edit = (draft: ObjectDraft) => {
+    setEditing({ draft, data });
+  };
   const zoneNames = new Map(data.zoneNames.map((z) => [z.id, z.name]));
   const prefixes = new Map(
     data.zones.map((z) => [z.id, z.prefixes.join(", ")]),
@@ -77,7 +82,7 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
               .join(", ")
           : objectDetail(o),
       open: () => {
-        setDraft({ creating: false, object: o });
+        edit({ creating: false, object: o });
       },
     })),
     ...data.zoneNames.map((z) => ({
@@ -95,7 +100,7 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
         kind: t("serviceTag"),
         detail: "",
         open: () => {
-          setDraft({
+          edit({
             creating: true,
             object: {
               kind: "serviceTag",
@@ -115,12 +120,13 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
   );
   return (
     <section className="sheet">
+      {failure}
       <div className="rules-toolbar">
         {!readOnly && (
           <button
             className="primary-button"
             onClick={() => {
-              setDraft({ creating: true, object: blankObject("ip") });
+              edit({ creating: true, object: blankObject("ip") });
             }}
           >
             {t("newObject")}
@@ -166,16 +172,32 @@ export function ObjectLibrary({ readOnly }: { readOnly: boolean }) {
         </tbody>
       </table>
       {!rows.length && <p className="rules-toolbar">{t("noObjects")}</p>}
-      {!readOnly && draft && (
+      {!readOnly && editing && (
         <ObjectEditor
-          data={data}
-          draft={draft}
+          data={editing.data}
+          draft={editing.draft}
           onClose={() => {
-            setDraft(null);
+            setEditing(null);
+            void load();
           }}
           onSave={(next) => {
+            reading.current?.abort();
             setData(next);
-            setDraft(null);
+            setError(false);
+            setEditing(null);
+          }}
+          onReload={async () => {
+            const next = await load();
+            if (!next) return "workspaceFailure";
+            const { creating, object } = editing.draft;
+            const current = next.objects.find((o) => o.id === object.id);
+            if (
+              creating
+                ? current
+                : JSON.stringify(current) !== JSON.stringify(object)
+            )
+              return "objectChanged";
+            setEditing({ draft: editing.draft, data: next });
           }}
         />
       )}
