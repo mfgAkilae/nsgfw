@@ -312,6 +312,54 @@ export async function terraformPlanClosesOnly(
   }
 }
 
+/** The unfinished writes of a closing Commit of the tool that stage 2 treats
+ * on their own (ADR 0022), or null for any other Commit. The mark of the
+ * Commit describes only its own change, while the plan also carries what
+ * earlier Deployments did not deliver. So every Commit since the last
+ * complete Deployment must carry the mark, or the write itself must prove
+ * that it only closes traffic. */
+export async function closingWrites(
+  db: Kysely<Database>,
+  tenant: string,
+  env: string,
+  version: number,
+): Promise<ReadonlySet<string> | null> {
+  const {
+    rows: [plan],
+  } = await sql<{ version: number; marked: boolean; onlyMarked: boolean }>`
+    select p.version,(select terraform_close_only from version_commit where number=d.version) marked,
+      not exists(select from version_commit c join change_set s on s.id=c.set_id where s.tenant_id=${tenant}
+        and not c.terraform_close_only and c.number<=p.version and c.number>coalesce((select max(done.version) from arm_deployment done
+          where done.environment_id=d.environment_id and done.version<d.version and done.status='deployed'),0)) "onlyMarked"
+    from arm_deployment d cross join lateral(select greatest(d.version,d.plan_version) version) p
+    where d.environment_id=${env} and d.version=${version}`.execute(db);
+  if (!plan?.marked) return null;
+  const { rows } = await sql<{
+    id: string;
+    resourceId: string;
+    kind: string;
+    policy: WriteState["nsgs"][number] | null;
+  }>`select id,resource_id as "resourceId",kind,engine_value as policy from arm_resource_write
+    where environment_id=${env} and version=${version} and status in ('pending','failed')
+      and id not like 'overwrite/%' and kind<>${memberBarrier}`.execute(db);
+  if (plan.onlyMarked) return new Set(rows.map((write) => write.id));
+  try {
+    const { deployed, facts } = await deployedPlanInputs(
+      db,
+      tenant,
+      plan.version,
+    );
+    return new Set(
+      rows.flatMap((write) =>
+        closesOnlyNsgWrites(deployed, [write], facts) ? [write.id] : [],
+      ),
+    );
+  } catch {
+    // Missing or ambiguous policy inputs cannot earn the exemption.
+    return new Set();
+  }
+}
+
 export async function prepareDeployment(
   db: Kysely<Database>,
   tenant: string,

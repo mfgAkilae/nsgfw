@@ -247,6 +247,7 @@ async function temporaryAccess(policy?: DeploymentPrecheck) {
     env,
     blue: blue.nsg,
     green: green.nsg,
+    greenZone: green.zoneId,
     rules,
     open,
     expire: () =>
@@ -270,21 +271,24 @@ async function temporaryAccess(policy?: DeploymentPrecheck) {
   };
 }
 
+/** A hand edit in Azure. */
+const portal: SecurityRule = {
+  name: "Portal",
+  properties: {
+    priority: 4000,
+    direction: "Inbound",
+    access: "Deny",
+    protocol: "Tcp",
+    sourceAddressPrefix: "192.0.2.1/32",
+    sourcePortRange: "*",
+    destinationAddressPrefix: "*",
+    destinationPortRange: "22",
+  },
+};
+const denied = "Azure Policy denies a planned write.";
+
 it("closes an expired allow Rule on every NSG but the one with Drift", async () => {
   const { env, blue, green, rules, open, expire } = await temporaryAccess();
-  const portal = {
-    name: "Portal",
-    properties: {
-      priority: 4000,
-      direction: "Inbound",
-      access: "Deny",
-      protocol: "Tcp",
-      sourceAddressPrefix: "192.0.2.1/32",
-      sourcePortRange: "*",
-      destinationAddressPrefix: "*",
-      destinationPortRange: "22",
-    },
-  };
   rules(blue).push(portal);
   await expire();
   expect(await env.deploy()).toEqual({
@@ -325,6 +329,58 @@ it("closes an expired allow Rule on every NSG but the one with Drift", async () 
   expect(env.fake.writes).toHaveLength(sent);
 }, 90_000);
 
+it("closes an expired allow Rule next to an External ASG that leaves no proof", async () => {
+  const { env, blue, green, rules, open, expire } = await temporaryAccess();
+  rules(blue).push(portal);
+  // A selector with an IPv6 member cannot prove what the write to Green closes.
+  const asg = {
+    id: green.replace(/networkSecurityGroups.*/, "applicationSecurityGroups/a"),
+    ipv6OnlyMemberIds: [],
+    members: [
+      {
+        id: "nic",
+        addresses: [{ subnetId: env.blue, address: "fd00::4" }],
+      },
+    ],
+  };
+  const row = {
+    name: "external",
+    priority: 100,
+    access: "allow",
+    protocol: "Tcp",
+    source: [asg.id],
+    sourcePartition: ["asg", 0],
+    destination: ["*"],
+    destinationPorts: { from: 22, to: 22 },
+  };
+  await sql`update deployed_state set value=jsonb_insert(value,'{inbound,0}',${JSON.stringify(row)}::jsonb)
+    where environment_id=${env.id} and resource_id=${green}`.execute(db);
+  await expire();
+  await sql`update version_fact set value=value-'externalAsgs'||'["externalAsgs"]'::jsonb where kind='inventoryFields' and end_version is null`.execute(
+    db,
+  );
+  await db
+    .insertInto("version_fact")
+    .values({
+      kind: "inventory",
+      id: "externalAsgs/" + asg.id,
+      value: JSON.stringify({ field: "externalAsgs", entry: asg }),
+      first_version: 4,
+      end_version: null,
+    })
+    .execute();
+  expect(await env.deploy()).toMatchObject({
+    version: 4,
+    status: "failed",
+    error: "Drift: " + blue,
+  });
+  expect((await env.writes(4)).map((w) => w.status)).toEqual([
+    "failed",
+    "confirmed",
+  ]);
+  expect(open(green)).toBe(false);
+}, 90_000);
+
 it("tries the writes of an expired allow Rule past a deny Policy finding", async () => {
   let deny = false;
   const { env, blue, green, open, expire } = await temporaryAccess(() =>
@@ -338,6 +394,144 @@ it("tries the writes of an expired allow Rule past a deny Policy finding", async
     error: null,
   });
   expect([open(blue), open(green)]).toEqual([false, false]);
+}, 90_000);
+
+/** A person's Commit that opens traffic, and whether an NSG holds its Rule. */
+async function openAccess(
+  { env, rules }: Awaited<ReturnType<typeof temporaryAccess>>,
+  source: string,
+  destination: string,
+) {
+  const request = await edit(env.owner, "person", "Person", "create", {
+    action: "allow",
+    source: [source],
+    destination: [destination],
+  });
+  expect((await post(app, env.owner, request)).statusCode).toBe(201);
+  return (nsg: string) =>
+    rules(nsg).some(({ name }) => name.startsWith("nsgfw-rperson"));
+}
+/** A person's Commit that opens outbound traffic on the NSG of Green only. */
+async function openGreen(access: Awaited<ReturnType<typeof temporaryAccess>>) {
+  const { owner } = access.env;
+  const { token } = (
+    await app.inject({ url: "/api/rule-base", cookies: owner })
+  ).json<RuleWorkspace>();
+  const partner = {
+    id: "partner",
+    name: "Partner",
+    kind: "cidr",
+    prefix: "203.0.113.0/24",
+  };
+  const created = await app.inject({
+    url: "/api/objects/addresses/partner",
+    method: "PUT",
+    headers: { origin },
+    cookies: owner,
+    payload: { token, verb: "create", object: partner },
+  });
+  expect(created.statusCode, created.body).toBe(200);
+  return openAccess(access, access.greenZone, partner.id);
+}
+
+it.each(["Drift", "a deny Policy finding"])(
+  "does not deliver a person's Commit that %s stopped with a later Rule expiry",
+  async (cause) => {
+    let deny = false;
+    const access = await temporaryAccess(() =>
+      Promise.resolve(deny ? denied : null),
+    );
+    const { env, blue, green, rules, expire } = access;
+    if (cause === "Drift") rules(blue).push(portal);
+    else deny = true;
+    const error = cause === "Drift" ? "Drift: " + blue : denied;
+    const sent = env.fake.writes.length;
+    const opened = await openAccess(access, anyAddress.id, anyAddress.id);
+    expect(await env.deploy()).toEqual({ version: 4, status: "failed", error });
+    await expire();
+    expect(await env.deploy()).toEqual({ version: 5, status: "failed", error });
+    expect((await env.writes(5)).map((w) => w.status)).toEqual([
+      "pending",
+      "pending",
+    ]);
+    expect([opened(blue), opened(green)]).toEqual([false, false]);
+    expect(env.fake.writes).toHaveLength(sent);
+  },
+  90_000,
+);
+
+it("closes an expired allow Rule while Azure Policy holds a person's opening on another NSG", async () => {
+  let denies: string | null = null;
+  const access = await temporaryAccess((resources) =>
+    Promise.resolve(
+      resources.some((r) => r.resourceId === denies) ? denied : null,
+    ),
+  );
+  const { env, blue, green, open, expire } = access;
+  denies = green;
+  const opened = await openGreen(access);
+  expect(await env.deploy()).toEqual({
+    version: 4,
+    status: "failed",
+    error: denied,
+  });
+  expect(await env.writes(4)).toMatchObject([{ name: "nsg-green" }]);
+  await expire();
+  expect(await env.deploy()).toEqual({
+    version: 5,
+    status: "failed",
+    error: denied,
+  });
+  expect(await env.writes(5)).toEqual([
+    { name: "nsg-blue", kind: "updateNsg", status: "confirmed", error: null },
+    { name: "nsg-green", kind: "updateNsg", status: "failed", error: denied },
+  ]);
+  expect([open(blue), open(green)]).toEqual([false, true]);
+  expect(opened(green)).toBe(false);
+}, 90_000);
+
+it("holds a person's opening for the Drift of another NSG, also when only its write is retried", async () => {
+  const access = await temporaryAccess();
+  const { env, blue, green, rules, open, expire } = access;
+  rules(blue).push(portal);
+  const opened = await openGreen(access);
+  // The expiry supersedes the person's Commit before a worker has run it.
+  await expire();
+  const failed = { version: 5, status: "failed" };
+  const drifted = { status: "failed", error: "Drift: " + blue };
+  // Readers of Green alone must not learn the ID of the other NSG.
+  const held = {
+    status: "failed",
+    error: "Drift on another resource of this Deployment.",
+  };
+  expect(await env.deploy()).toMatchObject(failed);
+  expect(await env.writes(5)).toMatchObject([drifted, held]);
+  const { rows } = await sql<{
+    id: string;
+  }>`select id from arm_resource_write where environment_id=${env.id} and version=5 and resource_id=${green}`.execute(
+    db,
+  );
+  const retry = async () =>
+    (
+      await app.inject({
+        url:
+          `/api/deployments/${env.id}/5/retry?` +
+          new URLSearchParams({ writeId: rows[0]?.id ?? "" }).toString(),
+        method: "POST",
+        headers: { origin },
+        cookies: env.owner,
+      })
+    ).statusCode;
+  expect(await retry()).toBe(202);
+  expect(await env.deploy()).toMatchObject(failed);
+  expect(await env.writes(5)).toMatchObject([drifted, held]);
+  expect([open(green), opened(green)]).toEqual([true, false]);
+
+  rules(blue).splice(rules(blue).indexOf(portal), 1);
+  expect(await retry()).toBe(202);
+  await env.deploy();
+  expect(await env.writes(5)).toMatchObject([drifted, { status: "confirmed" }]);
+  expect([open(green), opened(green)]).toEqual([false, true]);
 }, 90_000);
 
 /** Deletes the subnet in Azure and stores the complete read that shows it. */

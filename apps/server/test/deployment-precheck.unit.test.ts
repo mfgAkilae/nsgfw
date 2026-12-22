@@ -51,7 +51,7 @@ it("lets only the drifted resources of a closing tool Commit fail and leaves pol
   };
   const drifted = new Map<string, string>();
   const check = deploymentPrecheck(reader, policy, drifted);
-  const resources: PrecheckResource[] = [1, 2, 3].map((index) => ({
+  const resources: PrecheckResource[] = [1, 2, 3, 4].map((index) => ({
     kind: "createAsg",
     resourceId: nic(index),
     environmentId: "env",
@@ -71,20 +71,35 @@ it("lets only the drifted resources of a closing tool Commit fail and leaves pol
     version: 1,
     environmentId: "env",
   } as const;
-  expect(
-    await check(resources, { ...deployment, closesOnly: true }),
-  ).toBeNull();
+  const closing = resources.map((r) => ({ ...r, closesOnly: true as const }));
+  expect(await check(closing, deployment)).toBeNull();
   expect([...drifted]).toEqual([
     [nic(2), "Drift: " + nic(2)],
     [nic(3), "Drift: " + nic(2)],
   ]);
   expect(policy).not.toHaveBeenCalled();
   usage.currentValue = 11;
-  expect(await check(resources, { ...deployment, closesOnly: true })).toBe(
+  expect(await check(closing, deployment)).toBe(
     "NSG limit exceeded in s/eastus",
   );
-  // A person's Commit stops as a whole.
   usage.currentValue = 0;
+  // Writes that can open traffic stop with the first finding.
+  drifted.clear();
+  const [first, second, third] = closing;
+  const mixed = [resources[0], second, third].flatMap((r) => r ?? []);
+  expect(await check(mixed, deployment)).toBeNull();
+  expect([...drifted]).toEqual([
+    [nic(2), "Drift: " + nic(2)],
+    [nic(3), "Drift: " + nic(2)],
+    [nic(1), "Drift on another resource of this Deployment."],
+  ]);
+  expect(policy).toHaveBeenLastCalledWith([resources[0]], deployment);
+  drifted.clear();
+  const undrifted = [first, resources[3]].flatMap((r) => r ?? []);
+  expect(await check(undrifted, deployment)).toBeNull();
+  expect([...drifted]).toEqual([[nic(4), "denied"]]);
+  policy.mockClear();
+  // A person's Commit stops as a whole.
   drifted.clear();
   expect(await check(resources, deployment)).toBe("Drift: " + nic(2));
   expect(drifted.size).toBe(0);

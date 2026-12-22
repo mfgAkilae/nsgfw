@@ -23,6 +23,7 @@ import { auditDeployment, type DeploymentChange } from "./deployment-audit.js";
 import { recoveryStatus } from "./instance-recovery.js";
 import { retiredSubnetDeleted } from "./inventory-flags.js";
 import {
+  closingWrites,
   hasDeploymentPlan,
   prepareDeployment,
   publicationLock,
@@ -260,8 +261,7 @@ async function checkDeploymentStart(
   // stage 2 waits until they are done.
   const gate = await sql<{
     version: number;
-    closes_only: boolean;
-  }>`select version,exists(select from version_commit c where c.number=d.version and c.terraform_close_only) closes_only from arm_deployment d
+  }>`select version from arm_deployment d
     where environment_id=${env} and status='running' and not prechecked
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
       and w.status='inflight') and (precheck_due_at is null or precheck_due_at<=clock_timestamp())
@@ -274,13 +274,20 @@ async function checkDeploymentStart(
 
   // Stage 2 compares regular plan writes with their Deployed State. An
   // Overwrite checks its confirmed drift and current ETag at dispatch.
-  const { rows: writes } = await sql<
-    Pick<ArmWrite, "resource_id" | "region" | "kind" | "target" | "adopted"> & {
+  const closing = await closingWrites(db, tenant, env, job.version);
+  // Where stage 2 failed single writes, the retry of one of them must still
+  // see the Drift and the policies of the others.
+  const { rows: checked } = await sql<
+    Pick<
+      ArmWrite,
+      "id" | "resource_id" | "region" | "kind" | "target" | "adopted"
+    > & {
+      status: string;
       related: { resourceId: string; previous: ArmBaseline | null } | null;
       arm_state: ArmTarget | null;
       value: Parameters<typeof deployedBaseline>[1];
     }
-  >`select w.resource_id,${writeRegion} region,w.kind,w.target,coalesce(w.member_baseline,s.arm_state) arm_state,${adoptedDifferences} adopted,
+  >`select w.id,w.status,w.resource_id,${writeRegion} region,w.kind,w.target,coalesce(w.member_baseline,s.arm_state) arm_state,${adoptedDifferences} adopted,
     case when w.kind not in ('createAsg','deleteAsg','updateNic') then s.value end as value,
     case when s.value ? 'importSource' then jsonb_build_object('resourceId',s.value->>'importSource','previous',
       (select n.value->'importBaseline' from deployed_state n where n.environment_id=w.environment_id and n.kind='nsg' and lower(n.resource_id)=lower(s.value->>'importSource')))
@@ -289,15 +296,16 @@ async function checkDeploymentStart(
     end related
       from arm_resource_write w left join deployed_state s on s.environment_id=w.environment_id and lower(s.resource_id)=lower(w.resource_id)
       where w.environment_id=${env} and w.version=${job.version}
-        and w.status='pending' and w.id not like 'overwrite/%' and w.kind<>${memberBarrier} and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
+        and (w.status='pending' or (${closing !== null} and w.status='failed' and w.precheck_denied)) and w.id not like 'overwrite/%' and w.kind<>${memberBarrier} and not exists(select from inventory_zone_flag f where f.environment_id=w.environment_id and lower(w.resource_id) in(lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
         -- The first member step checks the Deployed membership of a network interface.
         and not (w.id like 'nic2:%' and exists(select from arm_resource_write first where first.version=w.version and first.id='nic1:'||substr(w.id,6)))
         order by w.position`.execute(db);
+  const writes = checked.filter((w) => w.status === "pending");
   let decision: Awaited<ReturnType<StartCheck>>;
   try {
     decision = writes.length
       ? await check(
-          writes.map((w) => ({
+          checked.map((w) => ({
             environmentId: env,
             resourceId: w.resource_id,
             region: w.region,
@@ -306,13 +314,9 @@ async function checkDeploymentStart(
             previous: deployedBaseline(w.arm_state, w.value),
             ...(w.related && { related: w.related }),
             ...(w.adopted && { adoptedDrift: w.adopted }),
+            ...(closing?.has(w.id) && { closesOnly: true as const }),
           })),
-          {
-            stage: "deployment",
-            version: job.version,
-            environmentId: env,
-            ...(job.closes_only && { closesOnly: true }),
-          },
+          { stage: "deployment", version: job.version, environmentId: env },
         )
       : null;
   } catch {

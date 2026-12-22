@@ -21,6 +21,10 @@ export interface PrecheckResource {
   previous: ArmBaseline | null;
   target: ArmTarget | null;
   related?: { resourceId: string; previous: ArmBaseline | null };
+  /** Stage 2 of a Commit of the tool that only closes traffic: this write
+   * carries nothing but closing changes either, so Drift fails it on its own
+   * and Azure decides about its policies (ADR 0022). */
+  closesOnly?: true;
 }
 
 export type PrecheckContext =
@@ -32,14 +36,7 @@ export type PrecheckContext =
       /** The waivers whose digest the Commit compares in its transaction. */
       waivers: readonly { id: string; keys: readonly string[] }[];
     }
-  | {
-      stage: "deployment";
-      version: number;
-      environmentId: string;
-      /** A Commit of the tool that only closes traffic: Drift fails its own
-       * writes and a deny Policy finding holds nothing back (ADR 0022). */
-      closesOnly?: true;
-    };
+  | { stage: "deployment"; version: number; environmentId: string };
 
 export type DeploymentPrecheck = (
   resources: PrecheckResource[],

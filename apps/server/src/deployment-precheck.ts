@@ -48,21 +48,26 @@ function confirmedOnly(
 
 // #90 supplies the policy evaluation (including waivers) for this stage and
 // these writes. Drift and quota checks share the same pinned resource list.
-// For a Commit of the tool that only closes traffic, Azure decides about the
-// policies at each write, and drifted collects the resources that Drift fails
-// on their own while the rest deploys (ADR 0022).
+// Next to writes that only close traffic for the tool, a finding does not stop
+// the Deployment: stopped collects the resources whose writes fail while the
+// rest deploys. Drift stops such a write on its own and Azure decides about its
+// policies; every other write stops with the first finding (ADR 0022).
 export function deploymentPrecheck(
   arm: Reader,
   policy?: DeploymentPrecheck,
-  drifted?: Map<string, string>,
+  stopped?: Map<string, string>,
 ): DeploymentPrecheck {
   return async (resources, context) => {
-    let failure: string | null = null;
-    const closesOnly = context.stage === "deployment" && context.closesOnly;
+    let failure = null as string | null;
+    let quota: string | null = null;
+    const closing = stopped ? resources.filter((r) => r.closesOnly) : [];
+    const others = closing.length
+      ? resources.filter((r) => !r.closesOnly)
+      : resources;
     const drift = (item: PrecheckResource, resourceId: string) => {
       const reason = "Drift: " + resourceId;
-      if (closesOnly && drifted) drifted.set(item.resourceId, reason);
-      else failure ??= reason;
+      if (closing.length) stopped?.set(item.resourceId, reason);
+      failure ??= reason;
     };
     const scopes = new Map<
       string,
@@ -135,11 +140,20 @@ export function deploymentPrecheck(
           region,
         );
         if (currentValue + creates > limit)
-          failure ??= "NSG limit exceeded in " + subscription + "/" + region;
+          quota ??= "NSG limit exceeded in " + subscription + "/" + region;
       }
       const restriction =
-        policy && !closesOnly ? await policy(resources, context) : null;
-      return failure ?? restriction;
+        policy && others.length ? await policy(others, context) : null;
+      if (!closing.length) return failure ?? quota ?? restriction;
+      if (quota) return quota;
+      // A reader of one Zone sees the error of its write but not of the others.
+      const reason = failure
+        ? "Drift on another resource of this Deployment."
+        : restriction;
+      if (reason)
+        for (const { resourceId } of others)
+          if (!stopped?.has(resourceId)) stopped?.set(resourceId, reason);
+      return null;
     } catch (error) {
       if (
         context.stage === "deployment" &&
