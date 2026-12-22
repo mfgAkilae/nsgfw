@@ -32,7 +32,14 @@ export type PrecheckContext =
       /** The waivers whose digest the Commit compares in its transaction. */
       waivers: readonly { id: string; keys: readonly string[] }[];
     }
-  | { stage: "deployment"; version: number; environmentId: string };
+  | {
+      stage: "deployment";
+      version: number;
+      environmentId: string;
+      /** A Commit of the tool that only closes traffic: Drift fails its own
+       * writes and a deny Policy finding holds nothing back (ADR 0022). */
+      closesOnly?: true;
+    };
 
 export type DeploymentPrecheck = (
   resources: PrecheckResource[],

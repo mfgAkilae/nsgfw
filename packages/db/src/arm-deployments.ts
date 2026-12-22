@@ -259,7 +259,8 @@ async function checkDeploymentStart(
   // stage 2 waits until they are done.
   const gate = await sql<{
     version: number;
-  }>`select version from arm_deployment d
+    closes_only: boolean;
+  }>`select version,exists(select from version_commit c where c.number=d.version and c.terraform_close_only) closes_only from arm_deployment d
     where environment_id=${env} and status='running' and not prechecked
     and not exists(select from arm_resource_write w where (w.environment_id,w.version)=(d.environment_id,d.version)
       and w.status='inflight') and (precheck_due_at is null or precheck_due_at<=clock_timestamp())
@@ -305,7 +306,12 @@ async function checkDeploymentStart(
             ...(w.related && { related: w.related }),
             ...(w.adopted && { adoptedDrift: w.adopted }),
           })),
-          { stage: "deployment", version: job.version, environmentId: env },
+          {
+            stage: "deployment",
+            version: job.version,
+            environmentId: env,
+            ...(job.closes_only && { closesOnly: true }),
+          },
         )
       : null;
   } catch {

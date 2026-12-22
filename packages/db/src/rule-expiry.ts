@@ -449,7 +449,10 @@ async function processRule(
         .filter((z) => translation.preview.affectedZoneIds.includes(z.id))
         .map((z) => z.environmentId),
     },
-    Boolean(closingAdoptEnvironments(translation)),
+    // Without the changes of a new engine, disabling an allow Rule only
+    // closes traffic, also where unknown ASG members leave no proof.
+    !translation.carriedZoneIds?.length ||
+      Boolean(closingAdoptEnvironments(translation)),
   );
   record({
     ...identity,

@@ -48,12 +48,22 @@ function confirmedOnly(
 
 // #90 supplies the policy evaluation (including waivers) for this stage and
 // these writes. Drift and quota checks share the same pinned resource list.
+// For a Commit of the tool that only closes traffic, Azure decides about the
+// policies at each write, and drifted collects the resources that Drift fails
+// on their own while the rest deploys (ADR 0022).
 export function deploymentPrecheck(
   arm: Reader,
   policy?: DeploymentPrecheck,
+  drifted?: Map<string, string>,
 ): DeploymentPrecheck {
   return async (resources, context) => {
     let failure: string | null = null;
+    const closesOnly = context.stage === "deployment" && context.closesOnly;
+    const drift = (item: PrecheckResource, resourceId: string) => {
+      const reason = "Drift: " + resourceId;
+      if (closesOnly && drifted) drifted.set(item.resourceId, reason);
+      else failure ??= reason;
+    };
     const scopes = new Map<
       string,
       { subscription: string; region: string; creates: number }
@@ -85,7 +95,7 @@ export function deploymentPrecheck(
           (!item.related.previous ||
             !armMatches(related, item.related.previous))
         )
-          failure ??= "Drift: " + item.related.resourceId;
+          drift(item, item.related.resourceId);
         if (
           !(
             armMatches(live, item.previous) ||
@@ -107,7 +117,7 @@ export function deploymentPrecheck(
             typeof live?.location === "string" &&
             item.region.toLowerCase() !== live.location.toLowerCase())
         )
-          failure ??= "Drift: " + item.resourceId;
+          drift(item, item.resourceId);
         const region = (
           item.region ??
           (typeof live?.location === "string" ? live.location : "")
@@ -127,7 +137,8 @@ export function deploymentPrecheck(
         if (currentValue + creates > limit)
           failure ??= "NSG limit exceeded in " + subscription + "/" + region;
       }
-      const restriction = policy ? await policy(resources, context) : null;
+      const restriction =
+        policy && !closesOnly ? await policy(resources, context) : null;
       return failure ?? restriction;
     } catch (error) {
       if (

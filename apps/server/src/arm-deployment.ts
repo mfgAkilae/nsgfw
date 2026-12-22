@@ -647,10 +647,11 @@ export function armDeploymentJobs(
             else eligible.push(item);
           }
           try {
-            const failure = await deploymentPrecheck(arm, policy)(
-              eligible,
-              context,
-            );
+            const failure = await deploymentPrecheck(
+              arm,
+              policy,
+              denied,
+            )(eligible, context);
             return { failure, denied };
           } catch (error) {
             if (
