@@ -166,12 +166,19 @@ export async function deploymentHistory(
       select ${summaryColumns},null::text as "overwriteId" from jobs j ${writeCounts}
       union all
       select w.environment_id,e.name,w.version,
-        case step.status when 'confirmed' then 'deployed' when 'failed' then 'failed' when 'uncertain' then 'failed'
-          when 'superseded' then 'superseded' when 'inflight' then 'running' when 'pending' then 'queued'
-          else case when w.consumed then 'superseded' else 'queued' end end,
-        step.error,w.actor_name,w.resource_id,w.requested_at,1,case when step.status='confirmed' then 1 else 0 end,'overwrite/'||w.id
-      from drift_overwrite w join envs e on e.id=w.environment_id left join visible_writes step
-        on step.environment_id=w.environment_id and step.version=w.version and step.id='overwrite/'||w.id
+        coalesce(steps.status,case when w.consumed then 'superseded' else 'queued' end),
+        steps.error,w.actor_name,w.resource_id,w.requested_at,greatest(steps.total,1),steps.confirmed,'overwrite/'||w.id
+      from drift_overwrite w join envs e on e.id=w.environment_id
+      -- A membership Overwrite has one row per member step before its last one.
+      cross join lateral (
+        select count(*)::int total,(count(*) filter(where step.status='confirmed'))::int confirmed,
+          case when bool_or(step.status in ('failed','uncertain')) then 'failed' when bool_or(step.status='inflight') then 'running'
+            when bool_or(step.status='pending') then case when bool_or(step.status='confirmed') then 'running' else 'queued' end
+            when bool_and(step.status='confirmed') then 'deployed' end status,
+          (array_agg(step.error order by step.error='Dependency failed.',step.position) filter(where step.error is not null))[1] error
+        from visible_writes step where step.environment_id=w.environment_id and step.version=w.version and step.kind<>${memberBarrier}
+          and (step.id='overwrite/'||w.id or step.id like 'overwrite/'||w.id||'/%')
+      ) steps
       where ${resourceVisible}
       union all
       -- Repository metadata and rejections stay with Environment readers.

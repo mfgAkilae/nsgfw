@@ -11,6 +11,7 @@ import type {
 import { useText, type MessageId } from "./messages.js";
 import {
   deploymentLink,
+  overwriteWrites,
   retryDeployment,
   useDeploymentRead,
   type useDeploymentOverview,
@@ -207,7 +208,8 @@ export function WritePlan({ job }: { job: DeploymentDetail }) {
                 <div>
                   <strong>
                     {t(
-                      write.id.startsWith("overwrite/")
+                      write.id.startsWith("overwrite/") &&
+                        write.kind !== "memberBarrier"
                         ? "driftOverwrite"
                         : operation(write.kind),
                     )}
@@ -452,7 +454,7 @@ function HistoryWrites({ job }: { job: DeploymentSummary }) {
           ? {
               ...detail,
               canRetry: false,
-              writes: detail.writes.filter((w) => w.id === job.overwriteId),
+              writes: overwriteWrites(detail.writes, job.overwriteId),
             }
           : detail
       }

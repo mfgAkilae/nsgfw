@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { IntlProvider } from "react-intl";
 import { expect, it } from "vitest";
 import type { DeploymentDetail } from "@nsgfw/model/deployments";
+import { overwriteWrites } from "../src/deployment-api.js";
 import { WritePlan } from "../src/Deployments.js";
 import { messages } from "../src/messages.js";
 
@@ -114,3 +115,18 @@ it.each(["en", "de"] as const)(
     expect(html.match(/ · (held|gehalten)/g)).toHaveLength(4);
   },
 );
+
+it("shows every write of an Overwrite, and no other write of the Version", () => {
+  const writes = [
+    write({ id: "overwrite/5/1", error: "ARM HTTP 412", status: "failed" }),
+    write({ id: "overwrite/5/barrier-1", kind: "memberBarrier" }),
+    write({ id: "overwrite/5" }),
+  ];
+  const others = [write({}), write({ id: "overwrite/51" })];
+  expect(overwriteWrites([...others, ...writes], "overwrite/5")).toEqual(
+    writes,
+  );
+  const html = render("en", writes);
+  expect(html).toContain("ARM HTTP 412");
+  expect(html).toContain(messages.en.depMemberBarrier);
+});
