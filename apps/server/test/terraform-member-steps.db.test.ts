@@ -1,12 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
-import { armDifferences } from "@nsgfw/azure";
+import {
+  armDifferences,
+  azureEnvironmentAccess,
+  azureRead,
+} from "@nsgfw/azure";
 import {
   confirmedTerraformRoots,
+  pendingHandoverMarkers,
+  verifyHandoverMarkers,
   runDriftCheck,
   saveNetworkRead,
   saveTerraformCommitConfirmations,
+  sharedReadBudget,
 } from "@nsgfw/db";
 import {
   armSecurityRules,
@@ -22,6 +29,8 @@ import type {
   TerraformCommitRootView,
 } from "@nsgfw/model/deployments";
 import type { NetworkObservation } from "@nsgfw/model/inventory";
+import { driftFixture } from "../../../packages/azure/test/drift-fixture.js";
+import { fakeCredential } from "../../../packages/azure/test/inventory-fixture.js";
 import { addWorkloads } from "../../../e2e/onboarding-fixture.js";
 import { splitRoleGrants } from "../../../scripts/split-role-grants.ts";
 import {
@@ -31,8 +40,10 @@ import {
 import { publishVersion } from "../../../packages/db/src/versions.js";
 import { publicationLock } from "../../../packages/db/src/deployment-plan.js";
 import { up as terraformManagedAsg } from "../../../packages/db/src/migrations/052-terraform-managed-asg.js";
-import { fenceTerraformDispatch } from "../../../packages/db/src/migrations/055-terraform-member-imports.js";
+import { fenceTerraformDispatch } from "../../../packages/db/src/migrations/060-handover-markers.js";
 import { commitPrecheck } from "../src/deployment-precheck.js";
+import { applyHandover } from "../src/recovery-handover.js";
+import { driftJobs } from "../src/drift-worker.js";
 import { checkTerraformContracts } from "../src/terraform-drift.js";
 import { terraformGithubJobs } from "../src/terraform-github.js";
 import { terraformGitFixture } from "./terraform-git-fixture.js";
@@ -55,6 +66,8 @@ import {
   zone,
   type Cookies,
 } from "./publication-fixture.js";
+
+import { copyInstance } from "./recovery-fixture.js";
 
 const path = "nsgfw.contract.json";
 const actor = { id: randomUUID(), name: "Terraform member step fixture" };
@@ -175,14 +188,18 @@ const v2 = version(
   ],
 );
 
-async function publish(number: number, snapshot: TranslationSnapshot) {
+async function publish(
+  number: number,
+  snapshot: TranslationSnapshot,
+  previous = number - 1,
+) {
   const setId = randomUUID();
   await db.transaction().execute(async (trx) => {
     await publicationLock.execute(trx);
     await sql`insert into user_preferences(tenant_id,object_id) values(${tenantId},${actor.id}) on conflict do nothing`.execute(
       trx,
     );
-    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${number - 1},1)`.execute(
+    await sql`insert into change_set(id,tenant_id,owner_id,base_version,revision) values(${setId},${tenantId},${actor.id},${previous},1)`.execute(
       trx,
     );
     await publishVersion(
@@ -1992,7 +2009,7 @@ it("removes a Managed ASG that someone moved a network interface into by hand, a
   ).toEqual([]);
 }, 90000);
 
-it("lets the worker of split serving roles record the import stage of a Terraform Overwrite", async () => {
+it("lets the worker of split serving roles record the import stage of a Terraform Overwrite and the markers of a Handover", async () => {
   const suffix = randomUUID().replaceAll("-", "");
   const api = "api_" + suffix,
     worker = "runtime_" + suffix;
@@ -2016,6 +2033,8 @@ it("lets the worker of split serving roles record the import stage of a Terrafor
     await sql`update terraform_overwrite set consumed=true,position=0,import_position=0 where false`.execute(
       trx,
     );
+    await verifyHandoverMarkers(trx, envId, []);
+    expect((await pendingHandoverMarkers(trx, tenantId)).size).toBe(0);
   });
 });
 
@@ -2708,3 +2727,232 @@ it("treats the NSG of a new Zone as Drift when it differs from what the step tha
   await run.settle(1);
   expect(await deployedFresh()).toHaveLength(2);
 }, 90000);
+
+const marker = "nsgfw-managed-by";
+/** The Instance IDs that Azure shows on the NSGs and Managed ASGs. */
+const owners = (azure: Map<string, Resource>) => [
+  ...new Set([...azure.values()].flatMap((r) => r.tags?.[marker] ?? [])),
+];
+function setOwner(azure: Map<string, Resource>, id: string, owner: string) {
+  const resource = azure.get(id.toLowerCase());
+  if (!resource) throw Error("Missing Azure resource " + id);
+  resource.tags = { ...resource.tags, [marker]: owner };
+}
+/** The daily reconcile of the Drift worker, which reads every resource. */
+async function reconcile(azure: Map<string, Resource>) {
+  const read = azureRead(
+    fakeCredential,
+    sharedReadBudget(db),
+    driftFixture(zone.subnetId).transport,
+  );
+  const jobs = driftJobs(
+    db,
+    tenantId,
+    azureEnvironmentAccess(tenantId, read),
+    read,
+    { get: (id) => Promise.resolve(azure.get(id.toLowerCase()) ?? null) },
+  );
+  await sql`update drift_check set polled_through=now(),reconciled_through=now()-interval '2 days' where environment_id=${envId}`.execute(
+    db,
+  );
+  await jobs.observe(tenantId, envId);
+  return (
+    await sql<{
+      resource_id: string;
+      fields: string[];
+    }>`select resource_id,array(select f->>'field' from jsonb_array_elements(differences) f) fields
+      from resource_drift where environment_id=${envId} order by resource_id`.execute(
+      db,
+    )
+  ).rows;
+}
+
+it("releases a copied Terraform Environment with the Handover, and its next pull request carries the new Instance ID", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  await publish(1, v1);
+  await run.deploy(1, 3);
+  expect(await reconcile(azure)).toEqual([]);
+  await settledBefore();
+  const { previous, current, confirm } = await copyInstance();
+  await publish(10002, v2, 1);
+  await run.terraform.deploy(tenantId, envId);
+  expect(await job()).toMatchObject({ version: 10002, status: "queued" });
+
+  expect(await confirm()).toMatchObject({ status: 204 });
+  // Azure keeps the old marker until the pipeline applies the next pull
+  // request. Only that marker is accepted, on the resources that carried it.
+  expect(owners(azure)).toEqual([previous]);
+  expect(await reconcile(azure)).toEqual([]);
+  const check = async () => {
+    const {
+      rows: [row],
+    } = await sql<{
+      arm_state: import("@nsgfw/model/environments").ArmBaseline;
+    }>`select arm_state from deployed_state where environment_id=${envId} and lower(resource_id)=${data.managedNsgId.toLowerCase()}`.execute(
+      db,
+    );
+    return commitPrecheck(db, tenantId, {
+      get: (id) => Promise.resolve(azure.get(id.toLowerCase()) ?? null),
+      nsgUsage: () => Promise.resolve({ currentValue: 1, limit: 100 }),
+    })(
+      [
+        {
+          resourceId: data.managedNsgId,
+          kind: "updateNsg",
+          environmentId: envId,
+          region: "eastus",
+          target: null,
+          previous: row?.arm_state ?? null,
+        },
+      ],
+      { stage: "commit", setId: randomUUID(), revision: 1, baseVersion: 1 },
+    );
+  };
+  await sql`update environment set checked_at=now() where id=${envId}`.execute(
+    db,
+  );
+  expect(await check()).toBeNull();
+  setOwner(azure, data.managedNsgId, randomUUID());
+  setOwner(azure, asgId("batch"), randomUUID());
+  expect(await check()).toBe("Drift: " + data.managedNsgId);
+  expect(await reconcile(azure)).toEqual(
+    [asgId("batch"), data.managedNsgId.toLowerCase()].map((resource_id) => ({
+      resource_id,
+      fields: ["tags/" + marker],
+    })),
+  );
+  setOwner(azure, data.managedNsgId, previous);
+  setOwner(azure, asgId("batch"), previous);
+  expect(await reconcile(azure)).toEqual([]);
+
+  const contracts = await run.deploy(10002, 3);
+  for (const contract of contracts)
+    expect(
+      new Set(
+        [...Object.values(contract.nsgs), ...Object.values(contract.asgs)].map(
+          (r) => r.tags[marker],
+        ),
+      ),
+    ).toEqual(new Set([current]));
+  expect(owners(azure)).toEqual([current]);
+  expect(await reconcile(azure)).toEqual([]);
+  // Azure showed the new marker, so the old one is Drift from now on.
+  setOwner(azure, asgId("batch"), previous);
+  expect(await reconcile(azure)).toEqual([
+    { resource_id: asgId("batch"), fields: ["tags/" + marker] },
+  ]);
+}, 90000);
+
+it("writes the new Instance ID with an Overwrite between the Handover and the next Deployment", async () => {
+  const azure = await estate();
+  const run = pipeline(azure);
+  await publish(1, v1);
+  await run.deploy(1, 3);
+  await reconcile(azure);
+  const { current, confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  // The step after the sign-in finds the Handover complete and writes nothing.
+  const unused = () => Promise.reject(Error("Unexpected Azure call"));
+  await applyHandover(db, tenantId, envId, current, unused, {
+    handover: unused,
+  });
+  expect(
+    (
+      await sql`select action from audit_entry where action in ('approveHandover','completeHandover') order by id`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ action: "approveHandover" }, { action: "completeHandover" }]);
+  const nsg = azure.get(data.managedNsgId.toLowerCase());
+  if (!nsg) throw Error("Missing NSG");
+  nsg.properties.flushConnection = true;
+  expect(await reconcile(azure)).toEqual([
+    {
+      resource_id: data.managedNsgId.toLowerCase(),
+      fields: ["flushConnection"],
+    },
+  ]);
+  await checkTerraformContracts(db, tenantId, envId, run.git);
+  const owner = await session(randomUUID());
+  const { root } = await driftRoot(owner);
+  expect(root).toMatchObject({ canOverwrite: true });
+  await requestOverwrite(owner, root.reviewed);
+  await run.step();
+  await expect
+    .poll(
+      async () => {
+        await run.terraform.deploy(tenantId, envId);
+        return (await driftRoot(owner)).root.overwrite;
+      },
+      { timeout: 20000, interval: 100 },
+    )
+    .toMatchObject({ status: "observed" });
+  expect(owners(azure)).toEqual([current]);
+  expect(await reconcile(azure)).toEqual([]);
+}, 90000);
+
+it("closes the copied pull request of the previous Instance after the Handover instead of merging its Instance ID", async () => {
+  const azure = await estate();
+  await sql`update environment set terraform_settings=terraform_settings||'{"autoMerge":true}' where id=${envId}`.execute(
+    db,
+  );
+  const run = pipeline(azure);
+  await publish(1, v1);
+  for (let i = 0; i < 2; i++) await run.terraform.deploy(tenantId, envId);
+  expect(run.pulls.get(1)).toMatchObject({ state: "open" });
+  const { confirm, current } = await copyInstance();
+  run.git.mergeWhenAllowed.mockClear();
+  expect(await confirm()).toMatchObject({ status: 204 });
+  for (let i = 0; i < 3; i++) await run.terraform.deploy(tenantId, envId);
+  expect(run.git.mergeWhenAllowed).not.toHaveBeenCalled();
+  expect(run.pulls.get(1)).toMatchObject({ state: "closed" });
+  expect(run.pulls.size).toBe(1);
+  expect(await job()).toMatchObject({ version: 1, status: "superseded" });
+  // The next Version plans what the copied Deployment left open.
+  await publish(10002, v1, 1);
+  await sql`insert into arm_deployment(environment_id,version) values(${envId},10002) on conflict do nothing`.execute(
+    db,
+  );
+  await run.deploy(10002, 3);
+  expect(owners(azure)).toEqual([current]);
+}, 90000);
+
+it("keeps an API and a worker from before migration 060 away from the Handover of a Terraform Environment", async () => {
+  await estate();
+  const { confirm } = await copyInstance();
+  const approve = () =>
+    sql`update recovery_handover set approved_actor=${actor.id} where environment_id=${envId} returning environment_id`.execute(
+      db,
+    );
+  expect((await approve()).rows).toEqual([]);
+  expect(await confirm()).toMatchObject({ status: 204 });
+  const lease = (current: boolean) =>
+    db.transaction().execute(async (trx) => {
+      for (const [name, value] of [
+        ["inventory_worker", "037"],
+        ["peer_worker", "1"],
+        ["recovery_worker", "027"],
+        ["handover_worker", "031"],
+        ["arm_write_order", "020"],
+        ["arm_regional_worker", "022a"],
+        ["managed_asg_planner", "042"],
+        ["terraform_worker", "054"],
+        ["terraform_members", "052"],
+        ["terraform_imports", "055"],
+        ...(current ? [["terraform_handover", "060"] as const] : []),
+      ] as const)
+        await sql`select set_config(${"nsgfw." + name},${value},true)`.execute(
+          trx,
+        );
+      const { rows } =
+        await sql`insert into arm_environment_lease(environment_id,owner,expires_at)
+          values(${envId},${randomUUID()},now()+interval '1 minute')
+          on conflict(environment_id) do update set owner=excluded.owner,expires_at=excluded.expires_at returning owner`.execute(
+          trx,
+        );
+      return rows.length;
+    });
+  expect(await lease(false)).toBe(0);
+  expect(await lease(true)).toBe(1);
+});

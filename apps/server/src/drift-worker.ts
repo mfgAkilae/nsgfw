@@ -17,6 +17,7 @@ import {
   type openDatabase,
 } from "@nsgfw/db";
 import type { RepositoryReader } from "@nsgfw/git";
+import { handoverReader } from "./recovery-handover.js";
 import { checkTerraformContracts } from "./terraform-drift.js";
 
 import {
@@ -33,7 +34,7 @@ export function driftJobs(
   toolSubnets: readonly string[] = [],
   git?: RepositoryReader,
 ) {
-  const reader: DriftReader = {
+  const reader = (live: typeof arm): DriftReader => ({
     inventory: (subs) => readNetworkInventory(read, subs, toolSubnets),
     memberEvidence: (ids) => armMemberEvidence(read, ids),
     authorizeMembership: (env) => verifyEnvironmentMembership(azure, env),
@@ -53,7 +54,7 @@ export function driftJobs(
       return { avnm, ...(await subnetLayers) };
     },
     async observe(id, target) {
-      const resource = await arm.get(id);
+      const resource = await live.get(id);
       const properties = resource?.properties as
         { provisioningState?: string } | undefined;
       const state = properties?.provisioningState?.toLowerCase();
@@ -61,7 +62,7 @@ export function driftJobs(
         throw new Error("Resource provisioning is still in progress.");
       return target ? armDifferences(resource, target) : [];
     },
-  };
+  });
   return {
     async due() {
       const due = await dueDriftChecks(db, tenant);
@@ -76,7 +77,12 @@ export function driftJobs(
     },
     async observe(requestTenant: string, env: string) {
       if (requestTenant !== tenant) return;
-      await runDriftCheck(db, tenant, env, reader);
+      await runDriftCheck(
+        db,
+        tenant,
+        env,
+        reader(await handoverReader(db, tenant, arm)),
+      );
       if (git) await checkTerraformContracts(db, tenant, env, git);
     },
   };

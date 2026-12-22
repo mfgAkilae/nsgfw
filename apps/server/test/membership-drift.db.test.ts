@@ -2,9 +2,6 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { sql } from "kysely";
 import {
-  applyManualRecovery,
-  auditTransaction,
-  checkRecovery,
   runDriftCheck,
   saveNetworkRead,
   sharedReadBudget,
@@ -67,6 +64,8 @@ import {
   tenantId,
   zone,
 } from "./publication-fixture.js";
+
+import { copyInstance } from "./recovery-fixture.js";
 
 type HttpClient = NonNullable<Parameters<typeof azureRead>[2]>;
 const actor = { id: randomUUID(), name: "Membership Drift fixture" };
@@ -3134,59 +3133,10 @@ function deployedMembers(environmentId: string) {
   ];
 }
 
-/** The database starts as a copy under another Tool identity, Recovery mode
- * ends, and an admin confirms the Handover of the Environment. */
+/** A copied database whose admin confirms the Handover of the Environment. */
 async function copyAndHandOver(fake: Estate["fake"]) {
-  const instance = async () =>
-    (
-      await db
-        .selectFrom("nsgfw_instance")
-        .select("id")
-        .executeTakeFirstOrThrow()
-    ).id;
-  const previous = await instance();
-  const objectId = randomUUID(),
-    clientId = randomUUID();
-  await checkRecovery(db, {
-    tenantId,
-    clientId,
-    observe: () => Promise.resolve({ objectId, highest: 1 }),
-  });
-  const manual = async (
-    intent: Omit<Parameters<typeof applyManualRecovery>[4], "recoveryReason">,
-  ) => {
-    const admin = randomUUID();
-    await session(admin);
-    const { session_hash } = await db
-      .selectFrom("auth_session")
-      .select("session_hash")
-      .where("object_id", "=", admin)
-      .executeTakeFirstOrThrow();
-    await sql`update auth_session set auth_time=clock_timestamp() where session_hash=${session_hash}`.execute(
-      db,
-    );
-    expect(
-      await auditTransaction(db, (trx, record) =>
-        applyManualRecovery(trx, record, tenantId, session_hash, {
-          recoveryReason: "copy",
-          ...intent,
-        }),
-      ),
-    ).toMatchObject({ status: 204 });
-  };
-  const {
-    rows: [mode],
-  } = await sql<{ since: Date }>`select since from instance_recovery`.execute(
-    db,
-  );
-  if (!mode) throw Error("Missing Recovery mode");
-  const since = mode.since.toISOString();
-  await manual({
-    identityChoice: { action: "copy", since, objectId, clientId },
-  });
-  const current = await instance();
-  await manual({ endSince: since });
-  await manual({ handover: { environmentId: envId, instanceId: current } });
+  const { previous, current, confirm } = await copyInstance();
+  expect(await confirm()).toMatchObject({ status: 204 });
   type Tagged = { id: string; etag: string; tags?: Record<string, string> };
   const tagged = () =>
     ([...fake.resources.values()] as Tagged[]).filter(

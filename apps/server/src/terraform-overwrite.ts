@@ -16,11 +16,13 @@ import {
   terraformOverwriteStillAllowed,
   terraformOverwriteSuperseded,
   terraformRootFindings,
+  verifyHandoverMarkers,
   type AccessActor,
   type openDatabase,
   type TerraformOverwriteFindings,
 } from "@nsgfw/db";
 import type { ArmTarget, TerraformSettings } from "@nsgfw/model/environments";
+import { handoverReader } from "./recovery-handover.js";
 import { TerraformMembershipChanged } from "./terraform-membership.js";
 import type { DriftDifference } from "@nsgfw/model/deployments";
 import { mergedInRecovery, releaseRecoveryPull } from "./terraform-recovery.js";
@@ -203,7 +205,8 @@ export async function terraformOverwriteStep(
         armReader,
         active,
         overwrite,
-        job.version > active.version && !job.batched,
+        active.copied === true ||
+          (job.version > active.version && !job.batched),
       );
     return undefined;
   }
@@ -422,11 +425,12 @@ async function overwritePrecheck(
     ),
     ...attached,
   ]);
+  const azure = await handoverReader(trx, tenant, armReader);
   const lives = new Map<string, Awaited<ReturnType<ArmReader["get"]>>>();
   const read = async (id: string) => {
     const known = lives.get(id.toLowerCase());
     if (known !== undefined) return known;
-    const live = await armReader.get(id).catch(() => {
+    const live = await azure.get(id).catch(() => {
       throw new OverwriteRejected("Terraform Overwrite could not read " + id);
     });
     const state = (
@@ -819,6 +823,7 @@ async function observeOverwrite(
   `.execute(trx);
   if (!matched && !deadline?.expired) return;
   const observed = matched && !deadline?.expired;
+  if (observed) await verifyHandoverMarkers(trx, env, [...targets.keys()]);
   if (observed && importing) {
     await sql`update terraform_stage set status='observed'
       where environment_id=${env} and version=${stage.version} and position=${stage.position}`.execute(

@@ -182,6 +182,7 @@ export function recoveryRoutes(
       handovers.push({
         id: h.id,
         name: h.name,
+        deploymentMode: h.deploymentMode,
         previous: h.previous,
         current: h.current,
         zones: h.zones,

@@ -43,8 +43,10 @@ import {
   terraformDriftHash,
   terraformPlanClosesOnly,
   terraformUnconfirmedEdits,
+  verifyHandoverMarkers,
   type openDatabase,
 } from "@nsgfw/db";
+import { handoverReader } from "./recovery-handover.js";
 import { adoptedOnly } from "./deployment-precheck.js";
 import { liveContractEdits } from "./terraform-drift.js";
 import {
@@ -128,6 +130,8 @@ export interface Stage {
   pull: PullRequest | null;
   expired?: boolean;
   status: "publishing" | "open" | "merged";
+  /** The previous Instance opened it before the database was copied. */
+  copied?: boolean;
   /** Associations this stage's files import, persisted so that the
    * observation replays the same files (ADR 0010). */
   member_imports: MemberImport[];
@@ -591,6 +595,7 @@ async function observeStage(
   const failure =
     "Terraform pull request merged, but Azure did not show the contract before the apply timeout.";
   if (observed) {
+    await verifyHandoverMarkers(trx, env, [...targets.keys()]);
     for (const [id, target] of targets) {
       if (!target || target.kind === "asg" || target.kind === "nic") continue;
       await sql`update deployed_state set arm_state=${JSON.stringify(target)}::jsonb
@@ -1116,8 +1121,9 @@ async function precheck(
   const targets = await memberTargets(db, env, stage);
   const ahead = await terraformAhead(db, env, Object.keys(stage.files));
   const rewritten = aheadWrites(ahead, stage.files);
+  const azure = await handoverReader(db, tenant, armReader);
   const read = async (id: string) => {
-    const live = await armReader.get(id).catch(() => {
+    const live = await azure.get(id).catch(() => {
       throw new TerraformDrift(
         "Terraform Drift pre-check could not read " + id,
       );
@@ -1256,7 +1262,7 @@ export async function terraformStep(
   if (!job) return;
   let active = (
     await sql<Stage>`
-    select version,position,write_ids,files,pull,status,member_imports,
+    select version,position,write_ids,files,pull,status,member_imports,copied,
       merged_at + ${settings.applyTimeoutMinutes} * interval '1 minute' <= clock_timestamp() as expired from terraform_stage
     where environment_id=${env} and status in ('publishing','open','merged')
   `.execute(trx)
@@ -1465,7 +1471,8 @@ export async function terraformStep(
     return;
   }
 
-  const superseded = active.version < job.version && !batched;
+  const superseded =
+    active.copied === true || (active.version < job.version && !batched);
   let pull = active.pull;
   const branch =
     "nsgfw/" +
@@ -1599,7 +1606,12 @@ export async function terraformStep(
       ? recoveryMergeFailure
       : undefined);
   rejection = foreign ?? rejection;
-  const status = foreign ? "closed" : observed.state;
+  // Nobody follows the apply of a copied pull request. Azure shows it as Drift.
+  const status = foreign
+    ? "closed"
+    : active.copied && observed.state === "merged"
+      ? "applyTimeout"
+      : observed.state;
   const receipt = foreign
     ? foreign === recoveryMergeFailure
       ? { ...observed, recoveryMerge: true }
@@ -1619,12 +1631,12 @@ export async function terraformStep(
   // The apply timeout starts when nsgfw sees the merge and can read Azure,
   // not at the provider's mergedAt, which the receipt keeps.
   await sql`update terraform_stage set pull=${JSON.stringify(receipt)}::jsonb,
-    opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${status}, merged_at=case when ${status}='merged' then clock_timestamp() end
+    opened_at=case when ${chargeWindow} then coalesce(opened_at,clock_timestamp()) else opened_at end, status=${status}, merged_at=case when ${status} in ('merged','applyTimeout') then clock_timestamp() end
     where environment_id=${env} and version=${active.version} and position=${active.position}`.execute(
     trx,
   );
   if (status !== "closed") return;
-  const obsolete = active.version < job.version;
+  const obsolete = active.copied === true || active.version < job.version;
   const failure = rejection ?? "Terraform pull request was closed.";
   await sql`update arm_resource_write set status=${obsolete ? "superseded" : "failed"}, error=${obsolete ? null : failure}
     where environment_id=${env} and version=${active.version} and id=any(${active.write_ids}::text[])`.execute(

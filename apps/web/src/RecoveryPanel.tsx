@@ -120,6 +120,7 @@ export function RecoveryPanel({
         handovers: {
           id: string;
           name: string;
+          deploymentMode: "ARM" | "Terraform";
           previous: string;
           current: string;
           zones: string[];
@@ -347,6 +348,9 @@ export function RecoveryPanel({
             {workspace.data.handovers.map((h) => (
               <li key={h.id}>
                 <strong>{h.name}</strong> · {h.zones.join(", ")}
+                {h.deploymentMode === "Terraform" && (
+                  <p>{t("recoveryHandoverTerraform")}</p>
+                )}
                 {h.resources ? (
                   <ul>
                     {h.resources.map((resource) => (

@@ -1,5 +1,28 @@
 import { sql, type Kysely } from "kysely";
 
+/**
+ * A worker before 060 takes the old marker of a Terraform Environment for
+ * Drift after its Handover, and it would merge a pull request that was copied
+ * from the previous Instance. The fences of 045, 052, 054 and 055 stay. Tests
+ * that run an older migration again restore this fence with it.
+ */
+export async function fenceTerraformDispatch(db: Kysely<unknown>) {
+  await sql`create or replace function fence_terraform_dispatch() returns trigger language plpgsql as $$
+    begin
+      if exists(select from environment where id=new.environment_id and deployment_mode='Terraform'
+        and (current_setting('nsgfw.terraform_worker',true) is distinct from '054'
+          or current_setting('nsgfw.terraform_members',true) is distinct from '052'
+          or current_setting('nsgfw.terraform_imports',true) is distinct from '055'
+          or (current_setting('nsgfw.terraform_handover',true) is distinct from '060'
+            and exists(select from recovery_handover h where h.environment_id=environment.id))
+          or (coalesce(terraform_settings->>'provider','GitHub')<>'GitHub'
+            and current_setting('nsgfw.terraform_providers',true) is distinct from '045'))) then
+        return null;
+      end if;
+      return new;
+    end $$`.execute(db);
+}
+
 export async function up(db: Kysely<unknown>) {
   // Serialize with publications and the workers' writes to the checkpoints.
   await sql`select pg_advisory_xact_lock(1314080582,69)`.execute(db);
@@ -26,8 +49,35 @@ export async function up(db: Kysely<unknown>) {
           from jsonb_array_elements(d.differences) with ordinality e(f,n) where f->>'field'<>field or f->>'azure'<>shown)
         where d.environment_id=env and d.kind in ('nsg','asg') and d.baseline#>>marker=any(previous);
     end $$`.execute(db);
+  // A pull request of the previous Instance that was open when the database
+  // was copied. The worker closes it and never merges it.
+  await sql`alter table terraform_stage add column if not exists copied boolean not null default false`.execute(
+    db,
+  );
+  // In a Terraform Environment nobody rewrites the tags in Azure: the next
+  // pull request of each root module carries the new Instance ID. Until Azure
+  // shows it, verified_at stays open and the old marker counts as this
+  // Instance's own. As at ARM dispatch, the copied Deployments write nothing:
+  // the next Version plans their changes again.
   await sql`create or replace function record_handover_marker() returns trigger language plpgsql security definer as $$
     begin
+      if exists(select from environment where id=new.environment_id and deployment_mode='Terraform') then
+        insert into recovery_handover_resource(environment_id,new_instance,resource_id,previous_instance)
+          select new.environment_id,new.new_instance,lower(d.resource_id),(d.arm_state#>>'{tags,nsgfw-managed-by}')::uuid
+          from (select resource_id,arm_state from deployed_state where environment_id=new.environment_id and kind='nsg'
+            union all select resource_id,arm_state from deployed_member where environment_id=new.environment_id and kind='asg') d
+          where d.arm_state#>>'{tags,nsgfw-managed-by}'=any(new.previous_instances::text[])
+          on conflict(environment_id,new_instance,resource_id) do nothing;
+        update terraform_stage set copied=true,status=case status when 'merged' then 'applyTimeout' else status end
+          where environment_id=new.environment_id and status in ('publishing','open','merged');
+        update terraform_overwrite set consumed=true,error='The Overwrite was requested before the Handover.'
+          where environment_id=new.environment_id and not consumed;
+        update arm_resource_write set status='superseded'
+          where environment_id=new.environment_id and version<=new.copied_through and status in ('pending','inflight','uncertain');
+        delete from arm_deployment_retry where environment_id=new.environment_id and version<=new.copied_through;
+        update arm_deployment set status='superseded',error=null
+          where environment_id=new.environment_id and version<=new.copied_through and status in ('queued','running','waiting','failed');
+      end if;
       perform transfer_handover_marker(new.environment_id,new.previous_instances::text[],new.new_instance);
       return null;
     end $$`.execute(db);
@@ -41,6 +91,29 @@ export async function up(db: Kysely<unknown>) {
   await sql`revoke all on function transfer_handover_marker(uuid,text[],uuid) from public`.execute(
     db,
   );
+  // An API before 040 approves without a look at the Deployment mode and then
+  // writes the tags through ARM. It stays fenced.
+  await sql`create or replace function fence_terraform_handover() returns trigger language plpgsql as $$
+    begin
+      if new.approved_actor is not null and current_setting('nsgfw.terraform_handover',true) is distinct from '060'
+        and exists(select from environment where id=new.environment_id and deployment_mode='Terraform') then
+        return null;
+      end if;
+      return new;
+    end $$`.execute(db);
+  await fenceTerraformDispatch(db);
+  // The worker closes the open markers. Grantees with column-level INSERT
+  // (pg_attribute.attacl) count too, as in migration 049.
+  await sql`do $$ declare principal record; begin
+    for principal in select distinct case when a.grantee=0 then 'public'
+      else quote_ident(pg_get_userbyid(a.grantee)) end as name
+      from pg_class c, lateral (select * from aclexplode(c.relacl) union all
+        select x.* from pg_attribute t, lateral aclexplode(t.attacl) x where t.attrelid=c.oid) a
+      where c.oid='arm_environment_lease'::regclass and a.grantee<>c.relowner and a.privilege_type='INSERT'
+    loop
+      execute format('grant select,update(verified_at) on recovery_handover_resource to %s',principal.name);
+    end loop;
+  end $$`.execute(db);
   // Handovers that were confirmed before, also of an earlier Copy.
   await sql`do $$ declare h record; begin
     for h in select environment_id,new_instance,previous_instances::text[]||array(select r.previous_instance::text

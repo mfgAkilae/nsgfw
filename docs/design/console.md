@@ -429,7 +429,7 @@ Decided with the map owner in [Prototype: Recovery mode and Change set managemen
 
 - When the Tool identity changed, the middle column starts with Move or Copy: the recorded Tool identity and app registration beside the running ones, then two choices. Move keeps the Instance ID and every Zone; two checkboxes confirm that the old installation is shut down and that nobody starts it again with a copy of the database. Copy gives a new Instance ID. Both ask for a fresh sign-in.
 - Until the choice is made, no difference can be resolved and the mode cannot end, because two installations must not write with one Instance ID.
-- After Copy, one row per Environment shows its Zones and the NSGs and ASGs that carry the old Instance ID, a checkbox that the old Instance no longer writes there, and Confirm Handover, with a fresh sign-in. The tool then rewrites the marker tags.
+- After Copy, one row per Environment shows its Zones and the NSGs and ASGs that carry the old Instance ID, a checkbox that the old Instance no longer writes there, and Confirm Handover, with a fresh sign-in. The tool then rewrites the marker tags. The row of a Terraform Environment says that the confirmation releases the Environment and that the next pull request of each root module writes the new Instance ID.
 - The mode can end before every Environment has its Handover. The end dialog names those Environments; their Zones get no Deployment and no automatic Overwrite until a holder of `InstanceAdmin` confirms the Handover in Admin > Environments.
 
 ### Starting the mode, and the other Roles

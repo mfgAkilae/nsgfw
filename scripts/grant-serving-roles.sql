@@ -106,6 +106,7 @@ grant update(id) on nsgfw_instance to :"api_role";
 grant select,insert on recovery_difference_decision to :"api_role";
 grant update(confirmed) on recovery_difference_decision to :"api_role";
 grant select,insert,update(verified_at) on recovery_handover_resource to :"api_role";
+grant select,update(verified_at) on recovery_handover_resource to :"worker_role";
 grant select,insert,update on recovery_difference_snapshot to :"api_role";
 grant select,insert on recovery_adopted_field to :"api_role";
 

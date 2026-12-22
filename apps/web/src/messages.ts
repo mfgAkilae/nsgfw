@@ -48,6 +48,8 @@ const en = {
   recoveryArmedUnread:
     "Could not read which pull requests are still armed. Check the PostgreSQL grants used by the API, and check the open nsgfw pull requests in each repository.",
   recoveryHandover: "Confirm Handover",
+  recoveryHandoverTerraform:
+    "Terraform: confirming releases this Environment for Deployments. nsgfw changes no tags itself. The next pull request of each root module writes the new Instance ID. nsgfw closes a pull request that the previous Instance left open, and the next Version plans its changes again.",
   handoverStopped: "The previous Instance no longer writes here.",
   changedAzure: "Changed in Azure",
   lostOnboarding: "Unknown to the database",
@@ -482,6 +484,8 @@ const de: Record<keyof typeof en, string> = {
   recoveryArmedUnread:
     "Konnte nicht lesen, welche Pull Requests noch Auto-merge haben. Prüfe die PostgreSQL Grants der API und die offenen nsgfw Pull Requests in jedem Repository.",
   recoveryHandover: "Übergabe bestätigen",
+  recoveryHandoverTerraform:
+    "Terraform: Die Bestätigung gibt dieses Environment für Deployments frei. nsgfw ändert selbst keine Tags. Der nächste Pull Request jedes Root-Moduls schreibt die neue Instanz-ID. Einen offenen Pull Request der vorherigen Instanz schließt nsgfw, und die nächste Version plant dessen Änderungen erneut.",
   handoverStopped: "Die vorherige Instanz schreibt hier nicht mehr.",
   changedAzure: "In Azure geändert",
   lostOnboarding: "Der Datenbank unbekannt",
