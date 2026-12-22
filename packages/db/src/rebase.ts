@@ -619,6 +619,7 @@ async function rebaseFolderOperations(
     draft: ReturnType<typeof mergeFolderDraft>;
     folderMoves: Set<string>;
     localMoves: Set<string>;
+    placedRules: ReadonlySet<string>;
     normalized: AuthoredOperation[];
   },
 ) {
@@ -656,7 +657,7 @@ async function rebaseFolderOperations(
     const remote = headFolders.membership[id];
     if (
       !surviving.has(id) ||
-      local === prior ||
+      (local === prior && !state.placedRules.has(id)) ||
       remote === prior ||
       local === remote ||
       (local && !draft.folders.has(local)) ||
@@ -807,14 +808,18 @@ export async function rebaseOpenSets(
     const folderMoves = new Set(
       folderEdits.filter((op) => op.verb === "move").map((op) => op.folder_id),
     );
-    // A Rule move or create can change a Rule's Folder without any
-    // folder_operation. It still conflicts with a concurrent change to the
-    // same Rule's Folder (ADR 0021), so it needs the Folder draft as well.
-    const placedInFolder = rules.some(
-      (op) =>
-        (op.verb === "move" || op.verb === "create") &&
-        ownFolders.membership[op.rule_id] !==
-          baseFolders.membership[op.rule_id],
+    // A Rule move or create conflicts with a concurrent change to the same
+    // Rule's Folder (ADR 0021), also when no folder_operation exists or the
+    // Rule stays in its Folder. It needs the Folder draft as well.
+    const placedRules = new Set(
+      rules
+        .filter((op) => op.verb === "move" || op.verb === "create")
+        .map((op) => op.rule_id),
+    );
+    const placedInFolder = [...placedRules].some((id) =>
+      [ownFolders, headFolders].some(
+        ({ membership }) => membership[id] !== baseFolders.membership[id],
+      ),
     );
     const folderDraft =
       folderEdits.length || placedInFolder
@@ -1078,6 +1083,7 @@ export async function rebaseOpenSets(
         draft: folderDraft,
         folderMoves,
         localMoves,
+        placedRules,
         normalized: merged.normalized,
       });
 

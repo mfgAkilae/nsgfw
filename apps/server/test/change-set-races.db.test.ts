@@ -499,3 +499,87 @@ it.each([
   },
   60_000,
 );
+
+it.each([
+  { draft: "reorders the Rule in its Folder", choice: "ours" },
+  { draft: "reorders the Rule in its Folder", choice: "theirs" },
+  { draft: "moves the Folder", choice: "ours" },
+  { draft: "moves the Folder", choice: "theirs" },
+  { draft: "reorders a Rule without a Folder", choice: "theirs" },
+] as const)(
+  "conflicts when a draft that $draft meets a placement into another Folder: $choice",
+  async ({ draft, choice }) => {
+    const owner = await session("owner"),
+      other = await session("other");
+    await policy(owner);
+    for (const id of ["A", "B", "C", "X", "Y"])
+      await rule(owner, baseRule(id), "create");
+    await folderAction(owner, {
+      action: "create",
+      name: "F",
+      before: { kind: "rule", id: "A" },
+    });
+    const { folders } = await folderAction(owner, {
+      action: "create",
+      name: "G",
+      before: { kind: "rule", id: "C" },
+    });
+    const [f, g] = ["F", "G"].map(
+      (name) => folders?.find((folder) => folder.name === name)?.id,
+    );
+    if (!f || !g) throw new Error("Missing Folders");
+    await folderAction(owner, {
+      action: "place",
+      ids: ["A", "B"],
+      folderId: f,
+    });
+    await folderAction(owner, { action: "place", ids: ["C"], folderId: g });
+    await commit(owner);
+
+    const loose = draft === "reorders a Rule without a Folder";
+    const moved = loose ? "Y" : "B";
+    if (draft === "moves the Folder")
+      await folderAction(other, { action: "move", id: f });
+    else
+      await ruleAction(other, {
+        verb: "move",
+        ids: [moved],
+        target: loose ? "X" : "A",
+        side: "before",
+      });
+    const own = folderOrder(await workspace(other));
+    await folderAction(owner, { action: "place", ids: [moved], folderId: g });
+    await commit(owner);
+
+    // Keep the draft's side until the Author decides.
+    expect(folderOrder(await workspace(other))).toEqual(own);
+    const path = "/api/change-sets/current/conflicts";
+    const report = (await app.inject({ url: path, cookies: other })).json<{
+      token: string;
+      revision: number;
+      conflicts: { id: string }[];
+    }>();
+    expect(report.conflicts).toMatchObject([
+      {
+        kind: "folder",
+        peer: moved,
+        base: { id: loose ? "ungrouped" : f },
+        ours: { id: loose ? "ungrouped" : f },
+        theirs: { id: g },
+      },
+    ]);
+    const resolved = await app.inject({
+      url: path + "/" + String(report.conflicts[0]?.id),
+      cookies: other,
+      method: "POST",
+      headers: { origin },
+      payload: { choice, revision: report.revision, token: report.token },
+    });
+    expect(resolved.statusCode, resolved.body).toBe(204);
+    await commit(other);
+    const committed = await workspace(owner);
+    if (choice === "ours") expect(folderOrder(committed)).toEqual(own);
+    else expect(committed.ruleFolders).toMatchObject({ [moved]: g });
+  },
+  60_000,
+);
