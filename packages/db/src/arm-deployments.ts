@@ -873,12 +873,15 @@ async function runWrites(
       : { status: "confirmed" };
     if (!job.failure) {
       // Check the entire Environment in one pass. A retry repeats every GET.
+      // A flagged Zone waits for a person, so its missing subnet is no failure
+      // of this Deployment (ADR 0029).
       const { rows: targets } = await sql<{
         resource_id: string;
         checkpoint: DeployedArmCheckpoint | null;
       }>`
         select s.resource_id,${deployedArmCheckpoint} as checkpoint from deployed_state s
         where s.environment_id=${env} and ${managedDeployedResource}
+          and not exists(select from inventory_zone_flag f where f.environment_id=s.environment_id and lower(s.resource_id) in (lower(f.value->>'subnetId'),lower(f.value->>'managedNsgId')))
         union all select resource_id,arm_state from deployed_member where environment_id=${env} and value->'asgs' is distinct from '[]'::jsonb
         union all select resource_id,null from arm_resource_write where environment_id=${env} and version=${job.version} and target is null and status='confirmed' and kind<>${memberBarrier}`.execute(
         db,

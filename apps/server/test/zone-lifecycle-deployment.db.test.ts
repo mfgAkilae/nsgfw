@@ -339,3 +339,42 @@ it("tries the writes of an expired allow Rule past a deny Policy finding", async
   });
   expect([open(blue), open(green)]).toEqual([false, false]);
 }, 90_000);
+
+/** Deletes the subnet in Azure and stores the complete read that shows it. */
+async function deleteSubnet(env: Fixture, subnet: string) {
+  env.fake.resources.delete(subnet);
+  await saveNetworkRead(db, env.id, 1, {
+    ...env.observation,
+    subnets: env.observation.subnets.filter((s) => s.id !== subnet),
+  });
+}
+
+it("ends the Deployment of a healthy Zone as deployed while another Zone waits without its subnet", async () => {
+  const env = await environment();
+  const blue = await onboard(env, env.blue, "Blue");
+  await deleteSubnet(env, env.blue);
+  expect(
+    (
+      await sql`select zone,reason from inventory_zone_flag where environment_id=${env.id}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ zone: blue.zoneId, reason: "subnetDeleted" }]);
+  const green = await env.stage(env.green, "Green");
+  expect((await post(app, env.owner, green.request)).statusCode).toBe(201);
+  expect(await env.deploy()).toEqual({
+    version: 2,
+    status: "deployed",
+    error: null,
+  });
+  // The flagged Zone keeps its Deployed state until a person resolves it.
+  expect(
+    (
+      await sql<{
+        id: string;
+      }>`select resource_id id from deployed_state where environment_id=${env.id} order by 1`.execute(
+        db,
+      )
+    ).rows.map((r) => r.id),
+  ).toEqual([blue.nsg, green.nsg, env.blue, env.green].sort());
+}, 60_000);
