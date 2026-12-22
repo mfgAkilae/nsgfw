@@ -727,6 +727,87 @@ it("keeps verified static scopes healthy and freezes membership changes during a
   expect(held?.check.inventory).toBe("unreadable");
 });
 
+it("retries a failed daily check with a growing delay and leaves the revision of unchanged Environments alone", async () => {
+  const failing = randomUUID(),
+    steady = randomUUID();
+  const ids: string[] = [];
+  for (const id of [failing, steady]) {
+    const saved = await create(input(id));
+    expect(saved.statusCode, saved.body).toBe(201);
+    ids.push(environmentView.parse(saved.json()).id);
+  }
+  const state = async (id: string | undefined) =>
+    (
+      await sql<{
+        inventory: string;
+        revision: number;
+        minutes: number;
+      }>`select inventory,revision,round(extract(epoch from next_check_at-now())/60)::int minutes
+        from environment where id=${id}`.execute(db)
+    ).rows[0];
+  // Let the delay the last check chose pass.
+  const elapse = () =>
+    sql`update environment set checked_at=checked_at-(next_check_at-now()),next_check_at=now() where id=${ids[0]}`.execute(
+      db,
+    );
+  await elapse();
+  azure.verifySubscription.mockImplementation((id) =>
+    id === failing
+      ? Promise.reject(new Error("Azure read failed."))
+      : Promise.resolve(),
+  );
+  await refreshDuePermissions(ctx);
+  expect(await state(ids[0])).toEqual({
+    inventory: "unreadable",
+    revision: 2,
+    minutes: 5,
+  });
+  const delays: (number | undefined)[] = [];
+  for (let attempt = 0; attempt < 9; attempt++) {
+    await elapse();
+    await refreshDuePermissions(ctx);
+    delays.push((await state(ids[0]))?.minutes);
+  }
+  expect(delays).toEqual([10, 20, 40, 80, 160, 320, 640, 1280, 1440]);
+  // An unchanged result keeps Drift and inventory reads in flight valid.
+  expect(await state(ids[0])).toMatchObject({ revision: 2 });
+  expect(await state(ids[1])).toEqual({
+    inventory: "verified",
+    revision: 1,
+    minutes: 1440,
+  });
+  // A permission read that fails for one tick is retried as soon.
+  azure.verifySubscription.mockReset().mockResolvedValue(undefined);
+  azure.permissions.mockRejectedValueOnce(new Error("Azure read failed."));
+  await elapse();
+  await refreshDuePermissions(ctx);
+  const [first, second] = await Promise.all(ids.map(state));
+  expect([first?.minutes, second?.minutes].sort()).toEqual([1440, 5]);
+  await sql`update environment set next_check_at=now()`.execute(db);
+  await refreshDuePermissions(ctx);
+  for (const id of ids)
+    expect(await state(id)).toMatchObject({
+      inventory: "verified",
+      minutes: 1440,
+    });
+});
+
+it("rejects a check that another worker's unchanged result overtook", async () => {
+  expect((await create(input(randomUUID()))).statusCode).toBe(201);
+  const due = () =>
+    db
+      .updateTable("environment")
+      .set({ next_check_at: new Date(0) })
+      .execute();
+  await due();
+  azure.verifySubscription.mockImplementationOnce(async () => {
+    await refreshDuePermissions(ctx);
+    throw new Error("Azure read failed.");
+  });
+  await expect(refreshDuePermissions(ctx)).rejects.toThrow("catalog changed");
+  expect((await list())[0]?.check.inventory).toBe("verified");
+});
+
 it("refreshes through two pg-boss workers, preserves claims on failure, and catches up once after restart", async () => {
   const first = randomUUID(),
     second = randomUUID();
@@ -778,11 +859,16 @@ it("refreshes through two pg-boss workers, preserves claims on failure, and catc
           (r) => r.scope === subscriptionScope(first) && r.role === "Reader",
         )?.unverified,
     ).toEqual(requiredActions.Reader);
+    // Only the Environment whose result changed gets a new revision.
     expect(
-      (await db.selectFrom("environment").select("revision").execute()).map(
-        (r) => r.revision,
-      ),
-    ).toEqual([2, 2]);
+      (
+        await db
+          .selectFrom("environment")
+          .select("revision")
+          .orderBy("revision")
+          .execute()
+      ).map((r) => r.revision),
+    ).toEqual([1, 2]);
   } finally {
     await Promise.all([stopA(), stopB()]);
   }

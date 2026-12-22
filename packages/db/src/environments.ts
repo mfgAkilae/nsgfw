@@ -198,7 +198,7 @@ export async function saveObservations(
       return "forbidden" as const;
     const current = await trx
       .selectFrom("environment")
-      .select(["id", "revision"])
+      .select(["id", "revision", "checked_at"])
       .where("tenant_id", "=", tenantId)
       .orderBy("id")
       .execute();
@@ -207,7 +207,10 @@ export async function saveObservations(
       current.some(
         (row, i) =>
           row.id !== previous[i]?.environment.id ||
-          row.revision !== previous[i].revision,
+          row.revision !== previous[i].revision ||
+          // A check with an unchanged result keeps the revision.
+          row.checked_at.toISOString() !==
+            previous[i].environment.check.checkedAt,
       )
     )
       return false;
@@ -241,17 +244,16 @@ export async function saveObservations(
           (members.length !== oldMembers.size ||
             members.some((m) => !oldMembers.has(m)))) ||
           env.check.inventory !== prior.environment.check.inventory);
-      if (
-        prior &&
-        (inventoryChanged ||
-          !isDeepStrictEqual(
-            prior.environment.check.roles,
-            [...env.check.roles].sort(
-              (a, b) =>
-                a.scope.localeCompare(b.scope) || a.role.localeCompare(b.role),
-            ),
-          ))
-      ) {
+      const changed =
+        inventoryChanged ||
+        !isDeepStrictEqual(
+          prior?.environment.check.roles,
+          [...env.check.roles].sort(
+            (a, b) =>
+              a.scope.localeCompare(b.scope) || a.role.localeCompare(b.role),
+          ),
+        );
+      if (prior && changed) {
         record({
           tenantId,
           actorId: "nsgfw",
@@ -270,10 +272,18 @@ export async function saveObservations(
           .set({ complete: false, next_read_at: sql<Date>`now()` })
           .where("environment_id", "=", env.id)
           .execute();
+      // A failed read may pass in minutes. Each check reads every Environment
+      // of the tenant, so the delay doubles while the result stays the same.
+      const failed =
+        env.check.inventory === "unreadable" ||
+        (env.check.inventory === "verified" &&
+          env.check.roles.some((r) => r.unverified.length));
+      const retry = sql<Date>`now() + interval '5 minutes'`;
+      const daily = sql<Date>`now() + interval '24 hours'`;
       const result = {
         inventory: env.check.inventory,
         checked_at: new Date(env.check.checkedAt),
-        next_check_at: sql<Date>`now() + interval '24 hours'`,
+        next_check_at: failed ? retry : daily,
       };
       await trx
         .insertInto("environment")
@@ -296,7 +306,15 @@ export async function saveObservations(
         .onConflict((c) =>
           c.column("id").doUpdateSet({
             ...result,
-            revision: sql<number>`environment.revision + 1`,
+            ...(failed &&
+              !changed && {
+                next_check_at: sql<Date>`now() + least(interval '24 hours',
+                  greatest(interval '5 minutes',2*(environment.next_check_at-environment.checked_at)))`,
+              }),
+            // The new revision discards Drift and inventory reads in flight.
+            ...(changed && {
+              revision: sql<number>`environment.revision + 1`,
+            }),
           }),
         )
         .execute();

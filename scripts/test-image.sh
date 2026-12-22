@@ -352,7 +352,7 @@ JS
     await_sql "select count(*) from pgboss.schedule s join pgboss.job j on (j.name,j.id)=(s.name,s.last_job_id)
       where j.state='completed' and j.name='environment-permissions' and j.id::text <> '$prior'
       and exists (select from environment where inventory='unreadable' and
-        next_check_at between checked_at + interval '23 hours 59 minutes' and checked_at + interval '24 hours 1 minute')" 1 100
+        next_check_at between checked_at + interval '4 minutes 59 seconds' and checked_at + interval '5 minutes 30 seconds')" 1 100
 
     # Model a lost worker and a completed job past retention. The supervisor
     # expires the active attempt, a worker runs its retry, and retention purges the old job.
