@@ -49,6 +49,8 @@ export const versionMessages = {
       "Commit or discard your current Change set before starting this one.",
     historyConflict:
       "A later Commit changed the same entity. Review the conflicting edits before reverting.",
+    historyHidden:
+      "This would change Rules, Objects, Zones, Folders or settings outside your Scopes. An editor who can read all of them can prepare this Change set.",
     historyEmpty: "There are no changes to apply.",
     versions: "Versions",
     commitAction: "Commit",
@@ -139,6 +141,8 @@ export const versionMessages = {
       "Bitte das aktuelle Change set vor dem Start committen oder verwerfen.",
     historyConflict:
       "Ein späterer Commit hat denselben Eintrag geändert. Bitte die Änderungen vor dem Revert prüfen.",
+    historyHidden:
+      "Das würde Rules, Objects, Zones, Folder oder Einstellungen außerhalb deiner Scopes ändern. Ein Editor, der sie alle lesen darf, kann dieses Change set erstellen.",
     historyEmpty: "Es liegen keine Änderungen vor.",
     versions: "Versions",
     commitAction: "Commit",

@@ -27,6 +27,7 @@ const errors: Partial<Record<string, MessageId>> = {
   candidateUnavailable: "candidateUnavailable",
   activeDraft: "historyActive",
   historyConflict: "historyConflict",
+  hiddenContent: "historyHidden",
   headChanged: "commitStale",
   noChanges: "historyEmpty",
 } as const;
@@ -122,7 +123,7 @@ export function HistoryDialog({
               <span>
                 <input
                   type="checkbox"
-                  disabled={busy || z.conflict}
+                  disabled={busy || z.conflict || z.subnet === undefined}
                   checked={zones.includes(z.id)}
                   onChange={(e) => {
                     setReason("");
@@ -152,7 +153,12 @@ export function HistoryDialog({
                         subnet: z.subnet,
                       },
                     )}
-                {z.conflict && " " + t("historyConflict")}
+                {z.conflict
+                  ? " " + t("historyConflict")
+                  : // The server names a Zone outside the person's Scopes
+                    // without its subnet and refuses to prepare its step.
+                    z.subnet === undefined &&
+                    " (" + t("restrictedConflictValue") + ")"}
               </span>
             </label>
           ))}

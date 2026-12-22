@@ -278,6 +278,15 @@ function folderHistoryEdits(current: FolderLayout, target: FolderLayout) {
           name: next?.name ?? prior?.name ?? "",
           verb,
           members: [...new Set([...oldMembers, ...newMembers])],
+          // The Rules that let a person read this Folder: under one name on
+          // either side of the edit, else on both. An occupied Folder follows
+          // its Rules, so a new position alone needs none.
+          readers:
+            prior?.name !== next?.name
+              ? [...(prior ? [oldMembers] : []), ...(next ? [newMembers] : [])]
+              : isDeepStrictEqual(oldMembers, newMembers)
+                ? []
+                : [[...oldMembers, ...newMembers]],
         },
       ];
     },
@@ -340,6 +349,7 @@ async function revertFolders(
 }
 
 type Plan = Awaited<ReturnType<typeof historyPlan>>;
+type VersionVisibility = Awaited<ReturnType<typeof versionVisibility>>;
 
 async function historyScopes(
   trx: Kysely<Database>,
@@ -420,6 +430,44 @@ async function historyScopes(
     ),
   ];
   return [...scopes, ...editScopes(candidate, after, inventory)];
+}
+
+/** A prepared draft makes its person the Author of every operation, and Authors
+ * read what they edit. Check what the plan replaces against the latest Version
+ * and what it brings back against the Version that held it. Optional Zone steps
+ * count only once chosen. */
+function touchesHidden(
+  plan: Plan,
+  { before, after }: Record<"before" | "after", VersionVisibility>,
+  canReadRule: (id: string) => boolean,
+) {
+  const readable = (rules: string[]) =>
+    !rules.length || rules.some(canReadRule);
+  const kinds = {
+    addresses: "address",
+    services: "service",
+    serviceGroups: "serviceGroup",
+  } as const;
+  return (
+    // Only Roles in the instance Scope read the Internal address space.
+    !!plan.internalSpace ||
+    plan.rules.some(
+      ({ verb, value }) =>
+        (verb !== "create" && !before.rules.has(value.id)) ||
+        ((verb === "create" || verb === "edit") && !after.rules.has(value.id)),
+    ) ||
+    plan.objects.some(({ kind, id, before: prior, value }) => {
+      const entry = { kind: kinds[kind], id };
+      return (
+        (prior && !before.allows({ ...entry, value: prior })) ||
+        (value && !after.allows({ ...entry, value }))
+      );
+    }) ||
+    plan.folderRestore?.edits.some((edit) => !edit.readers.every(readable)) ||
+    plan.folderChoices.some(
+      ({ former, members }) => !readable(former) || !readable(members),
+    )
+  );
 }
 
 /** The refusal of a history draft whose Objects leave an External ASG object
@@ -505,37 +553,49 @@ export async function historyDraft(
         inverse,
         selection?.folders ?? {},
       );
-      const visibility =
-        instance || (selection && !plan.folderChoices.length)
-          ? undefined
-          : [
-              await versionVisibility(trx, access, tenant, author, head),
-              await versionVisibility(
-                trx,
-                access,
-                tenant,
-                author,
-                inverse?.base_version ?? version,
-              ),
-            ];
+      const { rules, objects, zoneChanges, zones, subnets, internalSpace } =
+        plan;
+      const visibility = instance
+        ? undefined
+        : {
+            before: await versionVisibility(trx, access, tenant, author, head),
+            after: await versionVisibility(
+              trx,
+              access,
+              tenant,
+              author,
+              inverse?.base_version ?? version,
+            ),
+          };
       const canReadRule = (id: string) =>
-        !visibility || visibility.some((v) => v.rules.has(id));
-      const readableFolderChoices = plan.folderChoices.filter(({ former }) =>
-        former.some(canReadRule),
+        !visibility ||
+        visibility.before.rules.has(id) ||
+        visibility.after.rules.has(id);
+      const readableZones = new Set(
+        zoneChanges.flatMap(({ id, before, value }) =>
+          [before, value].every((z) => !z || access.canReadZone(z)) ? [id] : [],
+        ),
       );
       if (
+        visibility &&
+        (touchesHidden(plan, visibility, canReadRule) ||
+          zoneChanges.some(
+            (c) =>
+              !readableZones.has(c.id) &&
+              ((c.before && c.value) || selection?.zoneIds.includes(c.id)),
+          ))
+      )
+        return { status: 403, body: { reason: "hiddenContent" } } as const;
+      if (
         selection &&
-        (readableFolderChoices.length !== plan.folderChoices.length ||
-          plan.folderChoices.some(
-            (choice) => !Object.hasOwn(selection.folders ?? {}, choice.id),
-          ) ||
+        (plan.folderChoices.some(
+          (choice) => !Object.hasOwn(selection.folders ?? {}, choice.id),
+        ) ||
           Object.keys(selection.folders ?? {}).some(
             (id) => !plan.folderChoices.some((choice) => choice.id === id),
           ))
       )
         return { status: 409, body: { reason: "historyConflict" } } as const;
-      const { rules, objects, zoneChanges, zones, subnets, internalSpace } =
-        plan;
       const expired = rules.find(
         (op) =>
           (op.verb === "create" || op.verb === "edit") && pastExpiry(op.value),
@@ -572,12 +632,12 @@ export async function historyDraft(
           },
         } as const;
       if (!selection) {
-        const readableZones = new Set(
-          zoneChanges.flatMap((c) => {
-            const z = c.value ?? c.before;
-            return z && access.canReadZone(z) ? [z.id] : [];
-          }),
-        );
+        const edits =
+          rules.length +
+          objects.length +
+          zoneChanges.filter((c) => c.before && c.value).length +
+          Number(!!internalSpace) +
+          (plan.folderRestore?.edits.length ?? 0);
         return {
           status: 200,
           body: {
@@ -595,38 +655,14 @@ export async function historyDraft(
                     },
               ),
             ...(plan.folderChoices.length && {
-              folders: readableFolderChoices.map(({ id, name, members }) => ({
+              folders: plan.folderChoices.map(({ id, name, members }) => ({
                 id,
                 name,
                 count: members.filter(canReadRule).length,
               })),
             }),
-            hasEdits: !!(
-              rules.length ||
-              objects.length ||
-              zoneChanges.some((c) => c.before && c.value) ||
-              internalSpace ||
-              plan.folderRestore
-            ),
-            edits:
-              rules.filter(
-                (op) =>
-                  !visibility ||
-                  visibility.some((v) => v.rules.has(op.value.id)),
-              ).length +
-              objects.length +
-              zoneChanges.filter(
-                (c) => c.before && c.value && readableZones.has(c.id),
-              ).length +
-              Number(!!internalSpace && instance) +
-              (plan.folderRestore?.edits.filter(
-                (edit) =>
-                  !visibility ||
-                  !edit.members.length ||
-                  edit.members.some((id) =>
-                    visibility.some((v) => v.rules.has(id)),
-                  ),
-              ).length ?? 0),
+            hasEdits: edits > 0,
+            edits,
           },
         } as const;
       }

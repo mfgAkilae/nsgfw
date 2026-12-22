@@ -179,6 +179,71 @@ test("publishes a described Change set, reopens its Version and compares the sto
   }
 });
 
+test("explains a refused Revert and a Zone outside the person's Scopes before any choice", async ({
+  page,
+}) => {
+  await page.goto("/auth/login");
+  await page.getByRole("link", { name: "Access administrator" }).click();
+  const version = {
+    setId: "aaa00000-0000-4000-8000-000000000009",
+    at: "2026-12-01T00:00:00Z",
+    actor: "Test administrator",
+    ticket: "",
+    engine: "1.0.0",
+    emergency: false,
+    deployments: [],
+  };
+  await page.route("**/api/versions", (route) =>
+    route.fulfill({
+      json: [2, 1].map((number) => ({
+        ...version,
+        number,
+        description: "Commit " + String(number),
+      })),
+    }),
+  );
+  await page.goto("/#/versions");
+  for (const [language, action, create, message, zone] of [
+    [
+      null,
+      "Revert Commit V1",
+      "Create Change set",
+      /outside your Scopes\. An editor who can read all of them/,
+      "Remove Zone Payroll (Outside your Scopes)",
+    ],
+    [
+      "Deutsch",
+      "Revert für Commit V1",
+      "Change set erstellen",
+      /außerhalb deiner Scopes ändern\. Ein Editor/,
+      "Zone Payroll entfernen (Außerhalb deiner Scopes)",
+    ],
+  ] as const) {
+    if (language) await page.getByRole("button", { name: language }).click();
+    const open = async (status: number, json: object) => {
+      await page.route("**/api/versions/1/revert", (route) =>
+        route.fulfill({ status, json }),
+      );
+      await page.getByRole("button", { name: action, exact: true }).click();
+      return page.getByRole("dialog", { name: action, exact: true });
+    };
+    const refused = await open(403, { reason: "hiddenContent" });
+    await expect(refused.getByRole("alert")).toHaveText(message);
+    await expect(refused.getByRole("button", { name: create })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    const optional = await open(200, {
+      head: 3,
+      hasEdits: false,
+      edits: 0,
+      zones: [{ id: "payroll", name: "Payroll", verb: "delete" }],
+    });
+    await expect(optional.getByLabel(zone)).toBeDisabled();
+    await expect(optional.getByRole("button", { name: create })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await page.unroute("**/api/versions/1/revert");
+  }
+});
+
 test("resumes the selected Approval level after interactive sign-in and saves directly with the fresh Session", async ({
   page,
 }) => {

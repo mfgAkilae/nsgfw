@@ -37,5 +37,6 @@ Some surfaces show data that belongs to no single Rule. Who reads them:
 ## Consequences
 
 - At the level none, "an editor commits directly" means an editor of that Zone. A Commit by an Author or an admin still needs that Role in every Affected Zone at the level none: one committer holds it in all of them, and several people cannot each commit for their own Zones. The same holds for a Change set that the tool prepared.
+- Authors read what they edit, so a Revert or a Restore must not make a person the Author of a Rule they cannot read. It is refused when it touches anything the read filter hides from the person: the state it replaces or the state it brings back. An editor who reads all of it prepares it instead. A Revert that the tool prepares has the tool as its Author and is not restricted.
 - The read filter depends on Coverage, which changes with Azure facts such as subnet prefixes. Visibility can therefore change without any edit to the Rule base.
 - Every API that lists Rules, Change sets, Versions, audit entries or Deployments must apply the same filter, and so must every count. The SIEM export is the one unfiltered view. The JSON export of a Version needs a Role in the instance Scope.
