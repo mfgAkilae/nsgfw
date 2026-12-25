@@ -63,37 +63,58 @@ jobs:
           exit "$status"
       - run: pnpm --filter @nsgfw/model test:browser
 
-  # Each shard has its own PostgreSQL and runs its test files one after
-  # another. vitest.db-shards.ts decides which tests belong to a shard.
+  # Three Vitest workers per shard, each with a separate PostgreSQL cluster.
+  # Some files change roles or inspect locks across the whole cluster.
   db:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     services:
       postgres:
         image: postgres:17-alpine
-        env:
+        env: &db-env
           POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: nsgfw_test
         ports:
           - "127.0.0.1:5432:5432"
-        options: >-
+        options: &db-options >-
           --health-cmd "pg_isready -U postgres -d nsgfw_test -h 127.0.0.1"
           --health-interval 2s
           --health-timeout 3s
           --health-retries 20
+      postgres2:
+        image: postgres:17-alpine
+        env: *db-env
+        ports:
+          - "127.0.0.1:5433:5432"
+        options: *db-options
+      postgres3:
+        image: postgres:17-alpine
+        env: *db-env
+        ports:
+          - "127.0.0.1:5434:5432"
+        options: *db-options
     env:
       DATABASE_URL: postgresql://postgres@127.0.0.1:5432/nsgfw_test
-      DB_SHARD: ${{ matrix.shard }}/7
+      DB_WORKER_PORTS: "5432,5433,5434"
+      DB_SHARD: ${{ matrix.shard }}/12
+      DB_TIMING_TEST: packages/db/test/deployment-view-size.db.test.ts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: pnpm test:db
+      # This file measures the production 3s SQL budget. Give it the whole
+      # runner once, before competing with other PostgreSQL clusters.
+      - name: Check deployment query latency in isolation
+        if: matrix.shard == 1
+        env:
+          DB_SHARD: ""
+        run: pnpm test:db "$DB_TIMING_TEST"
+      - run: pnpm test:db --exclude "$DB_TIMING_TEST"
 
   # Each shard tests the console with a fresh database.
   e2e:
@@ -102,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:17-alpine
@@ -123,7 +144,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
       # Every shard starts all fixture servers, each with its own pools. They
       # keep 60 to 85 connections open and reached the default limit of 100
       # on the runner. Service containers take no arguments, so raise it here.
@@ -138,7 +159,7 @@ jobs:
             sleep 1
           done
           test "$(docker exec "$POSTGRES_CONTAINER" psql --username postgres --tuples-only --no-align --command "show max_connections")" = 300
-      - run: pnpm test:e2e --shard=${{ matrix.shard }}/2
+      - run: pnpm test:e2e --shard=${{ matrix.shard }}/4
 
   image:
     runs-on: ubuntu-latest

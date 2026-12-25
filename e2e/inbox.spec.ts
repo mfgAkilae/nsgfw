@@ -345,9 +345,11 @@ reviewTest(reviewTitle, async ({ page, browser }) => {
       page.getByRole("link", { name: "Inbox (0 offen)", exact: true }),
     ).toBeVisible();
 
+    // The other browser polls every 5s. Allow for the response and render
+    // even when resubmission lands just after a poll.
     await expect(
       reviewer.getByRole("link", { name: "Inbox (1 waiting)", exact: true }),
-    ).toBeVisible();
+    ).toBeVisible({ timeout: 10000 });
     await reviewer.getByRole("button", { name: "Close Review" }).click();
     const oldInbox = await reviewer.request.get("/api/me/inbox");
     expect(oldInbox.ok()).toBe(true);
