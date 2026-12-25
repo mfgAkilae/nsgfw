@@ -16,11 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     strategy:
-      max-parallel: 2
       fail-fast: false
       matrix:
         cli: [terraform, tofu]
-        major: [4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +43,19 @@ jobs:
       - name: Apply the generated contract with mock providers
         env:
           CLI: ${{ matrix.cli }}
-          AZURERM_MAJOR: ${{ matrix.major }}
         run: |
           "$CLI" fmt -check -recursive packages/contract
-          node packages/contract/test/terraform-mocks.mjs "$CLI" "$AZURERM_MAJOR"
+          # Each mock builds its own temporary module and provider directory.
+          majors=(4 5)
+          for major in "${majors[@]}"; do
+            node packages/contract/test/terraform-mocks.mjs "$CLI" "$major" > "$RUNNER_TEMP/azurerm-$major.log" 2>&1 &
+            pids[$major]=$!
+          done
+          status=0
+          for major in "${majors[@]}"; do
+            echo "::group::$CLI with AzureRM $major"
+            wait "${pids[$major]}" || status=1
+            cat "$RUNNER_TEMP/azurerm-$major.log"
+            echo "::endgroup::"
+          done
+          exit "$status"
