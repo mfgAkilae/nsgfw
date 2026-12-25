@@ -5,15 +5,17 @@ import { dbTestFiles, parseShard, workerPorts } from "./vitest.db-shards.ts";
 const shard = parseShard(process.env.DB_SHARD);
 const ports = shard ? workerPorts(process.env.DB_WORKER_PORTS) : [];
 
-// This small file waits for a real 60s heartbeat. Start the wait alongside
-// the larger suites instead of letting Vitest schedule it near the end.
+// Both files wait for real timers (a heartbeat and a cron tick). Start
+// those waits alongside the larger suites, even when the files are small.
 class DbSequencer extends BaseSequencer {
   override async sort(files: TestSpecification[]) {
     const sorted = await super.sort(files);
-    const heartbeat = sorted.findIndex((file) =>
-      file.moduleId.endsWith("/job-heartbeat.db.test.ts"),
-    );
-    if (heartbeat > 0) sorted.unshift(...sorted.splice(heartbeat, 1));
+    for (const name of ["job-heartbeat", "audit-verification"]) {
+      const index = sorted.findIndex((file) =>
+        file.moduleId.endsWith(`/${name}.db.test.ts`),
+      );
+      if (index > 0) sorted.unshift(...sorted.splice(index, 1));
+    }
     return sorted;
   }
 }
