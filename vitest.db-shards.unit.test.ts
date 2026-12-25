@@ -6,6 +6,8 @@ import {
   parseShard,
   shardFiles,
   sliceTests,
+  workerDatabase,
+  workerPorts,
 } from "./vitest.db-shards.ts";
 
 const shards = (count: number) =>
@@ -16,6 +18,21 @@ it("reads a shard and rejects one outside its count", () => {
   expect(parseShard("2/6")).toEqual({ index: 1, count: 6 });
   for (const value of ["0/6", "7/6", "2", "2/six"])
     expect(() => parseShard(value)).toThrow("DB_SHARD");
+});
+
+it("assigns each Vitest worker its own cluster before fixtures connect", () => {
+  expect(workerPorts(undefined)).toEqual([]);
+  const url = "postgresql://postgres@127.0.0.1:5432/nsgfw_test?sslmode=disable";
+  const ports = workerPorts("5432,5433,5434");
+  expect(["1", "2", "3"].map((id) => workerDatabase(url, ports, id))).toEqual([
+    url,
+    url.replace("5432", "5433"),
+    url.replace("5432", "5434"),
+  ]);
+  for (const id of [undefined, "0", "4", "bad"])
+    expect(() => workerDatabase(url, ports, id)).toThrow("VITEST_POOL_ID");
+  for (const list of ["", "5432,", "5432,5432", "0", "65536", "bad"])
+    expect(() => workerPorts(list)).toThrow("DB_WORKER_PORTS");
 });
 
 it("gives every whole file to one shard and keeps the shards level", () => {
@@ -33,7 +50,7 @@ it("runs every database test file in one shard, or test by test in all of them",
   const shared = all.filter(buildsSchemaPerTest);
   expect(shared).toContain("apps/server/test/versions.db.test.ts");
   expect(shared).not.toContain("packages/db/test/schema.db.test.ts");
-  const plan = shards(7).map((shard) => dbTestFiles(shard));
+  const plan = shards(12).map((shard) => dbTestFiles(shard));
   for (const files of plan)
     expect(files).toEqual(expect.arrayContaining(shared));
   const whole = plan.flat().filter((file) => !shared.includes(file));
@@ -92,7 +109,7 @@ it("starts every shard that the CI workflow divides its tests into", () => {
     const started = /^ +shard: \[([\d, ]+)\]$/m.exec(job)?.[1];
     return count ? [{ count: Number(count), started }] : [];
   });
-  expect(divided.map(({ count }) => count)).toEqual([7, 2]);
+  expect(divided.map(({ count }) => count)).toEqual([12, 4]);
   for (const { count, started } of divided)
     expect(started?.split(", ").map(Number)).toEqual(
       Array.from({ length: count }, (_, index) => index + 1),

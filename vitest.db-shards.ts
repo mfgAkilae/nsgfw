@@ -1,13 +1,41 @@
 import { globSync, readFileSync, statSync } from "node:fs";
 
-// CI runs the database tests in shards, DB_SHARD=1/7 to 7/7, one job with its
-// own PostgreSQL each. A test that uses the publication fixture builds its own
+// CI runs the database tests in shards, with a PostgreSQL cluster per
+// worker. A test that uses the publication fixture builds its own
 // schema, so every shard runs the files that import the fixture and keeps
 // every n-th test. Any other file goes to exactly one shard as a whole.
 
 export interface Shard {
   index: number;
   count: number;
+}
+
+// Vitest reuses pool IDs (1..maxWorkers) only after a file finishes. Using
+// separate ports keeps role changes, locks and pg_stat_activity isolated.
+export function workerPorts(value: string | undefined) {
+  if (value === undefined) return [];
+  const ports = value.split(",").map(Number);
+  if (
+    ports.some((port) => !Number.isInteger(port) || port < 1 || port > 65535) ||
+    new Set(ports).size !== ports.length
+  )
+    throw new Error("DB_WORKER_PORTS must list distinct PostgreSQL ports");
+  return ports;
+}
+
+export function workerDatabase(
+  url: string,
+  ports: number[],
+  poolId: string | undefined,
+) {
+  const port = ports[Number(poolId) - 1];
+  if (!port)
+    throw new Error(
+      "No PostgreSQL port for VITEST_POOL_ID " + (poolId ?? "unset"),
+    );
+  const database = new URL(url);
+  database.port = String(port);
+  return database.href;
 }
 
 export function parseShard(value: string | undefined): Shard | undefined {

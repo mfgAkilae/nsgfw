@@ -1,10 +1,26 @@
 import { defineConfig } from "vitest/config";
-import { dbTestFiles, parseShard } from "./vitest.db-shards.ts";
+import { BaseSequencer, type TestSpecification } from "vitest/node";
+import { dbTestFiles, parseShard, workerPorts } from "./vitest.db-shards.ts";
 
 const shard = parseShard(process.env.DB_SHARD);
+const ports = shard ? workerPorts(process.env.DB_WORKER_PORTS) : [];
+
+// This small file waits for a real 60s heartbeat. Start the wait alongside
+// the larger suites instead of letting Vitest schedule it near the end.
+class DbSequencer extends BaseSequencer {
+  override async sort(files: TestSpecification[]) {
+    const sorted = await super.sort(files);
+    const heartbeat = sorted.findIndex((file) =>
+      file.moduleId.endsWith("/job-heartbeat.db.test.ts"),
+    );
+    if (heartbeat > 0) sorted.unshift(...sorted.splice(heartbeat, 1));
+    return sorted;
+  }
+}
 
 export default defineConfig({
   test: {
+    ...(ports.length > 1 ? { sequence: { sequencer: DbSequencer } } : {}),
     projects: [
       {
         test: {
@@ -18,7 +34,8 @@ export default defineConfig({
           include: shard
             ? dbTestFiles(shard)
             : ["{apps,packages}/**/*.db.test.ts"],
-          fileParallelism: false,
+          fileParallelism: ports.length > 1,
+          maxWorkers: ports.length || 1,
           ...(shard ? { runner: "./vitest.db-shard-runner.ts" } : {}),
         },
       },

@@ -207,7 +207,11 @@ pnpm run licenses
 pnpm test:unit
 ```
 
-For database integration tests (`pnpm test:db`) and Playwright browser tests (`pnpm test:e2e`), point `DATABASE_URL` to disposable PostgreSQL 17 databases (after `pnpm build` and `pnpm exec playwright install chromium`). CI splits both suites across parallel jobs, each with its own PostgreSQL. To repeat one database shard locally, run `DB_SHARD=3/7 pnpm test:db`; for a console shard, run `pnpm test:e2e --shard=1/2`.
+For database integration tests (`pnpm test:db`) and Playwright browser tests (`pnpm test:e2e`), point `DATABASE_URL` to disposable PostgreSQL 17 databases (after `pnpm build` and `pnpm exec playwright install chromium`).
+
+CI splits database tests across 12 shards. Each shard uses three Vitest workers with separate PostgreSQL clusters to isolate roles and locks. Run `DB_SHARD=3/12 pnpm test:db` to repeat one shard serially on one cluster. To run it in parallel, also set `DB_WORKER_PORTS=5432,5433,5434` with a separate disposable cluster on each port and the same host, credentials and database name as `DATABASE_URL`.
+
+CI splits console tests across four jobs with a fresh database in each. To repeat a shard, run `pnpm test:e2e --shard=1/4`.
 
 ---
 
