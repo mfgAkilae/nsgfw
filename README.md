@@ -211,6 +211,8 @@ For database integration tests (`pnpm test:db`) and Playwright browser tests (`p
 
 CI splits database tests across 12 shards. Each shard uses three Vitest workers with separate PostgreSQL clusters to isolate roles and locks. Run `DB_SHARD=3/12 pnpm test:db` to repeat one shard serially on one cluster. To run it in parallel, also set `DB_WORKER_PORTS=5432,5433,5434` with a separate disposable cluster on each port and the same host, credentials and database name as `DATABASE_URL`.
 
+Parallel workers get a 15-second default per test. CI runs `pnpm test:db packages/db/test/deployment-view-size.db.test.ts` separately with `DB_SHARD` unset and excludes that file from the parallel run. This keeps competing workers off the runner during the three-second SQL latency check.
+
 CI splits console tests across four jobs with a fresh database in each. To repeat a shard, run `pnpm test:e2e --shard=1/4`.
 
 ---

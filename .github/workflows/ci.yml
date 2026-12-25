@@ -79,12 +79,20 @@ jobs:
       DATABASE_URL: postgresql://postgres@127.0.0.1:5432/nsgfw_test
       DB_WORKER_PORTS: "5432,5433,5434"
       DB_SHARD: ${{ matrix.shard }}/12
+      DB_TIMING_TEST: packages/db/test/deployment-view-size.db.test.ts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: pnpm test:db
+      # This file measures the production 3s SQL budget. Give it the whole
+      # runner once, before competing with other PostgreSQL clusters.
+      - name: Check deployment query latency in isolation
+        if: matrix.shard == 1
+        env:
+          DB_SHARD: ""
+        run: pnpm test:db "$DB_TIMING_TEST"
+      - run: pnpm test:db --exclude "$DB_TIMING_TEST"
 
   # Each shard tests the console with a fresh database.
   e2e:

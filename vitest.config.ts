@@ -36,6 +36,9 @@ export default defineConfig({
             : ["{apps,packages}/**/*.db.test.ts"],
           fileParallelism: ports.length > 1,
           maxWorkers: ports.length || 1,
+          // Concurrent integration tests can exceed Vitest's 5s default on
+          // shared CPUs. Keep explicit test deadlines and SQL limits intact.
+          ...(ports.length > 1 ? { testTimeout: 15_000 } : {}),
           ...(shard ? { runner: "./vitest.db-shard-runner.ts" } : {}),
         },
       },
