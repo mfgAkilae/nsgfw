@@ -34,11 +34,33 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: pnpm lint
-      - run: pnpm format:check
-      - run: pnpm run licenses
-      - run: pnpm test:unit
-      - run: pnpm exec playwright install --with-deps chromium
+      - name: Run independent checks and install Chromium in parallel
+        run: |
+          # Share the build and the four CPUs on the runner. Leave two CPUs for
+          # ESLint, formatting and the headless browser download.
+          pnpm lint > "$RUNNER_TEMP/lint.log" 2>&1 &
+          lint=$!
+          pnpm test:unit --maxWorkers=2 > "$RUNNER_TEMP/unit.log" 2>&1 &
+          unit=$!
+          pnpm exec playwright install --with-deps --only-shell chromium > "$RUNNER_TEMP/chromium.log" 2>&1 &
+          chromium=$!
+
+          status=0
+          pnpm format:check || status=1
+          pnpm run licenses || status=1
+          report() {
+            echo "::group::$1"
+            if ! wait "$2"; then
+              echo "::error::$1 failed"
+              status=1
+            fi
+            cat "$RUNNER_TEMP/$1.log"
+            echo "::endgroup::"
+          }
+          report lint "$lint"
+          report unit "$unit"
+          report chromium "$chromium"
+          exit "$status"
       - run: pnpm --filter @nsgfw/model test:browser
 
   # Each shard has its own PostgreSQL and runs its test files one after
