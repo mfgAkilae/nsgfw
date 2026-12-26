@@ -284,6 +284,65 @@ it("rechecks a scoped committer during Stage 1 and fences a moved or cancelled j
   expect(await notices(co)).toHaveLength(1);
 }, 30000);
 
+it("keeps a scheduled Commit until the last covering Approval is withdrawn", async () => {
+  const owner = await session(randomUUID());
+  const firstReviewer = await session(randomUUID());
+  const secondReviewer = await session(randomUUID());
+  const draft = await edit(
+    owner,
+    "scheduled-review",
+    "Scheduled review",
+    "create",
+  );
+  const path = "/api/change-sets/" + draft.setId;
+  await manage(owner, "PUT", "/" + draft.setId + "/details", {
+    description: "Reviewed scheduled Change set",
+    ticket: "",
+  });
+  const decision = async (
+    cookies: Cookies,
+    action: "submit" | "approve" | "withdraw",
+  ) => {
+    const response = await call(cookies, "POST", path + "/decision", {
+      revision: draft.revision,
+      decision: action,
+      ...(action === "approve" && {
+        approvalKey: await approvalKey(cookies, path, draft.revision),
+      }),
+    });
+    expect(response.statusCode, response.body).toBe(204);
+  };
+  await decision(owner, "submit");
+  await decision(firstReviewer, "approve");
+  await decision(secondReviewer, "approve");
+
+  const at = future();
+  const response = await call(owner, "POST", "/api/versions/schedule", {
+    ...draft,
+    token: (await current(owner)).token,
+    schedule: { at },
+  });
+  expect(response.statusCode, response.body).toBe(202);
+  const schedule = (await current(owner)).schedule;
+  expect(schedule?.id).toEqual(expect.any(String));
+  expect(Date.parse(schedule?.at ?? "")).toBe(Date.parse(at));
+
+  async function expectState(state: "approved" | "submitted") {
+    const listing = await call(owner, "GET", "/api/change-sets?all=true");
+    expect(listing.statusCode).toBe(200);
+    expect(listing.json<{ all: unknown[] }>().all).toContainEqual(
+      expect.objectContaining({ id: draft.setId, state }),
+    );
+  }
+  await decision(firstReviewer, "withdraw");
+  await expectState("approved");
+  expect((await current(owner)).schedule).toEqual(schedule);
+
+  await decision(secondReviewer, "withdraw");
+  await expectState("submitted");
+  expect((await current(owner)).schedule).toBeUndefined();
+});
+
 it("preserves schedules and Approvals for metadata and Folder layout until an ordinary edit", async () => {
   const owner = await session(randomUUID()),
     reviewer = await session(randomUUID());
